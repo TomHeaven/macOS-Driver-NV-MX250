@@ -1,0 +1,62 @@
+#!/bin/bash
+# nvauto: CLI for the MateBook automated build/install/reboot/test loop.
+# Usage:
+#   nvauto submit <job-file> [--run]   queue a job (optionally start pre-boot phase now)
+#   nvauto run-next                    start the first pending job's pre-boot phase
+#   nvauto list                        list pending jobs
+#   nvauto status                      show current state and last result
+#   nvauto pause | resume              stop/resume automatic post-boot actions
+#   nvauto retry                       clear a stuck pending_reboot marker (after manual check)
+#   nvauto disable                     unload LaunchAgent and pause automation
+#   nvauto results [id]                print summary.json path/content
+source "$(cd "$(dirname "$0")" && pwd)/lib.sh"
+
+usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; }
+
+cmd=${1:-}; shift || true
+case "$cmd" in
+  submit)
+    [ $# -ge 1 ] || die "usage: nvauto submit <job-file> [--run]"
+    src=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+    run=0; shift
+    [ "${1:-}" = "--run" ] && run=1
+    id=$(bash -c 'source "$1"; printf "%s" "${JOB_ID:-}"' _ "$src")
+    [ -n "$id" ] || die "no JOB_ID in $src"
+    case "$id" in *[!A-Za-z0-9._-]*) die "invalid JOB_ID in $src: $id";; esac
+    cp "$src" "$PENDING/$id.job" || die "copy job"
+    log "queued $id"
+    if [ "$run" = 1 ]; then exec "$BIN/run_preboot.sh" "$id"; fi
+    ;;
+  run-next)
+    exec "$BIN/run_preboot.sh" "$@"
+    ;;
+  list)
+    echo "pending:"; ls -1 "$PENDING" 2>/dev/null | sed 's/\.job$//' | sed 's/^/  /'
+    echo "current: $(cat "$STATE/current" 2>/dev/null || echo -)  phase: $(cat "$STATE/phase" 2>/dev/null || echo idle)"
+    ;;
+  status)
+    echo "current: $(cat "$STATE/current" 2>/dev/null || echo -)"
+    echo "phase:   $(cat "$STATE/phase" 2>/dev/null || echo idle)"
+    echo "result:  $(cat "$STATE/last_result" 2>/dev/null || echo -)"
+    echo "pending_reboot: $(cat "$STATE/pending_reboot" 2>/dev/null || echo -)"
+    echo "paused:  $([ -e "$STATE/PAUSE" ] && echo yes || echo no)"
+    echo "helper:  $(helper_ready && echo ready || echo NOT-INSTALLED)"
+    echo "agent iterations: $(cat "$STATE/agent_iterations" 2>/dev/null || echo 0) / ${AUTO_MAX_AGENT_ITERATIONS:-5}"
+    echo "pending jobs: $(ls -1 "$PENDING" 2>/dev/null | wc -l | tr -d ' ')"
+    ;;
+  pause) touch "$STATE/PAUSE"; log "paused (auto actions disabled; manual run-next still possible with FORCE=1)";;
+  resume) rm -f "$STATE/PAUSE"; log "resumed";;
+  reset-agent) atomic_write "$STATE/agent_iterations" "0"; log "agent iteration counter reset";;
+  retry) id=$(cat "$STATE/pending_reboot" 2>/dev/null || true); rm -f "$STATE/pending_reboot"; atomic_write "$STATE/phase" "idle"; log "cleared pending_reboot ${id:-<none>}";;
+  disable)
+    exec "$AUTO/disable_auto.sh"
+    ;;
+  results)
+    if [ -n "${1:-}" ]; then
+      cat "$RESULTS/$1/summary.json" 2>/dev/null || die "no result for $1"
+    else
+      ls -1t "$RESULTS" 2>/dev/null | head -5
+    fi
+    ;;
+  *) usage; exit 2;;
+esac

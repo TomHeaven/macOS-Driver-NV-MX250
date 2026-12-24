@@ -1,0 +1,19 @@
+JOB_ID="test91"
+JOB_MODE="custom"
+JOB_BUILD=''
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/nvcodec_bench_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test91 (inline, test-only, no driver/plugin/kext change): close TODO 3 NVCODEC with a repeatable fallback verification + benchmark. New scripts/vt_codec_bench.swift (tmp/vt_codec_bench: list via VTCopyVideoEncoderList/VTIsHardwareDecodeSupported; decode via AVAssetReader+VTDecompressionSession with EnableHardwareAcceleratedVideoDecoder, BGRA output, UsingHardwareAcceleratedVideoDecoder flag and 8x8-grid FNV frame checksum; encode via VTCompressionSession with IOSurface-backed 420f/BGRA inputs, UsingHardwareAcceleratedVideoEncoder, steady fps/first-frame/bytes) and scripts/nvcodec_bench_test.sh. Script checks: installed plugin sha (staging or known-good) / codesign / release + NVDEC opt-in & NVENC fallback markers; hostmem_test.sh; VT encoder list direct vs NVMTL-only (Apple H.264/HEVC HW+SW, no NVIDIA entries, HW decode supported); 6 decode A/B cases H.264/HEVC 720p/1080p/4K x 150 frames direct vs nvmtl_force only (hw=1, identical frames+checksum, fps thresholds, NVMTL log H.264/HEVC decoder NOT registered + nvenc no encoder library for GP108-B, no nvd264/StartSession stderr); NVMTL_NVDEC=1 opt-in control (decoders REGISTERED rating 1000, stderr nvd264: no NVDEC class in classlist, falls back to Apple HW, identical 60-frame checksum); encode A/B H.264 1280x720 30 frames NV12 vs BGRA and HEVC NV12 10 frames (Apple HW encoder, no NVENC registered; NV12 unaffected by NVMTL-only; BGRA conversion runs on the process Metal device -> NVK setup/slowdown under NVMTL-only). Local dry-run RES=tmp/nvcodec_diag/dryrun RESULT OK (~3:12): list 8 vs 4 video encoders (Apple H.264 (HW) hw=1, Apple HEVC (HW) hw=1 both, no NVIDIA); decode direct/nvmtl fps avc720 266.6/260.4, avc1080 173.0/171.1, avc4k 94.5/95.0, hevc720 231.5/224.8, hevc1080 151.5/148.8, hevc4k 82.2/84.7 all hw=1 identical checksums; opt-in 60f checksum b21a80bfb99e88c8 same as default, stderr nvd264: no NVDEC class in classlist; encode H.264 NV12 steady 239.3/223.9 fps (first 24.0/26.1 ms), H.264 BGRA 249.7/86.3 fps (first 53.4/1352.3 ms), HEVC NV12 6.4/6.4 fps. New docs auto/NVCODEC_REPORT.md; synced TODO 3/4/44, NVIDIA_CAPABILITIES (NVDEC/NVENC rows, section 3 #2/#4, index, test90 verified), roadmap s9/s10 (test90/test91 evidence). Expected: RESULT OK."

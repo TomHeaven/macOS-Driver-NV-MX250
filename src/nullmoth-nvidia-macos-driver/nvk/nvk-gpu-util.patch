@@ -1,0 +1,108 @@
+--- a/src/nouveau/vulkan/nvkmd/nvrm/nvkmd_nvrm_ctx.c	2026-12-23 01:30:32
++++ b/src/nouveau/vulkan/nvkmd/nvrm/nvkmd_nvrm_ctx.c	2026-12-23 01:30:32
+@@ -94,6 +94,42 @@
+ pthread_mutex_t nvkmd_nvrm_gsub_mtx = PTHREAD_MUTEX_INITIALIZER;
+ static uint64_t nvrm_gsub_stats[NVRM_GS_N];
+ 
++/* GPU utilisation meter: fraction of wall time at least one G-SUB channel has work the GPU has not released yet
++ * (semaphore < flushed). Sampled on submission/fence events and reported as bursts complete or every 250 ms to NVRMLegacy selector 9;
++ * the kext decays an unreported value to 0 after 2 s, so an idle app reads 0. */
++#include "nvrm_xnu.h"
++static int64_t nvrm_util_win_start, nvrm_util_busy_ns, nvrm_util_busy_start;
++static bool nvrm_util_was_busy;
++static void
++nvrm_util_sample(void)
++{
++   if (!nvrm_xnu_is_legacy()) return;
++   const int64_t now = os_time_get_nano();
++   bool pending = false;
++   pthread_mutex_lock(&nvkmd_nvrm_gsub_mtx);
++   for (unsigned i = 0; i < NVRM_CTX_MAX; i++) {
++      const struct nvkmd_nvrm_slot *sl = &nvkmd_nvrm_slots[i];
++      if (sl->ctx && sl->sem && sl->flushed &&
++          __atomic_load_n(sl->sem, __ATOMIC_ACQUIRE) < sl->flushed) { pending = true; break; }
++   }
++   pthread_mutex_unlock(&nvkmd_nvrm_gsub_mtx);
++   if (!nvrm_util_win_start) nvrm_util_win_start = now;
++   if (pending && !nvrm_util_was_busy) nvrm_util_busy_start = now;
++   if (!pending && nvrm_util_was_busy && nvrm_util_busy_start)
++      nvrm_util_busy_ns += now - nvrm_util_busy_start;
++   nvrm_util_was_busy = pending;
++   const int64_t span = now - nvrm_util_win_start;
++   if (span >= 250000000LL || (!pending && nvrm_util_busy_ns > 0)) {
++      int64_t busy = nvrm_util_busy_ns + (nvrm_util_was_busy && nvrm_util_busy_start ? now - nvrm_util_busy_start : 0);
++      int pct = (int)((busy * 100) / span);
++      if (pct < 0) pct = 0;
++      if (pct > 100) pct = 100;
++      nvrm_xnu_report_util(pct);
++      nvrm_util_win_start = now; nvrm_util_busy_ns = 0;
++      nvrm_util_busy_start = nvrm_util_was_busy ? now : 0;
++   }
++}
++
+ bool
+ nvkmd_nvrm_async_on(void)
+ {
+@@ -489,15 +525,19 @@
+ {
+    const volatile uint64_t *sem = ctx->sem->map;
+    uint64_t last = __atomic_load_n(sem, __ATOMIC_ACQUIRE);
+-   if (last >= seq)
++   if (last >= seq) {
++      nvrm_util_sample();
+       return VK_SUCCESS;
++   }
+    const uint32_t slot = ctx->slot1 - 1, gen = nvkmd_nvrm_slots[slot].gen;
+    const int64_t t0 = os_time_get_nano(), budget = nvkmd_nvrm_flush_timeout_ms() * 1000000LL;
+    int64_t tp = t0;
+    for (;;) {
+       const uint64_t v = __atomic_load_n(sem, __ATOMIC_ACQUIRE);
+-      if (v >= seq)
++      if (v >= seq) {
++         nvrm_util_sample();
+          return VK_SUCCESS;
++      }
+       VkResult r = nvkmd_nvrm_slot_health(slot, gen, log_obj);
+       if (r != VK_SUCCESS)
+          return r;
+@@ -1146,6 +1186,7 @@
+    pthread_mutex_lock(&nvkmd_nvrm_gsub_mtx);
+    nvkmd_nvrm_slots[ctx->slot1 - 1].flushed = ctx->wSeq;
+    pthread_mutex_unlock(&nvkmd_nvrm_gsub_mtx);
++   nvrm_util_sample();
+    nvkmd_nvrm_gsub_count(NVRM_GS_SUBMIT);
+ 
+    if (ctx->slotSeq[next] != 0 &&
+--- a/src/nouveau/vulkan/nvkmd/nvrm/nvrm_xnu.c	2026-12-23 01:30:32
++++ b/src/nouveau/vulkan/nvkmd/nvrm/nvrm_xnu.c	2026-12-23 01:30:32
+@@ -192,6 +192,19 @@
+     return fd;
+ }
+ static io_connect_t conn_of(int fd) { return (fd >= 0 && fd < NVRM_XNU_MAX_FD) ? gConn[fd] : 0; }
++void nvrm_xnu_report_util(int pct)
++{
++    if (pct < 0) pct = 0;
++    if (pct > 100) pct = 100;
++    if (!nvrm_xnu_is_legacy()) return;
++    pthread_mutex_lock(&gLock);
++    io_connect_t c = 0;
++    for (int i = 0; i < NVRM_XNU_MAX_FD && !c; i++) if (gConn[i]) c = gConn[i];
++    pthread_mutex_unlock(&gLock);
++    if (!c) return;
++    uint64_t in = (uint64_t)pct;
++    IOConnectCallScalarMethod(c, 9, &in, 1, NULL, NULL);
++}
+ /* b73: sleep until this connection's RM event count moves past `seen` (kext NVRMUserClient selector 6), at most
+  * timeout_us (0 = just read the count). Returns the count now, or -1 when the kext has no selector 6 (pre-b73). */
+ int64_t nvrm_xnu_wait_event(int fd, uint32_t seen, uint32_t timeout_us)
+--- a/src/nouveau/vulkan/nvkmd/nvrm/nvrm_xnu.h	2026-12-23 01:30:32
++++ b/src/nouveau/vulkan/nvkmd/nvrm/nvrm_xnu.h	2026-12-23 01:30:32
+@@ -20,6 +20,8 @@
+ int   nvrm_xnu_close(int fd);
+ int64_t nvrm_xnu_wait_event(int fd, uint32_t seen, uint32_t timeout_us);   /* b73: kext selector 6; -1 = no such selector */
+ void  nvrm_xnu_live(int64_t *conns, int64_t *maps);   /* connections open, CPU mappings alive (census) */
++/* NVK GPU utilisation (0..100) for the NVRMLegacy status publisher (selector 9); ignored on other stacks. */
++void  nvrm_xnu_report_util(int pct);
+ /* hub connections (many mappings per connection; kext selector 7 bit0): begin returns a hub fd with its lock held or -1 */
+ int   nvrm_xnu_hub_begin(const char *node);
+ void *nvrm_xnu_hub_mmap(int fd, size_t length, int writeCombine, int *fallback);   /* fallback: map on an own connection */

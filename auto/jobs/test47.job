@@ -1,0 +1,19 @@
+JOB_ID="test47"
+JOB_MODE="kext"
+JOB_BUILD='bash scripts/build_nvrmlegacy_auto.sh'
+JOB_KEXT="NVRMLegacy"
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=1
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/nvdec_probe_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="NVRMLegacy NVDEC probe (test47): bypass BIND/SCHEDULE locally for the opt-in probe connection so nvd264 reaches the class 0xc2b0 allocation and we learn whether the 387 RM still knows that class and what the next blocker is. Context (test46): NV_RmDisableBspLoad=1 override was read by the RM at init (kernel: NVRM: Override 'NV_RmDisableBspLoad' active: 0x1 (1)) but the runtime classlist is still 51 (no c2b0) and nvd264's channel 0xc06f (engineType 0x13) BIND still returns 0x1f. test46 diagnostics were wiped because nvdec_probe_test.sh disarmed the probe (selector 10 pid 0, which clears nvdec* keys) before dumping ioreg; the script now dumps ioreg before disarming (local rerun on the test46 boot recovered: classlist 52 with probe append, synthetic usermode mapped, vaStatus=0, ctxStatus=0, memStatus=0, chanStatus=0 chanWin=1 chanEngine=19, bindStatus=0x1f=31, and barcode playback PASS 30.2 fps 0 jumps). Live probes on the test46 boot: (a) alloc class 0xc2b0 under root/device/subdevice returns 0x36 (INVALID_OBJECT_PARENT), not 0x22; (b) NV2080_CTRL_GPU_GET_ENGINE_PARTNERLIST with the FIFO class 0x9067 returns OK for engineType 0x13 (gpuGetRmEngineType/xlate recognize 0x13 and its FIFO engine-info entry exists; its runlist partner set omits the engines whose classlist is empty); (c) TSG/ctxshare allocate OK even with engineType 0x13. test47 change (kexts/NVRMLegacy/NVRMLegacy.cpp, backup tmp/NVRMLegacy.cpp.pre-test47): in control(), for probeConn (the nvd264 probe connection only), when NVA06F_CTRL_CMD_BIND(engineType 0x13) fails record nvdecBindStatus and answer NV_OK locally (nvdecBindBypass=1), and when NVA06F_CTRL_CMD_GPFIFO_SCHEDULE fails record nvdecSchedStatus and answer NV_OK locally (nvdecSchedBypass=1); added these keys to arm cleanup and nvdec_probe_test.sh DIAG_KEYS. Also fixed scripts/headless_ready_test.sh ioreg grep SIGPIPE (was FAIL despite NVAccelHeadless=Yes; local rerun now PASS, waited 6 s). Expected: nvd264 reaches alloc class 0xc2b0 under its 0xc06f channel; nvdecObjStatus records the RM status (0 = class present and accepted; 0x22 = class removed from class DB; other = parent/engine check). PASS = classlist offered + usermode mapped + nvdecObjStatus present (nonzero accepted as information; 0 requires barcode video order pass) + mtlprobe RESULT OK."

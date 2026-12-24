@@ -1,0 +1,19 @@
+JOB_ID="test63"
+JOB_MODE="plugin"
+JOB_BUILD='bash scripts/build_nvmtl_plugin_auto.sh'
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=1
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/resset_cpu_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="test63 line B (PowerPoint render-thread CPU, round 2): live per-call timing of PowerPoint's slideshow loop (tmp/tp_probe.dylib, current test61 plugin, 27-30 presents/s) showed the CPU encode phase is ~30 ms of the ~38-40 ms present: WSE (fused surface readback wait) 8.4-8.8 ms + encode; the plugin's share of encode is ~9-10 ms/frame (commit ~4.2 ms over 35 single-draw CBs, renderCommandEncoder 1.7 ms, setFragmentTexture 2.6 ms incl. the 1280x720 video surface upload ~1.9 ms, PSO 0.9 ms, sampler 0.25 ms); the rest is PowerPoint's own Gfx code and the Metal framework. A live sample confirmed the render thread spends ~1/3-1/2 of its NVMTL time in ResSet addObject/CFSetCreateMutable per single-draw CB and in commit's seal/lock paths. Plugin changes (release safe, env A/B): (1) NVMTLObjects.m NVMTLResSet small sets (<=16 members) now live in an inline __unsafe_unretained id array with CFRetain ownership matching the CFSet, linear identity lookup, dense NSFastEnumeration and zero allocations until promotion to the identity CFSet at 17 members; NVMTL_RESSET_INLINE=0 forces the old always-CFSet storage; logs 'resset: inline small-set storage ON/OFF (NVMTL_RESSET_INLINE=...)'. (2) NVMTLEventSync.m/NVMTLObjects.h: new NVMTLCommandBuffer _hasSurfaceWrites flag (set in seal when a part has IOSurface writes) skips nvmtl_surface_register_writes / nvmtl_busy_mark_commit / nvmtl_surface_finish_writes and the ws pending-marks loop for the 32 of 35 PowerPoint commits that render only to a private target; seal moves _scratch into part->scratch instead of copying the array; nvmtl_ws_part_landed returns early (nil) for parts without surfaces and the deferred-publication array is allocated lazily (NSMutableArray ** settled); callback groups are created on the first handler instead of per command buffer. (3) scripts/desc_batch_probe.m now also prints thread CPU time (CLOCK_THREAD_CPUTIME_ID) for the encode+commit window (backward compatible with old regexes). Local build PASS 0 warnings: staged plugin sha256 2cc59ce3d5f961b018d69e788afcc97d90b424d7aef2f9c0730bdb67a8d2eff1; host unit tests PASS (schedule_policy/tex_upload/import_cache). New scripts/resset_cpu_test.sh: plugin sha/codesign/release+markers; hostmem_probe+mtlprobe; host unit tests; nvmtltest default vs NVMTL_RESSET_INLINE=0 pixel/async/fusion regression + ON/OFF markers; desc_batch_probe 4+4 interleaved runs (wall + thread-cpu medians; default thread-cpu encode <= 0.99x control); 12 s PowerPoint telemetry default vs NVMTL_RESSET_INLINE=0 (playback, 0 errors, fusion active, host==readbacks, copy<=1 ms, pipeline cache active, NVDEC off, ON/OFF markers); 16 s barcode pacing (LOCKED_SKIP tolerated while the console stays locked)."

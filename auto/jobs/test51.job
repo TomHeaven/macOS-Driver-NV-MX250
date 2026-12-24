@@ -1,0 +1,19 @@
+JOB_ID="test51"
+JOB_MODE="plugin"
+JOB_BUILD='bash scripts/build_nvmtl_plugin_auto.sh'
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=1
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/nvdec_off_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="test50/line-A step 3 + line-B observability: (1) 387 RM has no Pascal NVDEC engine (class 0xc2b0 -> 0x22 INVALID_CLASS, BIND engine 0x13 -> 0x1f; test47), so NVMTL plugin no longer registers the H.264/HEVC NVDEC decoders by default (including the VTDecoderXPCService constructor); NVMTL_NVDEC=1 opts in, NVMTL_NO_NVDEC still forces off. (2) Reproduced PowerPoint video stutter with video_pace_bench.py after fixing test scripts to foreground the slideshow via LaunchServices 'open -a' (the slideshow opened behind VS Code, causing false valid=0) and always capture stderr (NVDEC/PERFSUB stats). 16 s barcode video: Intel p50 30.8 ms / p95 59.9 / 0 skipped; NVMTL p50 ~34 ms / p95 65-74 / p99 117-125 ms / 14-27 skipped frames / 17-28 stutter>66 ms / 78-82% CPU / GR util 100%. A/B: async0 worse (p50 49.8); sched0 old-frame jumps return (13 backward); nores2 p50 33.9 skip 10; sharedvram no gain; present_inline best (p95 65.6, stutter 16, distinct 24.1 vs timeline 30); NVMTL_NO_NVDEC passes with pacing unchanged -> NVDEC failure is not the stutter cause. test51 installs the NVDEC default-off plugin (staged sha 20b164ee..., build markers + test_schedule_policy/test_app_profile PASS) and postboot runs scripts/nvdec_off_test.sh: signature/markers, 16 s default playback PASS with no NVDEC registration and no 'no NVDEC class in classlist'/'StartSession' stderr, NVMTL_NVDEC=1 opt-in still registers the decoder, line-B pacing snapshot, mtlprobe RESULT OK."

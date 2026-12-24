@@ -1,0 +1,19 @@
+JOB_ID="test62"
+JOB_MODE="test"
+JOB_BUILD=""
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/key_cache_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=0
+JOB_READY_TIMEOUT=1
+JOB_ENSURE_WIFI=0
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test62: re-run test61 key_cache_test.sh unchanged plugin (installed sha 6d746dc4…, inline JOB_REBOOT=0) after fixing four test-harness bugs (no driver/plugin change): (1) key_cache_test.py read pipeline_cache_hits_max from the nvmtl sub-dict, but video_telemetry.py stores it at the summary top level (actual 1024) — now reads top level, threshold 512 since hits are logged at powers of two; (2) sampler same-state assertion expected samp_same == samp_n - 1, but key_cost_probe prints (same state 999/999) with denominator already sAmt-1 — now samp_same == samp_n; (3) sampler cache census assertion took re.search's first line (0 hits, 1 misses, 1 entries) instead of the largest power-of-two line (PowerPoint actually logs 8192 hits) — now takes max hits and requires >=256; (4) AIR text sharing assertion used identical metallib bytes for the second library, which hits the in-memory library memo (library index: hit) before nvmtl_air_to_text; scripts/key_cost_probe.m now builds lib2 from a container-padded copy (+8 trailing bytes: different library key, identical entry AIR blobs) so default logs 'air text cache: N shared module texts reused by path' 2 lines per run (control 0), and longer loops (sampler 10000 calls, newFunction 1000) to remove postboot noise. Local probe verification on installed plugin: default sampler 0.95-1.15 us vs control 2.26-2.57 us (0.42-0.45x), same state 9999/9999 vs 0/9999; pso fresh 95-131 vs 620-921 us. test61 evidence: plugin functionality passed (nvmtltest default/all-off RESULT OK, PowerPoint telemetry 0 errors/fusion/host readbacks copy 0 ms/NVDEC off, pipeline cache 1024 hits 5 misses, sampler 8192 hits). Screen likely still locked -> pacing LOCKED_SKIP(4) tolerated."

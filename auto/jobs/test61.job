@@ -1,0 +1,19 @@
+JOB_ID="test61"
+JOB_MODE="plugin"
+JOB_BUILD='bash scripts/build_nvmtl_plugin_auto.sh'
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=1
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/key_cache_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="test61 line B: PowerPoint render-thread driver CPU (sampling the live slideshow showed ~half the PPT TaskManager Sequential time in the plugin: newRenderPipelineStateWithDescriptor 22/217 ticks -- 11 in CFStringFind rangeOfString over the 0.5-3.7 MB AIR module texts in the pipeline cache key, 4 air_key SHA-256, tess calloc scan; newSamplerStateWithDescriptor 12/217 -- per-call dladdr in vc caller log, per-call getenv, new wrapper + interner lock; newFunctionWithName 8/217 -- CFStringFind flag scan on every first module decode). key_cost_probe on the installed plugin measured pso fresh-functions ~1133-1995 us/call, same-functions ~597-950 us/call, sampler ~8-15 us/call. Plugin changes (release safe, env A/B knobs): (1) NVMTLLibraryLoad.m: NVMTL_AIR_TEXT_CACHE (default ON) shares AIR module text by content-addressed cache path across NVMTLLibrary objects (bounded 8M-char FIFO), drops the cacheable threshold 4096 -> 256 chars, pre-scans the two AIR flag markers on raw UTF-8 bytes with memchr when read from the cache file. (2) NVMTLObjects.m: NVMTL_PIPE_KEY_CACHE (default ON) uses cached nvmtl_air_text_flags instead of CFStringFind on both AIR texts, caches tessellation answer + SPIR-V SHA-256 on the shared SPIR-V NSData, caches the AIR key on the shared AIR NSString; also removes the duplicate _resources NVMTLResSet allocation in -[NVMTLCommandQueue commandBuffer]. (3) NVMTLDevice.m: NVMTL_SAMPLER_CACHE (default ON) returns one immutable NVMTLSamplerState for equivalent normalized sampler descriptors (key: filters/address/compare/border/anisotropy/lod clamps + label), caches dladdr in the sampler caller log by return address, caches NVMTL_NO_SAMPLER_CONTRACT. New scripts/key_cost_probe.m + key_cost_probe.metal measure pso fresh/same-functions, sampler and newFunction CPU plus a second library from the same metallib. New scripts/key_cache_test.sh: plugin sha/codesign/release+markers; hostmem_probe+mtlprobe; host unit tests; key_cost_probe default vs all-off 3+3 medians (pso fresh/same <=0.65x, sampler <=0.60x, same sampler state default vs never control, AIR text shared log); nvmtltest default & control pixel/async/fusion RESULT OK; 12 s PowerPoint telemetry default vs control (playback, 0 errors, fusion active, host==readbacks, copy<=1 ms, pipeline cache hits>=1024 misses<=64, ON/OFF markers, NVDEC off); 16 s barcode pacing (LOCKED_SKIP tolerated while console locked). Local staged build PASS: plugin sha256 6d746dc49d5fd3b30a3958615b7ec0efcd086bd216088a1a72bd07e19af55756; host unit tests PASS."

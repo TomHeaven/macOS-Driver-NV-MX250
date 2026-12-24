@@ -1,0 +1,19 @@
+JOB_ID="test85"
+JOB_MODE="custom"
+JOB_BUILD=''
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/video_hevc_parity_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test85 (inline, test-only, no driver change): fix the test84 script false-FAIL and re-verify 4K H.264 + HEVC 720p/1080p parity. test84's three A/B pairs and all parity/path/upload/cap/NVDEC assertions PASSED (res4k Intel 22.74/29.84/p50 38.9/skipped 14/CPU 138% vs NVMTL 23.46/30.04/p50 37.0/skipped 4/CPU 54%; hevc720 Intel 12.59/29.99 vs NVMTL 25.07/30.03/p50 33.4/skipped 2/CPU 81.4%; hevc1080 Intel 12.12/29.89 vs NVMTL 24.34/30.09/p50 34.0/skipped 0/CPU 76.1%; mtlprobe+hostmem OK), but RESULT FAIL came solely from the installed-plugin sanity line 'installed plugin sha differs from staging': run_preboot.sh wipes auto/staging for every job and an inline test-only job has JOB_BUILD='' so auto/staging/plugin/NVMTLDriver.sha256 is absent, which the script treated as a mismatch. Change (scripts/video_hevc_parity_test.sh only): when a staged sha exists compare installed == staged as before; when staging is empty (test-only job) compare installed sha against the known-good manifest that run_preboot's backup-known-good just took (auto/known-good/latest/manifest.sha256 entry ./GPUBundles/NVMTLDriver.bundle/Contents/MacOS/NVMTLDriver; currently 57842ac6...); fail if neither source can verify or any sha mismatches. Local dry-run of the sanity block: no staging + matching known-good -> PASS message, wrong staged sha -> FAIL as expected; hostmem_test.sh (hostmem_probe+mtlprobe), deck fixtures and all three 16 s Intel/NVMTL parity pairs re-run; expected RESULT OK."

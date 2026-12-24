@@ -1,0 +1,18 @@
+JOB_ID="test48"
+JOB_MODE="custom"
+JOB_BUILD=''
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="mtlprobe"
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="Resume unattended automation after user pause + screen-capture helper unification (tools/ScreenCap.app). No driver change; inline postboot mtlprobe then headless Claude iteration continues line B (video pacing/efficiency) using tools/screencap_barcode. Note: ScreenCap.app needs Screen Recording grant for postboot capture tests; without it scripts return TCC_SKIP/rc=3 (not a playback regression)."

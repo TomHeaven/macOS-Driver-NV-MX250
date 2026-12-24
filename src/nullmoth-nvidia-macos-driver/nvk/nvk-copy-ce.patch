@@ -1,0 +1,184 @@
+--- a/src/nouveau/vulkan/nvk_cmd_meta.c
++++ b/src/nouveau/vulkan/nvk_cmd_meta.c
+@@ -12,6 +12,9 @@
+ 
+ #include "vk_format.h"
+ 
++#include <stdio.h>
++#include <stdlib.h>
++
+ #include "nv_push_cl9097.h"
+ #include "nv_push_cl90c0.h"
+ #include "nv_push_clb197.h"
+@@ -421,6 +424,115 @@
+    nvk_meta_end_compute(cmd, &save);
+ }
+ 
++
++/* Full-image copies of a 4-byte colour format between GOB-tiled 2D images and linear buffers are plain byte moves;
++ * the copy engine (NV90B5 LAUNCH_DMA) moves blocklinear data directly.  The meta path copies through a compute
++ * shader tile by tile, several times slower on the legacy-RM GP108 stack for these frames (PowerPoint's 3000x2000
++ * slideshow blit and surface readback).  Other formats, sub-regions, linear and compressed images keep the meta
++ * path.  NVK_CE_COPY=0 turns this off (kept only for processes that keep their environment). */
++static bool
++nvk_ce_copy_enabled(void)
++{
++   static int on = -1;
++   if (on < 0) {
++      const char *e = getenv("NVK_CE_COPY");
++      on = !(e && e[0] == '0');
++   }
++   return on;
++}
++
++static bool
++nvk_copy_ce_image_ok(const struct nvk_image *img, VkFormat format)
++{
++   if (img == NULL || img->is_compressed)
++      return false;
++   if (img->vk.image_type != VK_IMAGE_TYPE_2D ||
++       img->vk.samples != VK_SAMPLE_COUNT_1_BIT ||
++       img->plane_count != 1)
++      return false;
++   if (vk_format_is_depth_or_stencil(format) ||
++       vk_format_is_compressed(format) ||
++       vk_format_get_ycbcr_info(format) != NULL)
++      return false;
++   if (vk_format_get_blocksize(format) != 4)
++      return false;
++
++   const struct nvk_image_plane *plane = &img->planes[0];
++   return plane->nil.levels[0].tiling.gob_type == NIL_GOB_TYPE_FERMI_COLOR;
++}
++
++static bool
++nvk_copy_ce_region_ok(const struct nvk_image *img, VkFormat format,
++                      const VkImageSubresourceLayers *sub,
++                      VkOffset3D offset, VkExtent3D extent)
++{
++   if (!nvk_copy_ce_image_ok(img, format))
++      return false;
++   if (sub->aspectMask != VK_IMAGE_ASPECT_COLOR_BIT)
++      return false;
++   if (sub->mipLevel != 0 || sub->baseArrayLayer != 0 || sub->layerCount != 1)
++      return false;
++   if (offset.x != 0 || offset.y != 0 || offset.z != 0)
++      return false;
++   return extent.width == img->vk.extent.width &&
++          extent.height == img->vk.extent.height &&
++          extent.depth == 1;
++}
++
++static bool
++nvk_copy_memory_ce_ok(const struct nvk_image *img,
++                      const VkCopyDeviceMemoryImageInfoKHR *info)
++{
++   if (!info->regionCount)
++      return false;
++   for (uint32_t r = 0; r < info->regionCount; r++) {
++      const VkDeviceMemoryImageCopyKHR *reg = &info->pRegions[r];
++      if (!nvk_copy_ce_region_ok(img, img->vk.format, &reg->imageSubresource,
++                                 reg->imageOffset, reg->imageExtent))
++         return false;
++      const uint32_t row_stride_B =
++         (reg->addressRowLength ? reg->addressRowLength : reg->imageExtent.width) * 4u;
++      if (row_stride_B % 16 || (reg->addressRange.address & 15))
++         return false;
++   }
++   return true;
++}
++
++static bool
++nvk_copy_image_ce_ok(const struct nvk_image *src, const struct nvk_image *dst,
++                     const VkCopyImageInfo2 *info)
++{
++   if (!info->regionCount || src->vk.format != dst->vk.format)
++      return false;
++   if (!nvk_copy_ce_image_ok(src, src->vk.format) ||
++       !nvk_copy_ce_image_ok(dst, dst->vk.format))
++      return false;
++   if (src->vk.extent.width != dst->vk.extent.width ||
++       src->vk.extent.height != dst->vk.extent.height)
++      return false;
++   for (uint32_t r = 0; r < info->regionCount; r++) {
++      const VkImageCopy2 *reg = &info->pRegions[r];
++      if (!nvk_copy_ce_region_ok(src, src->vk.format, &reg->srcSubresource,
++                                 reg->srcOffset, reg->extent) ||
++          !nvk_copy_ce_region_ok(dst, dst->vk.format, &reg->dstSubresource,
++                                 reg->dstOffset, reg->extent))
++         return false;
++   }
++   return true;
++}
++
++static void
++nvk_copy_log_ce(int which, const struct nvk_image *img)
++{
++   static bool said[3];
++   if (said[which])
++      return;
++   said[which] = true;
++   fprintf(stderr, "nvk: copy %s via the copy engine DMA (%ux%u fmt %u)\n",
++           which == 0 ? "image->buffer" : which == 1 ? "buffer->image" : "image->image",
++           img->vk.extent.width, img->vk.extent.height, (unsigned)img->vk.format);
++}
++
+ VKAPI_ATTR void VKAPI_CALL
+ nvk_CmdCopyImageToMemoryKHR(VkCommandBuffer commandBuffer,
+                             const VkCopyDeviceMemoryImageInfoKHR *pCopyMemoryInfo)
+@@ -429,7 +541,10 @@
+    VK_FROM_HANDLE(nvk_image, src, pCopyMemoryInfo->image);
+ 
+    VkQueueFlags queue_flags = nvk_cmd_buffer_queue_flags(cmd);
+-   if ((queue_flags & VK_QUEUE_COMPUTE_BIT) &&
++   if (nvk_ce_copy_enabled() && nvk_copy_memory_ce_ok(src, pCopyMemoryInfo)) {
++      nvk_copy_log_ce(0, src);
++      nvk_cmd_copy_image_to_memory_ce(cmd, pCopyMemoryInfo);
++   } else if ((queue_flags & VK_QUEUE_COMPUTE_BIT) &&
+        nvk_meta_image_copy_compute_supported(src)) {
+       nvk_cmd_copy_image_to_memory_meta(cmd, pCopyMemoryInfo);
+    } else {
+@@ -463,7 +578,10 @@
+    VK_FROM_HANDLE(nvk_image, dst, pCopyMemoryInfo->image);
+ 
+    VkQueueFlags queue_flags = nvk_cmd_buffer_queue_flags(cmd);
+-   if ((queue_flags & VK_QUEUE_GRAPHICS_BIT) &&
++   if (nvk_ce_copy_enabled() && nvk_copy_memory_ce_ok(dst, pCopyMemoryInfo)) {
++      nvk_copy_log_ce(1, dst);
++      nvk_cmd_copy_memory_to_image_ce(cmd, pCopyMemoryInfo);
++   } else if ((queue_flags & VK_QUEUE_GRAPHICS_BIT) &&
+        nvk_meta_image_copy_gfx_supported(dst)) {
+       nvk_cmd_copy_memory_to_image_meta(cmd, pCopyMemoryInfo,
+                                         VK_PIPELINE_BIND_POINT_GRAPHICS);
+@@ -520,7 +638,10 @@
+    bool is_depth_to_color = !vk_format_is_depth_or_stencil(dst->vk.format) &&
+                             vk_format_is_depth_or_stencil(src->vk.format);
+    VkQueueFlags queue_flags = nvk_cmd_buffer_queue_flags(cmd);
+-   if ((queue_flags & VK_QUEUE_GRAPHICS_BIT) &&
++   if (nvk_ce_copy_enabled() && nvk_copy_image_ce_ok(src, dst, pCopyImageInfo)) {
++      nvk_copy_log_ce(2, src);
++      nvk_cmd_copy_image_ce(cmd, pCopyImageInfo);
++   } else if ((queue_flags & VK_QUEUE_GRAPHICS_BIT) &&
+        nvk_meta_image_copy_gfx_supported(src) &&
+        nvk_meta_image_copy_gfx_supported(dst) && !is_depth_to_color) {
+       nvk_cmd_copy_image_meta(cmd, pCopyImageInfo,
+--- a/src/nouveau/vulkan/nvk_cmd_copy.c
++++ b/src/nouveau/vulkan/nvk_cmd_copy.c
+@@ -304,7 +304,7 @@
+ 
+          src_layout = NV90B5_LAUNCH_DMA_SRC_MEMORY_LAYOUT_BLOCKLINEAR;
+       } else {
+-         src_addr += copy->src.array_stride;
++         /* linear: the layer offset (offset_el.a * array_stride) is already in src_addr */
+          src_layout = NV90B5_LAUNCH_DMA_SRC_MEMORY_LAYOUT_PITCH;
+       }
+ 
+@@ -354,7 +354,7 @@
+ 
+          dst_layout = NV90B5_LAUNCH_DMA_DST_MEMORY_LAYOUT_BLOCKLINEAR;
+       } else {
+-         dst_addr += copy->dst.array_stride;
++         /* linear: the layer offset (offset_el.a * array_stride) is already in dst_addr */
+          dst_layout = NV90B5_LAUNCH_DMA_DST_MEMORY_LAYOUT_PITCH;
+       }
+ 

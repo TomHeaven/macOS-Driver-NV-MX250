@@ -1,0 +1,19 @@
+JOB_ID="test60"
+JOB_MODE="plugin"
+JOB_BUILD='bash scripts/build_nvmtl_plugin_auto.sh'
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=1
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/cb_cpu_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="test60 line B: single-draw command buffer CPU overhead (PowerPoint commits 33 single-draw command buffers per slideshow present). Local sampling of tmp/desc_batch_probe (3000 frames x 33 single-draw CBs) showed the main thread 33% in -[NVMTLCommandBuffer commit]: 10 samples waking libdispatch (kevent poke from nvmtl_pump_buffers while holding the class lock), 10 waiting for the class lock held by worker/ahead across vkQueueSubmit, 7 in nvmtlSealPartWithSignal allocations; and 4/7 BindBytes samples in nvmtl_bind_slot's first-bind calloc(1, sizeof(nvmtl_bindtable) ~63 KB) -> large_malloc/bzero (every CB allocated and freed one 63 KB table). Plugin changes (release safe): (1) nvmtl_vk.c bind table pool (up to 64 kept, NVMTL_BT_POOL=0 disables) with a used[2][6] slot bitmask set in nvmtl_bind_slot; recycled tables clear only bound slots (s/hk/hkh/hzseen) and the scalar state (dirty/texgen/last/lastw/chg/emb_fn|gen|n/lastdyn/lasttab/lasttb/lastgl/lastubuf/lasturange/park_mask/hzdirty/hzbound/hzany) instead of zeroing the whole 63 KB; logs 'vk: binding table pool ON/OFF (NVMTL_BT_POOL=...)' and 'vk: binding table pool: H recycled, M allocated (...)' (first recycle and every 4096). (2) NVMTLObjects.m NVMTLResSet keeps _s nil until the first addObject: (init/removeAllObjects/nvmtlTakeAll no longer build an empty CFSet/NSSet for the shell left behind each seal); renderCommandEncoderWithDescriptor: caches colorAttachments[0] and the depth texture. (3) NVMTLEventSync.m runs nvmtlSealPartWithSignal outside the command buffer class lock (the CB is not in nvmtl_pending_buffers until after its marks) and moves nvmtl_ahead_kick / dispatch_async(worker) wake syscalls out of that lock. Local build PASS (0 warnings), staged plugin sha256 38b59f9629484a4b7f667e3f6bbdb2213f9d29c52dfd433125fda9ed13337a45, host unit tests PASS. New scripts/cb_cpu_test.sh: plugin sha/codesign/release + pool markers; hostmem_probe+mtlprobe; host unit tests; nvmtltest default vs NVMTL_BT_POOL=0 pixel/async/fusion regression + pool log markers; desc_batch_probe 3+3 runs medians (informational A/B); 12 s PowerPoint telemetry default vs NVMTL_BT_POOL=0 (playback, 0 errors, fusion still active, host==readbacks, copy<=1 ms, NVDEC off, default log recycled>0 / control none); 16 s barcode pacing (LOCKED_SKIP tolerated while the console stays locked)."

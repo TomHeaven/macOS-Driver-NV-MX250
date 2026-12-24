@@ -1,0 +1,19 @@
+JOB_ID="test88"
+JOB_MODE="kext"
+JOB_BUILD='bash scripts/build_nvrmlegacy_auto.sh'
+JOB_KEXT="NVRMLegacy"
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=1
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/host_ro_import_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="test88 (NVRMLegacy + AuxKC + reboot): read-only host-memory import (NVOS02 OS descriptor) for QuartzCore/windowed PowerPoint. Diagnosis (tmp/nvbc_probe.m swizzle on newBufferWithBytesNoCopy): windowed PowerPoint's CA::OGL::MetalContext::copy_image_to_texture wraps read-only image pages (mach_vm_region prot=1 maxprot=1, 4 KB each, six per 16 s playback) in newTiledTextureWithBytesNoCopy -> NVMTL newBufferWithBytesNoCopy -> nvmtl_vk_buffer_import_host -> NVK nvkmd_nvrm_import_host_mem. NVRMLegacy built the NVOS02 IOMemoryDescriptor with kIODirectionInOut; prepare() fails over VM_PROT_READ pages and the kext returned NV_ERR_INVALID_ADDRESS (0x1e) -> NVK VK_ERROR_INVALID_EXTERNAL_HANDLE (-1000072003) -> plugin COPIED the 4 KB buffer and resynced it at every submission (the 6 benign 'vkAllocateMemory refused the imported host pointer (4096 bytes)' lines in test87). Reproduced deterministically: tmp/hostro_probe.m + tmp/hostkind_probe.m (read-only mapping refused, writable/file/shm/malloc/vm_allocate imported OK; all sizes 4 KB..128 KB import when writable). Note the copy fallback is also unsafe for such pages: completion sync_out memcpys back into the caller pointer (SIGBUS on a PROT_READ page, seen when a probe bound it). Fix (kexts/NVRMLegacy/NVRMLegacy.cpp; backup tmp/NVRMLegacy.cpp.pre-test88): when an InOut descriptor cannot be created/prepared, retry with kIODirectionIn (VM_PROT_READ; the GPU only reads these pages and the caller cannot write them); new ioreg diagnostics hostRoImports/hostRoBytes (published 0 at start). Build PASS 0 warnings: staged NVRMLegacy sha256 0885c873b314f732d3473668d2ec2517701e6dfcf4ae6b3d15feaa877a8ad60a, codesign OK, marker '(read-only: wired kIODirectionIn)' present. Probe/tests (scripts/hostimport_probe.m extended: test_readonly_import + NVMTL_RO_ONLY/NVMTL_RO_GPU; new scripts/host_ro_import_test.sh): installed kext sha/codesign/marker; hostmem_probe+mtlprobe; full tmp/nvmtltest RESULT OK with log free of refused/COPIED 4 KB lines and ioreg hostRoImports delta >= 1 / hostRoBytes >= 4096; NVMTL_RO_ONLY=1 NVMTL_RO_GPU=1 compute read back 1024/1024 words through the imported read-only pages; 16 s windowed PowerPoint (tmp/ppt_video_barcode_window.ppsx) pass, timeline >= 28.5, 0 backward jumps, 0 errors, host_import_refused == 0 (test87 baseline 6), ioreg hostRoImports delta >= 1. Dry-run on old test75 kext (tmp/test88_diag/dryrun): script fails exactly the expected sha/marker/zero-copy/windowed-refusal assertions (windowed baseline itself PASS: valid 429, timeline 30.10, skipped 0, 0 backward, host_import_refused 6, hostRoImports +0); no script errors. Expected postboot: RESULT OK."

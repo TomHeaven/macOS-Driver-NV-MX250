@@ -1,0 +1,19 @@
+JOB_ID="test66"
+JOB_MODE="plugin"
+JOB_BUILD='bash scripts/build_nvmtl_plugin_auto.sh'
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=1
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/cb_commit_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="test66 PowerPoint video path: per-command-buffer CPU overhead, second pass (plugin only, release safe, env A/B). A longer sample of tmp/desc_batch_probe (2500 frames, 426 main-thread ticks) showed commandBuffer 9.4% (NVMTLCommandBuffer new zeroed a 12.4 KB object with a 9 KB embedded nvk_cmdbuf, vk cmd begin memset 9 KB, submission part 9.1 KB + 9 KB seal copy/clear per commit), commit 22.5% (7% libdispatch kevent poke of nvmtl.ahead per commit, 8% waiting on the command-buffer class lock held across vkQueueSubmit by ahead/worker, ahead pass allocating an NSMutableSet and copying every queue's reservations per pass), draw 14.8% (nvmtl_bind_embedded 4 objc_getAssociatedObject lookups per draw), and setFragmentTexture took the class lock per surface bind in nvmtl_surface_pending_write. Changes: (1) nvmtl_vk.h/.c + nvmtl_fault_context.h: the 4.2 KB fault-context fx and 3.5 KB pass-timing tables move behind lazy pointers in nvk_cmdbuf (nvk_cmdbuf 9016 -> 1256 B; allocated only when loss records/passtime are on; fx submit skips the 3.8 KB ring copy when no dispatches were recorded; freed in cmd_retire). (2) NVMTLEventSync.m: NVMTL_AHEAD_PTHREAD default ON runs the ahead pass on a persistent pthread woken by condvar instead of dispatch_async per commit (=0 old dispatch path); nvmtl_gsub_ahead_pass1 walks a stack queue array, iterates reservations directly and skips already-submitted CBs without a message send; with the persistent thread the worker no longer runs a second ahead pass under the class lock each loop; NVMTL_PART_POOL default ON recycles NVMTLSubmissionPart objects (=0 new/dealloc per part) with a safe no-pool guard for unretired/quarantined recordings; surface writer map (nvmtl_surface_pending_write/register/finish) moved to its own os_unfair_lock with an atomic live flag fast path off the class lock. (3) NVMTLObjects.h/NVMTLEmbedded.m: embedded plan and static-sampler arrays cached in NVMTLFunction ivars instead of associated objects (4 lookups/draw removed). Local build PASS 0 warnings: staged plugin sha256 3e1947cd9e1dfae91496240baf2c1c2bd21e1fcfb8526cf68515e571ebf26877; host unit tests PASS (schedule_policy 4, tex_upload 1, import_cache 12). New scripts/cb_commit_test.sh: plugin sha/codesign/release+markers; hostmem_probe+mtlprobe; host unit tests; nvmtltest default vs NVMTL_AHEAD_PTHREAD=0 NVMTL_PART_POOL=0 (RESULT OK both, ahead-pthread/pool ON+recycled vs dispatch/OFF no recycled); desc_batch_probe 3+3 interleaved default vs old env (medians reported, default encode not worse >5%, log markers); 12 s PowerPoint telemetry default vs old env (playback, 0 errors, fusion, host==readbacks, copy<=1 ms, NVDEC default off, ahead-pthread/pool recycled vs dispatch/OFF); 16 s barcode pacing (LOCKED_SKIP tolerated). Background: test65 PASS (deferred-render 120/120 frame-order regression, setFragmentTexture 74.4 vs 2044.8 us; surf defer moved the wait to commit/worker with no fps gain) - remaining critical path is plugin CPU per present (~12.5 ms incl. commandBuffer) + 7.3 ms fused 24 MB readback at 3.3 GB/s PCIe + PowerPoint/Metal ~15 ms."

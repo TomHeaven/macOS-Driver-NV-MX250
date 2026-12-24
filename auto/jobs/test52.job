@@ -1,0 +1,19 @@
+JOB_ID="test52"
+JOB_MODE="plugin"
+JOB_BUILD='bash scripts/build_nvmtl_plugin_auto.sh'
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=1
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/video_pipe_cache_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="test51 diagnosis + line-B step 1: (1) test51's postboot FAIL was environmental: the LaunchAgent PATH resolved python3 to /usr/bin/python3 (platform binary resets TCC responsibility -> ScreenCap TCC_DENIED) and the older ppt_video_order crashed without a tsv on rc=3; NVDEC default-off itself verified (opt-in registers, default stderr has no nvd264/StartSession, telemetry not_registered=2/registered=0). Scripts now export PATH=/usr/local/bin first and use /usr/local/bin/python3 (verified under launchd submit: ScreenCap preflight=1). (2) Capture-free analysis showed PowerPoint asks for the same render pipeline state ~46/s with fresh MTLFunction objects (PSO microbench: 0.64 ms same-fn vs 2.43 ms fresh-fn) and spends ~53% of the render thread in waitUntilScheduled (schedule-after-publish waits for GPU finish + surface-out readback: no host import, staging + CPU memmove); MSAA8 is not the bottleneck (supportsTextureSampleCount swizzle cap changed PowerPoint's render path but not submit rate/fence wait). test52 adds a bounded render pipeline state cache (SHA256 of vs/fs SPIR-V + AIR + all descriptor state, FIFO<=256, default ON, NVMTL_PIPE_CACHE=0 disables) and a 2 s video-path census (passes by sample count, draws, readbacks bytes/wait/copy) in nvmtl_vk.c, plus scripts/video_telemetry.py and scripts/video_pipe_cache_test.sh. Postboot verifies cache hits/misses/entries, pipeline_key_lines drop, NVMTL_PIPE_CACHE=0 control, NVDEC default-off, 16 s ScreenCap barcode pacing (TCC_SKIP tolerated), mtlprobe RESULT OK."

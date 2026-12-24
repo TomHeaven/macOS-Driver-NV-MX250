@@ -1,0 +1,19 @@
+JOB_ID="test65"
+JOB_MODE="test"
+JOB_BUILD=""
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/surfin_defer_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test65: fix the test64 deferred-upload validation and add a render-pass frame-order regression for NVMTL_SURFIN_DEFER (tests/probe only, no driver/plugin change). test64 postboot result was FAIL on exactly one assertion: the nvmtltest compute probe never triggers the deferred branch because the IOSurface private image is storage-capable (BGRA8 -> _stex=1) and compute prepare_sampled_image sets the host layout to GENERAL, not SHADER_READ_ONLY_OPTIMAL; PowerPoint uses render setFragmentTexture where the layout stays SHADER_READ_ONLY after the first upload. Everything else in test64 passed: plugin sha 7dd9b857..., PowerPoint 1280x720 setFragmentTexture median 75.1 us vs 1785.3 us control (0.042x), 12 s telemetry both runs playback/0 errors/fusion/host==readbacks/copy 0 ms/NVDEC off, deferred uploads and held parts logged default only. Changes: scripts/hostimport_probe.m adds test_surface_in_deferred_render -- 120 frames of a 1280x720 BGRA IOSurface written by the CPU, sampled via render setFragmentTexture in a fragment shader reading 8x8 pixels into an 8x8 BGRA8Unorm target, verified pixel-exact against the frame just written (catches stale/torn/reordered frames while the upload runs on nvmtl-surfin and the part is held); scripts/surfin_defer_test.sh now asserts 120/120 verified + PASS line in both modes, deferred uploads + held parts lines in the default log, none in NVMTL_SURFIN_DEFER=0, and codesigns the built probe. Local checks on the installed test64 plugin: default 120/120 verified, setFragmentTexture avg 76.9 us, 8 deferred census + 9 held-parts log lines; control 120/120 verified, 261.2 us, none. This job is JOB_REBOOT=1 with no build/install because an lldb attempt left the host hanging on exec of unsigned binaries (python3.10/openssl/hello all stuck in state U; signed binaries and Apple tools fine), which breaks the test scripts' /usr/local/bin/python3; the reboot restores the host and postboot runs surfin_defer_test.sh (nvmtltest deferred render pixels, PowerPoint setFragmentTexture timing default vs NVMTL_SURFIN_DEFER=0, 12 s telemetry default vs control, 16 s barcode pacing with LOCKED_SKIP tolerated)."

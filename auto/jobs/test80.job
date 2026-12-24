@@ -1,0 +1,19 @@
+JOB_ID="test80"
+JOB_MODE="custom"
+JOB_BUILD=''
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/display_guard_test.sh --soak-seconds 120'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test80 inline re-run of the display keep-awake guard regression after fixing the test script's TCC preflight attribution bug (no driver change). test79 passed every guard check after reboot: LaunchAgent com.tomheaven.nvauto.display running pid 989 caffeinate -d -i -u owning PreventUserIdleDisplaySleep/PreventUserIdleSystemSleep, IODisplayWrangler CurrentPowerState=4, session unlocked, 120 s soak (30 polls) with 0 new 'Display is turned off' events and stable panel/session/guard (last off still 12:47:40 from the previous boot; the boot 13:51:44 crossed the old boot+65 s window and stayed lit). Its only FAIL was tools/ScreenCap.app/.../screencap --preflight launched directly from bash: tccd attributes the request to the responsible process /bin/bash (platform binary -> Deny, authReason=5) while the TCC.db ScreenCapture grant for com.tomheaven.screencap (auth_value=2) is intact; launching the helper from /usr/local/bin/python3 (homebrew 3.10, granted) passes, which is how pages_probe/video_pace_bench/visible_ux_test always worked. scripts/display_guard_test.sh now runs preflight via the python launcher (PY=tools/screencap_io.py --preflight) and prints an explicit SKIP if still denied (never silent). Local 24 s smoke: preflight PASS via python launcher, RESULT OK. Docs: TODO §34/24b, roadmap s10, NVIDIA_CAPABILITIES row 52/item 5."

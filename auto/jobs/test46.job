@@ -1,0 +1,19 @@
+JOB_ID="test46"
+JOB_MODE="kext"
+JOB_BUILD='bash scripts/build_nvrmlegacy_auto.sh'
+JOB_KEXT="NVRMLegacy"
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=1
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/nvdec_probe_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="NVRMLegacy NVDEC probe follow-up (test46): enable the 387 RM GP100HAL BSP/NVDEC engine via its NV_RmDisableBspLoad registry override and make probe diagnostics connection-specific. test45 result: nvd264 got past usermode map (clientMemoryForType pending handoff worked for the 4KB page + 7 buffers; teardown removed 7 CPU mappings, no UNMAP FAILED), passed vaspace 0x90f1, 7x _buf_alloc (sysmem+vidmem 512KB USERD etc), ctxdma class 2 and channel 0xc06f, but failed at NVA06F_CTRL_CMD_BIND (0xa06f0104, engineType 0x13) with 0x1f = NV_ERR_INVALID_ARGUMENT. Root cause: the GP100HAL BSP engine (OBJBSP, class 0xc2b0) was removed from the RM class/engine DB because bspStatePreInit's presence callback returns 0 on this GPU; gpuXlateClientEngineIdToEngDesc / kchannelCtrlCmdBind then reject engineType NVDEC0. The 387 RM's osReadRegistryDword (NVRMLegacy disassembly of NVDAResmanWeb 0x7fa4/0x5f146) checks an 'NV_<name>' property on IODeviceTree:/options before the registry fallback (same mechanism as NV_RMNvLog), and GP100HAL bspConstruct reads RmDisableBspLoad=1 (0x225be) -> bspStatePreInit returns NV_OK immediately (0x2293c) -> class 0xc2b0 and engine NVDEC0 stay registered. NVRMLegacy::start runs at 18:24:04.57, ~5.5 s before NVDAResmanWeb runs RM GPU init and reads registry overrides (18:24:10.13 in test45), so start() publishes NV_RmDisableBspLoad = OSData(\"1\\0\") on IODeviceTree:/options (ioreg bspLoadOverride/rmOverrideErr; kernel log should show \"NVRM: Override 'NV_RmDisableBspLoad' active: 0x1 (1)\"). Also: probe diagnostics nvdec* are now written only by the probe connection (fNvdecRoot = RM client handle of the connection that allocated synthetic 0xc461), so NVK's client of the same PowerPoint pid cannot overwrite them; cleared on arm; added nvdecClassN/nvdecBindEngine/nvdecBindStatus/nvdecBindObj/nvdecSchedStatus/nvdecChan*/nvdecCtx*/nvdecObjParent/nvdecFailCls/nvdecFailSt; test script prints override state and accepts native 0xc2b0 (nvdecClassPresent=1) or probe-added. Expected: classlist natively contains 0xc2b0 (n=52), bind succeeds (nvdecBindStatus=0), schedule=0, token controls ok, decoder object 0xc2b0 alloc reached (nvdecObjStatus recorded; 0 = RM accepts). PASS = class ok + usermode map ok + nvdecObjStatus present (0 also requires barcode video order pass) + mtlprobe RESULT OK."

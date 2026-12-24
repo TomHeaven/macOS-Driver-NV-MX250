@@ -1,0 +1,19 @@
+JOB_ID="test68"
+JOB_MODE="plugin"
+JOB_BUILD='bash scripts/build_nvmtl_plugin_auto.sh'
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=1
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/surfin_fresh_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="test68 PowerPoint video path: defer the first upload of a fresh IOSurface off the render thread (NVMTL_SURFIN_FRESH, plugin only, release safe, env A/B default ON). Root cause of the 5-16 ms bind spikes in the first ~16 s of slideshow playback: PowerPoint's decoder creates ~21 fresh 1280x720 IOSurface textures; a fresh surface's private image rests in VK_IMAGE_LAYOUT_UNDEFINED until its first upload (the upload itself transitions UNDEFINED -> TRANSFER_DST -> SHADER_READ_ONLY_OPTIMAL), so the NVMTL_SURFIN_DEFER condition (layout == SHADER_READ_ONLY_OPTIMAL) skipped it and the first bind ran the synchronous surface-in: IOSurfaceLock waiting for the decoder's in-flight GPU write + first host-pages import. Measured on the installed test66 plugin locally: tmp/nvmtltest deferred-render first setFragmentTexture 4313.5 us (second run 2280.3 us, >1ms 3 frames), NVMTL_SURFIN_DEFER=0 first 13005.7 us / max 32101.5 us (21 frames >1ms); new mixed render->compute probe first bind 10833.6 us (sync). Changes (plugin/NVMTLObjects.m; backup tmp/pre-test68/): (1) nvmtl_surface_in_for_bind gains allow_fresh: render binds (setFragmentTexture / setVertexTexture) queue a fresh IOSurface (layout UNDEFINED) for the nvmtl-surfin worker when NVMTL_SURFIN_FRESH is on, using the same job-ordered upload path as later frames; compute setTexture passes 0 and keeps its synchronous fresh bind. (2) nvmtl_surface_in_complete_now: a compute bind (prepare_sampled_image transitions to GENERAL) or an attachment bind (nvmtl_surface_in_for_cb) of a texture with a pending deferred upload completes [t nvmtlSurfaceIn] synchronously on the calling thread and invalidates the queued request (_surfDefReq++, clear _surfDeferred) so the worker neither races the layout transition nor double-uploads/holds the part. (3) logs: 'surface-in: deferred first upload of a fresh surface %s (NVMTL_SURFIN_FRESH=%s)' and census 'surface-in deferred fresh: %llu fresh surface first binds queued for the upload worker (%ux%u)' (1..4 + powers of 2). Tests: scripts/hostimport_probe.m deferred-render line adds first/max/>1ms and new test_surface_in_fresh_mixed (one CB: render samples a fresh IOSurface then compute samples it, verifying render target and compute output per frame); scripts/video_settex_timing.py adds over1ms; new scripts/surfin_fresh_test.sh checks installed plugin sha/codesign/release+new markers, hostmem_probe+mtlprobe, host unit tests (4+1+12), nvmtltest default vs NVMTL_SURFIN_FRESH=0 vs NVMTL_SURFIN_DEFER=0 (120/120 deferred-render + 4/4 mixed frame order, fresh-deferred census default only, default first bind <= 0.5x fresh=0), PowerPoint 10 s settex timing default vs fresh=0 (fresh census default only; default video max <= 0.5x control max when control shows a >2 ms spike; no errors), 12 s telemetry default vs fresh=0 (playback, 0 errors, fusion, host==readbacks, copy<=1 ms, NVDEC off, fresh census default vs none), 16 s barcode pacing/order (LOCKED_SKIP tolerated). Local build PASS 0 warnings: build-log sha256 8ccfc8dfb0db3294b4c6410bbdceecff07ea2e659a8ef916d06b3c6341a3d052 (staged bundle binary 5127feae52b1549aa0609377d5f2ac7a7082742f315bd392ddc8b5a9ab088f66); codesign/markers verified; host unit tests schedule_policy 4 / tex_upload 1 / import_cache 12 PASS; new probe passes on the old installed test66 plugin as control (120/120 + 4/4, old first bind sync)."

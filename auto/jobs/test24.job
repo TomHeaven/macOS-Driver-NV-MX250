@@ -1,0 +1,19 @@
+JOB_ID="test24"
+JOB_MODE="kext"
+JOB_BUILD='bash scripts/build_nvrmlegacy_auto.sh && xcrun clang -O2 -o tmp/nvrml_chanprobe tmp/nvrml_chanprobe.c -framework IOKit -framework CoreFoundation'
+JOB_KEXT="NVRMLegacy"
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=1
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='NVMTL_PROCESS_ENV=1 NVRM_XNU_TRACE=1 NVMTL_LOG_PATH="$RES/nvmtl-probe.log" "$AUTO/bin/run_timeout.py" 20 "$ROOT/tmp/nvrml_chanprobe"; echo "=== ioreg NVRMLegacy after probe ==="; ioreg -w 0 -c NVRMLegacy -l; echo "=== mtlprobe ==="; NVMTL_PROCESS_ENV=1 NVRM_XNU_TRACE=1 NVMTL_LOG_PATH="$RES/nvmtl-probe.log" "$AUTO/bin/run_timeout.py" 25 "$ROOT/tmp/mtlprobe"; echo "=== ioreg NVRMLegacy after mtlprobe ==="; ioreg -w 0 -c NVRMLegacy -l'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="NVRMLegacy: dump 387 RM nvlog ring to IORegistry nvlogData on alloc failure (slide from NvRmIsInitialized); probe rewritten with 610-layout 0x3e/0x50a0/0x0002 and TSG channel param matrix testing hObjectError@0 / hObjectBuffer@4 / hUserdMemory[0]@0x24 + legacy/explicit ctxshare"

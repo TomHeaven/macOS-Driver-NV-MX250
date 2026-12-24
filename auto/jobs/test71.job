@@ -1,0 +1,19 @@
+JOB_ID="test71"
+JOB_MODE="nvk"
+JOB_BUILD='mkdir -p "$STAGE/nvmtl" && cp "$ROOT/tmp/nvk-vacache-out/libvulkan_nouveau.dylib" "$STAGE/nvmtl/libvulkan_nouveau.dylib" && ls -l "$STAGE/nvmtl/libvulkan_nouveau.dylib" && shasum -a 256 "$STAGE/nvmtl/libvulkan_nouveau.dylib"'
+JOB_KEXT=""
+JOB_NVK=1
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/pages_switch_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="test71 PowerPoint full-screen slide-switch latency follow-up (TODO 2c.6): NVK VA cache (patch nvk/nvk-va-cache.patch, added to scripts/build_legacy_nvk.sh NVK_EXTRA_PATCHES; env NVK_VA_CACHE default ON, =0 A/B control). test70 postboot: MS pool worked partly (msaa_texbench pool second create 10.56/37.72 ms vs pool-off 18.85/75.84 ms, frees 1.16/6.99 vs 9.55/15.03; pages_probe default dwell 1449.8 ms switch 1199.8 max 3027.2 vs control 2405.3 ms switch 2155.3) but FAILed two test assertions: msaa reuse create threshold 0.25x (only 0.50-0.56x) and a pages_probe summary-check path bug (both runs shared --outdir pages/, control overwrote default summary). Root cause of the remaining create/free cost found with sample on tmp/t70diag/msaa_loop: NVK's per-image RM VA range (nvk_BindImageMemory2 -> nvkmd_dev_alloc_va -> nvkmd_nvrm_alloc_va -> nvRmApiAlloc NV50_MEMORY_VIRTUAL, ~0.24 ms/MB; nvk_DestroyImage -> nvkmd_nvrm_va_free -> nvRmApiFree; bind -> nvRmApiMapMemoryDma). tmp/t70diag/t70_timing.dylib (dealloc swizzle removed to avoid the EXC_GUARD crash path) on the unlocked console with the test70 plugin: PowerPoint slide switch makes 159 distinct texture descriptors; 52 repeat every slide (~852 MB VA): repeated s=8 creates 3417 ms + s=1 960 ms over 13 s (TEX total 5430 ms) plus synchronous destroys in dealloc. NVK patch (nvkmd_nvrm_va.c/.h, nvkmd_nvrm_mem.c, nvkmd_nvrm_dev.c): park freed NV50_MEMORY_VIRTUAL ranges in a 128-entry / 2 GiB VA cache keyed by (dev, flags, pte_kind, size_B, align_B); reuse on alloc; bind with identical (memory handle, offsets, range, map flags) skips MapMemoryDma; rebind unmaps the old mapping first; nvkmd_nvrm_va_forget_mem unmaps+parks ranges when their memory is freed (nvkmd_nvrm_mem_free_now before nvRmApiFree(hMemoryPhys)); nvkmd_nvrm_va_drop_dev evicts on device destroy; markers 'nvk: va cache ON/OFF ...' (+ stats every 4x ops). Local verification: full clean scripts/build_legacy_nvk.sh to tmp/nvk-vacache-out (patch applies on fresh export), incremental build 0 warnings; new scripts/vk_va_cache_test.c (Vulkan loader + local ICD json) default vs NVK_VA_CACHE=0: loop avg 2131x695 s=8 0.00 vs 35.89 ms (alternating-offset rebind 5.06 vs 35.89), 3000x1689 s=8 0.01 vs 151.24 ms, 2131x695 s=1 0.01 vs 13.30 ms; pixel clear+readback PASS at both bind offsets (0 / 64 MB) in both modes. Test updates: pages_switch_test.sh now checks installed NVK codesign+markers, runs vk_va_cache_test A/B, msaa_texbench in three configs (default / NVK_VA_CACHE=0 / NVMTL_MS_POOL=0+NVK_VA_CACHE=0; extended with repeated same-size s=8 loops), and pages_probe with separate outdirs default vs NVK_VA_CACHE=0 (dwell <=1000 ms and <=0.6x control; fixed summary paths)."

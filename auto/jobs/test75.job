@@ -1,0 +1,19 @@
+JOB_ID="test75"
+JOB_MODE="kext"
+JOB_BUILD='bash scripts/build_nvrmlegacy_auto.sh && xcrun clang -O2 -arch x86_64 -framework IOKit -framework CoreFoundation -o "$ROOT/tmp/nvrml_vacount" "$ROOT/scripts/nvrml_vacount.c" && codesign -s - -f "$ROOT/tmp/nvrml_vacount" && xcrun clang -O2 -arch x86_64 -framework IOKit -framework CoreFoundation -o "$ROOT/tmp/hostmem_probe" "$ROOT/scripts/hostmem_probe.c" && codesign -s - -f "$ROOT/tmp/hostmem_probe"'
+JOB_KEXT="NVRMLegacy"
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=1
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/objtable_regression.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="NVRMLegacy dynamic service-wide resource tables + diagnostics (TODO 1 follow-up). fVirts/fDmas were fixed 4096-slot arrays with silent ring eviction and full-array scans; now heap tables starting at 256 entries and doubling on demand to 65536, compact on drop/clear, lookups stop at the live count, growth failures counted (virtGrowFails/dmaGrowFails) instead of overwriting a live record, freed in stop(). New ioreg diagnostics published with 64-step throttling and force at start/close: virtCount/virtCap/virtHighWater/virtGrowFails, dmaCount/dmaCap/dmaHighWater/dmaGrowFails, mapCount/mapHighWater, hostMemCount/hostMemHighWater, objConns (connections with recorded objects; objCount is the system-wide aggregate across all live connections). Leftovers from test40 explained: objCount=134 after close was the other live connection(s)' aggregate baseline (now visible via objConns), and 'after free all status=0x1f' was the vacount probe allocating 0x50a0 with flags 0x80100, missing the 0x20000 VA flag bit the 387 RM requires (tmp/vac_flags: 0xa0100 and 0xa0300 succeed; 0x80100, 0x80300, 0x20000, 0x80000, 0x100 all return 0x1f); scripts/nvrml_vacount.c now uses 0xa0300, checks every free status and prints RESULT OK/FAIL. scripts/objtable_regression.sh extended: vacount 0/1500/9000 (alloc count, free status, after-free reuse), ioreg objCap>=16384/objHighWater>=9002/virtCap>=16384/virtHighWater>=9000/virt+dma growFails=0, objCount/objConns back to baseline after close, hostmem_probe hostMemHighWater>=2/hostMemAllocs>=1, mtlprobe RESULT OK with dmaHighWater/mapHighWater>=1. Build: NVRMLegacy sha256 42ba74629357e10ac7201c5e566d5ed4aecbaf775553c9b51d47497e0b55f9e5; kext install + AuxKC rebuild + reboot; postboot runs objtable_regression.sh."

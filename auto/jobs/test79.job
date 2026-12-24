@@ -1,0 +1,19 @@
+JOB_ID="test79"
+JOB_MODE="custom"
+JOB_BUILD=''
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/display_guard_test.sh --soak-seconds 120'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="Display keep-awake guard for the repeated no-display/force-reboot issue (TODO 24b: 2026-12-24 07:38 and 13:22; idle display turns off after ~5 min even with displaysleep=0, and waking it can leave the panel black). New LaunchAgent com.tomheaven.nvauto.display runs /usr/bin/caffeinate -d -i -u (RunAtLoad + KeepAlive, Aqua session) holding PreventUserIdleDisplaySleep/PreventUserIdleSystemSleep while automation is installed; install_launchagent.sh installs it, disable_auto.sh boots it out and removes the plist plus any fallback caffeinate. postboot.sh starts a detached caffeinate -d -i -u fallback if none is running and records display.txt (guard pid/cmd, CGSSessionScreenIsLocked, IODisplayWrangler CurrentPowerState, pmset assertions and recent display on/off events) plus display_guard_pid in meta.txt. New scripts/display_guard_test.sh: plist lint/installed/loaded+running pid is caffeinate, caffeinate -d -i -u alive and owns both sleep assertions, IODisplayWrangler power state 4, session unlocked, ScreenCap preflight passes, 120 s soak with no new 'Display is turned off' pmset event and no poll seeing panel off/lock/guard exit, postboot/disable/install wiring + bash -n. This job reboots with no driver change so the LaunchAgent context is exercised from login across the boot+65 s window where both display-off events happened; postboot runs the guard regression then resumes the agent loop. Docs: auto/README.md, TODO 24b/§33, roadmap s9/s10."

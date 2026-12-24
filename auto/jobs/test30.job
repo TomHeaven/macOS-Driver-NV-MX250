@@ -1,0 +1,19 @@
+JOB_ID="test30"
+JOB_MODE="kext"
+JOB_BUILD='bash scripts/build_nvrmlegacy_auto.sh'
+JOB_KEXT="NVRMLegacy"
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=1
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='echo "=== mtlprobe ==="; NVMTL_PROCESS_ENV=1 NVRM_XNU_TRACE=1 NVMTL_LOG_PATH="$RES/nvmtl-probe.log" "$AUTO/bin/run_timeout.py" 30 "$ROOT/tmp/mtlprobe"; echo "mtlprobe_rc=$?"; echo "=== ioreg NVRMLegacy after mtlprobe ==="; ioreg -w 0 -c NVRMLegacy -l'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="Fix test29 close hang: 387 RM generic NvRmAlloc(class 0x0002) creates a hollow ContextDma without its info block ([obj+0x368]==NULL): NvRmFree returns 0x1f, it leaks, and RM client destroy hangs on it. Route every class-0x0002 alloc (NVK's notifier ctxdma and channel candidate ctxdmas) through the legacy NVOS39 NvRmAllocContextDma2 wrapper, which builds a real ContextDma. Also make clientClose free leaf resources explicitly children-first with per-object status logging before the root client free, so one bad object cannot wedge the RM teardown."

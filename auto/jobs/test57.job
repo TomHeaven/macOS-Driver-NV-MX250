@@ -1,0 +1,19 @@
+JOB_ID="test57"
+JOB_MODE="plugin"
+JOB_BUILD='bash scripts/build_nvmtl_plugin_auto.sh'
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=1
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/surfin_async_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="test56 follow-up + test56 FAIL diagnosis: test56 plugin change worked (descriptor alloc 2.00 sets/batch in real playback; desc_batch_probe/nvmtltest RESULT OK) but test56 failed because the console session screen was locked since boot+20s (CGSSessionScreenIsLocked=Yes, autoLoginUserScreenLocked=1): screencap saw only lock-screen wallpaper (valid=0) while PowerPoint played behind it, and the old telemetry sampled a not-yet-playing cold PowerPoint (37 s to slideshow) with vacuous assertions. test57 plugin patch (nvmtl_vk.h/nvmtl_vk.c/NVMTLObjects.m): asynchronous host-pages surface-in upload: nvmtl_vk_image_write_host_async submits the imported-pages copy engine DMA without waiting and hands the handle to the nvmtl-hostup reaper thread (via nvk_image.up_token); the reaper waits the fence, releases the temp host import/lease and invokes done_cb, which does the deferred IOSurfaceUnlock+CFRelease (the surface read lock stays held until the copy engine finishes reading the pages); upload_barrier covers readback/surface-out/migrate/destroy, nvmtl_vk_image_write_host and nvmtlSurfaceIn/SurfaceOutDirtied barrier before touching import/lock, and NVMTLTexture dealloc barriers before image_destroy/_hostPages drop. NVMTL_ASYNC_SURFACE_UPLOAD defaults ON for apps (WindowServer stays sync) and =0 keeps the old synchronous path. Submit census key renamed to 'surface upload async (imported pages)' (no comma). Probe scripts/hostimport_probe.m gains test_surface_in_async: 1280x720 IOSurface x 120 frames, per-frame BGRA pattern sampled by compute 8x8 and verified (plus immediate getBytes barrier check) + setTexture/encode timings; on the old plugin it passed 120/120 with setTexture 3.3 ms (matches PowerPoint 3.2 ms sync stall). Harness fixes: video_telemetry.py waits for real playback (census passes>=300 and readbacks/uploads>=10, retry, relaxed window check) and records playback/playback_detect_s; ppt_video_order/video_pace_bench return rc=4 LOCKED_SKIP when CGSSessionScreenIsLocked=Yes; new scripts/surfin_async_test.sh checks plugin markers/release/codesign, hostmem_test regression, host unit tests (schedule policy/tex upload/import cache), nvmtltest async vs NVMTL_ASYNC_SURFACE_UPLOAD=0 pixel+timing A/B, 12 s PowerPoint telemetry async vs sync A/B (host uploads/readbacks, async upload wait <= 1.0 ms/upload, sync >= 1.5x async, async/sync census keys, NVDEC default-off, no errors), and 16 s barcode pacing with TCC_SKIP(3)/LOCKED_SKIP(4) tolerated. Local build PASS: staged plugin sha256 7d19979175231f3e8222158033c5f1ef1e4f5e0271f6b5ef825d0a761655ed7e; host unit tests PASS."

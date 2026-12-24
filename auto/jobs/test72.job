@@ -1,0 +1,19 @@
+JOB_ID="test72"
+JOB_MODE="plugin"
+JOB_BUILD='bash scripts/build_nvmtl_plugin_auto.sh'
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=1
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/pages_switch_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="test72 PowerPoint full-screen slide-switch latency follow-up (TODO 2c.6): NVMTL large single-sample image pool (plugin only, release safe, env NVMTL_LARGE_IMG_POOL default ON, =0 A/B control). test71 postboot PASS: NVK VA cache works (installed NVK sha 067cc33a..., markers/codesign OK; vk_va_cache_test default vs NVK_VA_CACHE=0: loop avg 0.02 vs 9.00 ms/iter 2131x695 s=8, 0.02 vs 40.72 ms 3000x1689 s=8, 0.01 vs 2.65 ms 2131x695 s=1, pixel checks PASS at both bind offsets; msaa_texbench default/cacheoff/off pixel+timing PASS: second create 1.71/7.0/12.9 ms 2131x695 and 1.52/21.6/116.2 ms 3000x1689, frees 0.03 ms, loops 0.14/0.02/1.51 vs 9.05/42.32/4.57 vs 23.74/86.94/6.66 ms/iter; telemetry hostmem/mtlprobe OK; pages_probe LOCKED_SKIP because the console locks 21 s after auto-login). New root cause found in test70 pages_timing.log: PowerPoint's slide switch also creates 345 single-sample shared-storage resolve targets per 13 s (1073 MB total, ~126 MB/slide) on top of the s=8 targets; the VA cache removes only the VA half, each remaining s=1 image still does a VkDeviceMemory alloc/free through the 387 RM (~0.25 ms/MB; loop avg 1.25 ms 2131x695 / 2.17 ms 3000x1689 with VA cache ON). Plugin change (src/nullmoth-nvidia-macos-driver/plugin/nvmtl_vk.c; backup tmp/nvmtl_vk.c.pre-test72): refactor ms_pool_bind into nvmtl_large_pool_bind_kind(); add pool kind 5 g_limg_pool + limg_pool_on() + nvmtl_limg_pool_bind() called from nvmtl_vk_image_create_typed_lifetime_body after image_pool_bind; pools plain 2D single-layer single-mip device-local colour images >= 4 MiB, <= 256 MiB (a8=0, storage=0, bw=1, mtl_type=2), placing them at aligned offsets in shared 32..256 MiB blocks; logs 'vk: large image pool ON/OFF ...' and 'vk: large image pool: %llu placed images ...'. Probe scripts/msaa_texbench.m extended: s=1 3000x1689 loop, large pool pixel check (two live 1536x1024 s=1 targets, second at nonzero offset, clear+readback), slide churn (10 PowerPoint descriptor sizes s=8+s=1, 6 slides, steady avg). pages_switch_test.sh: 4 configs default / NVK_VA_CACHE=0 / NVMTL_LARGE_IMG_POOL=0 / both pools+VA off; asserts s=1 loops <=0.35x large-pool-off and fast, slide churn default <=0.35x cache-off and <=0.60x large-pool-off and <=15 ms/slide, pixel checks all PASS, markers per config; pages_probe default vs NVK_VA_CACHE=0 with large-pool ON markers (LOCKED_SKIP tolerated). Local build PASS 0 warnings (build binary sha256 1afbac03a295fcb7c5375ef7278956f74c6bba026dec111525caaeba8677eb20; staged bundle binary sha256 de7dfd4bb9db292e47d50e7d5b5783a6f85fc3b06cf00da666847edcd3fb7ed6), codesign verify OK, markers verified, host unit tests PASS; new probe dry-run on installed old plugin: pixel PASS, s=1 loops 1.25/2.17 ms, slide churn steady 21.02 ms/slide."

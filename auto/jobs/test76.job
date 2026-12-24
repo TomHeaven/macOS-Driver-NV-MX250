@@ -1,0 +1,19 @@
+JOB_ID="test76"
+JOB_MODE="custom"
+JOB_BUILD=''
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/objtable_regression.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test76 inline verification (no driver change): fix the only test75 FAIL, which was a regression-script assertion defect, not a kext bug. NVRMLegacy's objCount is the service-wide aggregate over all live connections; between the pre-vacount baseline (2676) and the post-close sample (3445) other live GUI/WindowServer clients allocated +769 objects while objConns stayed 28, so the old '+512 tolerance' check wrongly blamed the 9002-record probe connection. The probe connection was in fact dropped: its kernel close (pid 1446) showed leaf objects=1 and objHighWater=9002; a leaked 9002-record connection would make objCount >= objHighWater. scripts/objtable_regression.sh now re-reads ioreg up to 8x/0.25s for teardown settle and asserts objCount after close < objHighWater (plus objConns <= baseline+2), printing the baseline drift; local dry-run on the installed test75 kext PASSes all checks (vacount 0/1500/9000, ioreg objCap=16384/objHighWater=9002/virtCap=16384/virtHighWater=10300/dmaGrowFails=0, hostmem_probe, mtlprobe RESULT OK). Reruns the full objtable_regression.sh inline to confirm test75 kext + updated regression PASS on the installed build (NVRMLegacy sha256 42ba74629357e10ac7201c5e566d5ed4aecbaf775553c9b51d47497e0b55f9e5)."

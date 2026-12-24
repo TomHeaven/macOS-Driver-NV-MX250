@@ -1,0 +1,19 @@
+JOB_ID="test74"
+JOB_MODE="custom"
+JOB_BUILD=''
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/pages_switch_test.sh && python3 scripts/ppt_stress_test.py --outdir "$RES/ppt_stress" --video-seconds 90 --slides-seconds 60'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test74 inline verification (no driver change): (1) test73 follow-up: msaa_texbench slidebench now reports steady median/max and pages_switch_test.sh asserts the steady median (<=60 ms absolute under post-boot Spotlight/mediaanalysisd load; regression signal stays the same-window ratios default <=0.35x cache-off and <=0.60x large-pool-off). test73's only FAIL was the absolute slide-churn threshold (20.74 ms avg vs <=15); immediate re-runs of the installed build gave 2.99/2.99/3.67 ms, and later loaded runs gave median 8.6-39 ms, proving wall-time noise. Re-runs the whole pages_switch_test.sh on the installed test73 build (signed NVK 585043b5... = 06cb4d06... with the VA-cache multi-bind fix; plugin test72 de7dfd4b...) to get a clean PASS: hostmem_probe+mtlprobe, host unit tests, vk_va_cache_test, vk_va_multibind_test default/NVK_VA_CACHE=0, msaa_texbench four configs with median churn, PowerPoint slideshow GPU-fault regression default/NVK_VA_CACHE=0; pages_probe stays LOCKED_SKIP because autoLoginUserScreenLocked=1 locks the console at boot+18 s (not a driver issue). (2) new scripts/ppt_stress_test.py: clean no-probe PowerPoint stress for TODO 25 EXC_GUARD (only nvmtl_force injected; 90 s barcode video playback + 60 s pages auto-advance slideshow; checks PowerPoint stays alive, video census/readbacks advance, no device lost/FAULTED/MMU fault, and no new Microsoft PowerPoint .ips crash report in ~/Library/Logs/DiagnosticReports). All 5 PowerPoint EXC_GUARD reports today came from the pages_timing_probe dealloc-swizzle dylib or the buggy test71 NVK device-lost runs (10:44 matches nvmtl-fault-5093.txt); a clean 2.5-min stress under the installed build confirms whether the plugin alone is stable. Local dry-run (10 s/8 s) RESULT OK: video 6 censuses/343 readbacks, slides 5 censuses/574 passes. Docs synced (TODO §29, roadmap s9/s10, NVIDIA_CAPABILITIES.md)."

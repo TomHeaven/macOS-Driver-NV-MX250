@@ -1,0 +1,19 @@
+JOB_ID="test41"
+JOB_MODE="plugin"
+JOB_BUILD='bash scripts/build_nvmtl_plugin_auto.sh'
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=1
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/ppt_video_order_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="NVMTL plugin: PowerPoint video old-frame fix. Root cause reproduced with a frame-barcode H.264 video in a ppsx copy and ~10-15 Hz screen barcode sampling: PowerPoint renders slideshow frames into a single-plane 3000x2000 IOSurface via NVMTL private images and hands it to WindowServer on command-buffer Scheduled; default schedule mode 3 publishes single-plane surface writes only after Scheduled, so WindowServer briefly composites the previous frame (2-9 backward jumps per 16 s on NVMTL vs 0 on Intel). A/B: NVMTL_SCHEDULE_AFTER_SURFACE_WRITES=1/2 and NVMTL_ASYNC_COMMIT=0 eliminate jumps (30 fps kept). Fix: plugin/nvmtl_schedule_policy.h adds Microsoft PowerPoint to the mode-1 publishes-first process group (nvmtl_schedule_publishes_first); test_schedule_policy.c updated and passes. Built release NVMTLDriver.bundle with scripts/build_nvmtl_plugin_auto.sh (macOS 14.4 SDK compat header + Metal4 build-copy stub; release markers verified; binary sha256 0c1e163c9236a51723db2109ba88a7634e6000218a3cd8a0d3951de7fcf47e0a). Installed via helper + advisory reboot (plugin change). Postboot custom test scripts/ppt_video_order_test.sh: verifies installed bundle signature + PowerPoint policy string, 16 s barcode playback with default knobs (expect 0 backward jumps, >=340 frames), mtlprobe RESULT OK."

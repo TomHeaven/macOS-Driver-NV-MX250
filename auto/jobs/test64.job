@@ -1,0 +1,19 @@
+JOB_ID="test64"
+JOB_MODE="plugin"
+JOB_BUILD='bash scripts/build_nvmtl_plugin_auto.sh'
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=1
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/surfin_defer_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="test64 PowerPoint video-path: defer the bind-time IOSurface surface-in upload off the render thread. Live per-call profiling of the slideshow loop (tmp/tp2_probe.dylib, test63 plugin, 27.2 fps, 36.8 ms/present) showed the render thread spends ~12.5 ms/frame in NVMTL calls (commit 3.2, draw 2.5, setFragmentTexture 2.3 incl. the 1280x720 video surface 1.9, setRenderPipelineState 1.4, renderCommandEncoder ~1.5, endEncoding 0.6, setVertexBytes 0.6) plus 8.2 ms in waitUntilScheduled (7.3 ms = 24 MB fused readback CE copy at 3.3 GB/s over PCIe + ~0.8 ms submit-to-start); per-CB GPUStartTime/EndTime (tmp/tp_gpu_probe.dylib) shows the 33 render passes take only ~6 ms GPU (GPU is not the bottleneck). Injecting an IOSurfaceLock probe around the video bind showed the first read lock of each freshly decoded frame blocks 0.5-2.5 ms (waiting for the Intel hardware decoder's in-flight GPU write; a second lock is ~2 us) and the plugin's upload path adds 0.3-0.9 ms (cached host import, cmd_begin+submit, class/submit lock contention); unchanged frames bind in ~70 us. Plugin change (release safe, env A/B NVMTL_SURFIN_DEFER, default ON for apps, WindowServer stays synchronous): NVMTLObjects.m queues a changed surface-bound texture (image already in SHADER_READ_ONLY_OPTIMAL) for a dedicated nvmtl-surfin pthread instead of locking/importing/submitting inside setFragmentTexture/setVertexTexture/compute setTexture; the worker runs the existing [t nvmtlSurfaceIn] (IOSurfaceLock, cached host import, async CE copy submit, deferred unlock) and clears a per-request token (_surfDefReq) before waking the pump (nvmtl_commit_resume_pump). NVMTLEventSync.m: nvmtlSubmitAhead and nvmtlAdvancePart hold a part while nvmtl_res_has_deferred_surfin(part->resources) sees a deferred texture, so the upload CB is on the queue before the CB that samples it (queue order, image layout identical before/after the upload). Logs: 'surface-in: deferred bind-time upload ON/OFF (NVMTL_SURFIN_DEFER=...)', 'surface-in deferred: N uploads on the upload worker', 'commit: N parts held for a deferred surface upload'. Local build PASS 0 warnings: staged plugin sha256 7dd9b857d1f4da63e62a0dc1391f6dc1e2f01b073d6d499a29b0c979e3679487; host unit tests PASS (4+1+12). New scripts/video_settex_probe.m + scripts/video_settex_timing.py + scripts/surfin_defer_test.sh: plugin sha/codesign/release+new markers; hostmem_probe+mtlprobe; host unit tests; nvmtltest default vs NVMTL_SURFIN_DEFER=0 pixel/async/fusion regression + deferred ON/OFF, worker uploads>0 vs none; PowerPoint render-thread timing 10 s default vs control (1280x720 setFragmentTexture median <= 500 us and <= 0.6x control; present period informational); 12 s PowerPoint telemetry default vs control (playback, 0 errors, fusion active, host==readbacks, copy<=1 ms, pipeline cache active, NVDEC off, deferred uploads + held parts ON vs none); 16 s barcode pacing (LOCKED_SKIP tolerated)."

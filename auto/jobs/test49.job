@@ -1,0 +1,19 @@
+JOB_ID="test49"
+JOB_MODE="kext"
+JOB_BUILD='bash scripts/build_nvrmlegacy_auto.sh && xcrun clang -O2 -arch x86_64 -framework IOKit -framework CoreFoundation -o tmp/hostmem_probe scripts/hostmem_probe.c'
+JOB_KEXT="NVRMLegacy"
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=1
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/hostmem_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="stop"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="Kernel panic fix: NVRMLegacy NVOS02 OS descriptor host-memory import passed kernel-mapped address (kva) instead of the prepared IOMemoryDescriptor OSObject expected by 387 NVDAResmanWeb osCreateMemFromOsDescriptor (hostmem_probe panic at osIsAdministrator+0xd96 reading 0x5a5a poison as vtable). New NVRMLegacy: pass md as pMemory, drop kernel mapping, validate parent device/subdevice; scripts/hostmem_probe.c alloc/free regression with in-flight panic-loop marker; test49 installs NVRMLegacy+AuxKC, reboots, runs hostmem_test + mtlprobe. JOB_ACTION=stop pending verification."

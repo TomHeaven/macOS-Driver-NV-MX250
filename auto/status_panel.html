@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MX250 自动化开发状态</title>
+<style>
+  :root {
+    color-scheme: light;
+    --surface-0: #f4f4f2;
+    --surface-1: #fcfcfb;
+    --surface-2: #f0efec;
+    --border: #d9d8d4;
+    --text-primary: #0b0b0b;
+    --text-secondary: #52514e;
+    --text-muted: #777671;
+    --accent: #2a78d6;
+    --accent-soft: #e3eefc;
+    --status-good: #0ca30c;
+    --status-warning: #fab219;
+    --status-serious: #ec835a;
+    --status-critical: #d03b3b;
+    --status-good-bg: #e8f6e8;
+    --status-warning-bg: #fff5dc;
+    --status-critical-bg: #fbe9e9;
+    --mono: "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      color-scheme: dark;
+      --surface-0: #111110;
+      --surface-1: #1a1a19;
+      --surface-2: #242422;
+      --border: #343431;
+      --text-primary: #f0efec;
+      --text-secondary: #c3c2b7;
+      --text-muted: #98978e;
+      --accent: #3987e5;
+      --accent-soft: #1d2f44;
+      --status-good-bg: #153015;
+      --status-warning-bg: #3a2f12;
+      --status-critical-bg: #3a1c1c;
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --surface-0: #111110;
+    --surface-1: #1a1a19;
+    --surface-2: #242422;
+    --border: #343431;
+    --text-primary: #f0efec;
+    --text-secondary: #c3c2b7;
+    --text-muted: #98978e;
+    --accent: #3987e5;
+    --accent-soft: #1d2f44;
+    --status-good-bg: #153015;
+    --status-warning-bg: #3a2f12;
+    --status-critical-bg: #3a1c1c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--surface-0);
+    color: var(--text-primary);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 20px 20px 36px; }
+  .top { display: flex; align-items: flex-start; gap: 14px; flex-wrap: wrap; margin-bottom: 8px; }
+  .title-block { min-width: 0; flex: 1; }
+  .title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: .2px; }
+  .goal-line { margin-top: 3px; font-size: 12px; color: var(--text-muted); }
+  .header-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .updated { font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+  button.theme { background: var(--surface-1); color: var(--text-secondary); border: 1px solid var(--border); border-radius: 8px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+  button.theme:hover { border-color: var(--accent); color: var(--text-primary); }
+  .meta-line { font-size: 12px; color: var(--text-muted); margin: 0 0 14px; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
+  .meta-item { white-space: nowrap; }
+  .meta-item.warn { color: var(--text-primary); font-weight: 600; }
+  .meta-item.bad { color: var(--status-critical); font-weight: 700; }
+  .meta-item.ok { color: var(--text-secondary); }
+
+  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px; min-width: 0; }
+  .card h2 { margin: 0 0 8px; font-size: 12px; font-weight: 650; letter-spacing: .4px; color: var(--text-secondary); text-transform: uppercase; }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+  .card-head h2 { margin: 0; }
+  .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; }
+  .hero { font-size: 30px; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .hero.small { font-size: 24px; margin-top: 6px; }
+  .hero-unit { font-size: 16px; font-weight: 500; color: var(--text-muted); }
+  .sub { margin-top: 6px; font-size: 12px; color: var(--text-secondary); }
+  .muted { color: var(--text-muted); }
+  .mono { font-family: var(--mono); }
+  .pill-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .pill { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; padding: 2px 9px; font-size: 12px; font-weight: 600; border: 1px solid transparent; white-space: nowrap; }
+  .pill.good { background: var(--status-good-bg); color: var(--text-primary); border-color: var(--status-good); }
+  .pill.good .ic { color: var(--status-good); }
+  .pill.critical { background: var(--status-critical-bg); color: var(--text-primary); border-color: var(--status-critical); }
+  .pill.critical .ic { color: var(--status-critical); }
+  .pill.warning { background: var(--status-warning-bg); color: var(--text-primary); border-color: var(--status-warning); }
+  .pill.warning .ic { color: var(--status-warning); }
+  .pill.neutral { background: var(--surface-2); color: var(--text-secondary); border-color: var(--border); }
+  .progress { margin-top: 10px; height: 9px; border-radius: 999px; background: var(--surface-2); overflow: hidden; border: 1px solid var(--border); }
+  .progress > div { height: 100%; background: var(--accent); border-radius: 999px; transition: width .3s ease; }
+  .progress.grow { flex: 1; margin-top: 0; }
+  .iters { display: flex; gap: 5px; margin-top: 9px; }
+  .iters span { flex: 1; height: 8px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); }
+  .iters span.used { background: var(--accent); border-color: var(--accent); }
+
+  .two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; }
+  .issue-card { border-left: 4px solid var(--status-critical); }
+  .issue-card.issue-good { border-left-color: var(--status-good); }
+  .issue-card.issue-pending { border-left-color: var(--status-warning); }
+  .issue-card.issue-none { border-left-color: var(--border); }
+  .issue-short { font-size: 17px; font-weight: 650; line-height: 1.45; overflow-wrap: anywhere; }
+  .plan { font-size: 15px; font-weight: 600; line-height: 1.55; overflow-wrap: anywhere; }
+  .inline-fold { margin-top: 12px; }
+  .inline-fold > summary { cursor: pointer; font-size: 12px; color: var(--accent); user-select: none; }
+  .inline-fold .fold-body { margin-top: 8px; }
+  ul.list { margin: 6px 0 0; padding-left: 18px; font-size: 12px; color: var(--text-secondary); }
+  ul.list li { margin: 3px 0; overflow-wrap: anywhere; }
+  pre { margin: 7px 0 0; padding: 10px 12px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px; font: 11.5px/1.5 var(--mono); color: var(--text-secondary); white-space: pre-wrap; word-break: break-word; max-height: 240px; overflow: auto; }
+
+  details.fold { background: var(--surface-1); border: 1px solid var(--border); border-radius: 14px; margin-top: 12px; overflow: hidden; }
+  details.fold > summary { list-style: none; cursor: pointer; padding: 13px 18px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; user-select: none; }
+  details.fold > summary::-webkit-details-marker { display: none; }
+  details.fold > summary:hover { background: var(--surface-2); }
+  details.fold .chev { display: inline-block; width: 14px; color: var(--text-muted); transition: transform .15s ease; font-size: 12px; }
+  details.fold[open] .chev { transform: rotate(90deg); }
+  .fold-title { font-size: 13px; font-weight: 650; }
+  .fold-right { margin-left: auto; font-size: 12px; color: var(--text-secondary); text-align: right; overflow-wrap: anywhere; }
+  details.fold .fold-body { padding: 14px 18px 18px; border-top: 1px solid var(--border); }
+  .goal-text { font-size: 13.5px; line-height: 1.6; color: var(--text-secondary); }
+  .roadmap-progress-row { display: flex; align-items: center; gap: 12px; margin-top: 12px; flex-wrap: wrap; }
+  .roadmap-counts { font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
+  .stage-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+  .stage { border: 1px solid var(--border); border-radius: 11px; padding: 11px 13px; background: var(--surface-1); min-width: 0; }
+  .stage.current { border-color: var(--accent); background: var(--accent-soft); }
+  .stage-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 5px; }
+  .stage-idx { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+  .stage-title { font-size: 13.5px; font-weight: 650; line-height: 1.35; }
+  .stage-detail { margin-top: 5px; font-size: 12px; color: var(--text-secondary); line-height: 1.5; overflow-wrap: anywhere; }
+  .stage-evidence { margin-top: 5px; font-size: 11.5px; color: var(--text-muted); line-height: 1.45; overflow-wrap: anywhere; }
+  .stage-live { margin-top: 6px; font-size: 12px; font-weight: 650; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th { text-align: left; color: var(--text-muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .4px; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+  td { padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: top; overflow-wrap: anywhere; }
+  tr:last-child td { border-bottom: none; }
+  td.nowrap, th.nowrap { white-space: nowrap; }
+  .table-wrap { overflow-x: auto; }
+  .detail-section { margin-bottom: 16px; }
+  .detail-section:last-child { margin-bottom: 0; }
+  .detail-section h3 { margin: 0 0 6px; font-size: 12px; color: var(--text-muted); font-weight: 650; letter-spacing: .3px; text-transform: uppercase; }
+  .kv { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 4px 10px; font-size: 12px; margin: 6px 0 0; }
+  .kv dt { color: var(--text-muted); }
+  .kv dd { margin: 0; color: var(--text-secondary); overflow-wrap: anywhere; }
+  .footer { margin-top: 16px; font-size: 11.5px; color: var(--text-muted); display: flex; gap: 14px; flex-wrap: wrap; }
+  .footer code { font-family: var(--mono); }
+  @media (max-width: 900px) {
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .two-col { grid-template-columns: 1fr; }
+    .stage-grid { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 560px) {
+    .kpi-grid { grid-template-columns: 1fr; }
+    .hero { font-size: 26px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="title-block">
+      <div class="title-row">
+        <h1>MX250 驱动自动化</h1>
+        <span id="liveStatus" class="pill neutral"><span class="ic">•</span><span>加载中</span></span>
+      </div>
+      <div class="goal-line">目标：dGPU 作为离屏 Metal 加速（不点亮 NVIDIA Framebuffer）</div>
+    </div>
+    <div class="header-right">
+      <span class="updated">更新于 <span id="updated">-</span> · 每 30 秒</span>
+      <button class="theme" id="refreshBtn" type="button">立即刷新</button>
+      <button class="theme" id="themeBtn" type="button">切换主题</button>
+    </div>
+  </header>
+  <div class="meta-line" id="metaLine"></div>
+
+  <section class="kpi-grid">
+    <div class="card">
+      <h2>当前测试</h2>
+      <div class="hero mono" id="jobId">—</div>
+      <div class="pill-row" id="jobBadges"></div>
+      <div class="sub" id="jobSub"></div>
+    </div>
+    <div class="card">
+      <h2>已执行时间</h2>
+      <div class="hero" id="elapsedBig">—</div>
+      <div class="sub" id="elapsedSub"></div>
+      <div class="sub muted" id="elapsedSub2"></div>
+    </div>
+    <div class="card">
+      <h2>自动化剩余重启</h2>
+      <div class="hero"><span id="remainBig">—</span> <span class="hero-unit">/ <span id="remainMax">5</span> 次</span></div>
+      <div class="progress" role="progressbar" aria-label="自动迭代已用额度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="remainProgress"><div id="remainBar" style="width:0%"></div></div>
+      <div class="iters" id="remainDots"></div>
+      <div class="sub" id="remainSub"></div>
+    </div>
+    <div class="card">
+      <h2>后台 Claude</h2>
+      <div class="pill-row" id="agentState"></div>
+      <div class="hero small" id="agentBig">—</div>
+      <div class="sub" id="agentSub"></div>
+    </div>
+  </section>
+
+  <section class="two-col">
+    <div class="card issue-card" id="issueCard">
+      <div class="card-head"><h2>当前问题</h2><div id="issueBadge"></div></div>
+      <div class="issue-short" id="issueShort">—</div>
+      <div class="sub" id="issueMeta"></div>
+      <details class="inline-fold" id="issueDetails">
+        <summary>查看细节（nvk-reason / RM / 内核行）</summary>
+        <div class="fold-body">
+          <ul class="list" id="issueDetailList"></ul>
+          <div class="sub" id="issueReasonsLabel"></div>
+          <pre id="issueReasons"></pre>
+        </div>
+      </details>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>下一步计划</h2></div>
+      <div class="plan" id="planSummary">—</div>
+      <div class="sub" id="planMeta"></div>
+      <div id="planPending"></div>
+    </div>
+  </section>
+
+  <details class="fold" id="fold-roadmap">
+    <summary>
+      <span class="chev">▸</span>
+      <span class="fold-title">开发目标与完整路线图</span>
+      <span class="fold-right" id="roadmapSummaryLine"></span>
+    </summary>
+    <div class="fold-body">
+      <div class="goal-text" id="roadmapGoal"></div>
+      <div class="roadmap-progress-row">
+        <div class="progress grow" role="progressbar" aria-label="整体路线图进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="roadmapProgress"><div id="roadmapBar" style="width:0%"></div></div>
+        <span class="roadmap-counts" id="roadmapCounts"></span>
+      </div>
+      <div class="stage-grid" id="stageGrid"></div>
+    </div>
+  </details>
+
+  <details class="fold" id="fold-history">
+    <summary>
+      <span class="chev">▸</span>
+      <span class="fold-title">测试历史</span>
+      <span class="fold-right" id="historySummary"></span>
+    </summary>
+    <div class="fold-body">
+      <div class="table-wrap" id="historyTable"></div>
+    </div>
+  </details>
+
+  <details class="fold" id="fold-details">
+    <summary>
+      <span class="chev">▸</span>
+      <span class="fold-title">运行详情与日志</span>
+      <span class="fold-right" id="detailsSummary"></span>
+    </summary>
+    <div class="fold-body">
+      <div class="detail-section">
+        <h3>当前 job 说明</h3>
+        <div id="jobNotesDetail"></div>
+      </div>
+      <div class="detail-section">
+        <h3>Claude 进程详情</h3>
+        <div id="agentDetail"></div>
+        <div id="agentLog"></div>
+      </div>
+      <div class="detail-section">
+        <h3>待执行队列</h3>
+        <div id="pendingDetail"></div>
+      </div>
+      <div class="detail-section" id="notesSection">
+        <h3>AGENT_NOTES.md</h3>
+        <div id="notesDetail"></div>
+      </div>
+      <div class="detail-section">
+        <h3>LaunchAgent 最近日志</h3>
+        <div id="launchLog"></div>
+      </div>
+    </div>
+  </details>
+
+  <div class="footer">
+    <span>数据源：<code>auto/status-data.js</code> ← <code>auto/bin/status_snapshot.py</code></span>
+    <span>路线图：<code>auto/roadmap.json</code></span>
+    <span>结果：<code>auto/results/</code></span>
+  </div>
+</div>
+
+<script>
+(function () {
+  var DATA = null;
+
+  function $(id) { return document.getElementById(id); }
+  function setText(id, v) { var el = $(id); if (el) el.textContent = (v === null || v === undefined || v === "") ? "-" : String(v); }
+  function esc(v) {
+    if (v === null || v === undefined) return "";
+    return String(v).replace(/[&<>"']/g, function (c) {
+      return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c];
+    });
+  }
+  function pill(kind, icon, text) {
+    return '<span class="pill ' + esc(kind) + '"><span class="ic">' + esc(icon) + '</span>' + esc(text) + '</span>';
+  }
+  function passPill(v) {
+    if (v === true) return pill("good", "✓", "PASS");
+    if (v === false) return pill("critical", "✕", "FAIL");
+    return pill("neutral", "•", "未完成");
+  }
+  function phaseLabel(phase) {
+    var map = { idle: "空闲", post: "等待开机后测试", inline: "内联测试中", "": "空闲" };
+    return map[phase] || phase;
+  }
+
+  function restoreFolds() {
+    ["roadmap", "history", "details"].forEach(function (k) {
+      var el = $("fold-" + k);
+      if (!el) return;
+      try {
+        var v = localStorage.getItem("nvauto-fold-" + k);
+        if (v === "1") el.open = true;
+        else if (v === "0") el.open = false;
+      } catch (e) {}
+      el.addEventListener("toggle", function () {
+        try { localStorage.setItem("nvauto-fold-" + k, el.open ? "1" : "0"); } catch (e) {}
+      });
+    });
+  }
+
+  function render() {
+    var d = DATA;
+    if (!d) return;
+    var sys = d.system || {};
+    var job = d.job || {};
+    var auto = d.automation || {};
+    var issue = d.issue || {};
+    var agent = d.agent || {};
+    var plan = d.next_plan || {};
+    var pending = d.pending_jobs || [];
+    var rm = d.roadmap || { goal: "", stages: [], counts: {}, percent: 0 };
+    var stages = rm.stages || [];
+    var counts = rm.counts || {};
+
+    setText("updated", d.generated_at || "-");
+
+    // Overall live status
+    var liveKind = "good", liveIcon = "●", liveText = "自动化运行中";
+    if (sys.paused) { liveKind = "warning"; liveIcon = "⏸"; liveText = "自动化已暂停"; }
+    else if (job.phase === "post" || job.phase === "inline") { liveKind = "warning"; liveIcon = "▶"; liveText = "自动测试进行中"; }
+    else if (agent.running) { liveKind = "good"; liveIcon = "▶"; liveText = "Claude 自动修复中"; }
+    else if ((auto.remaining_iterations || 0) <= 0 && (auto.max_iterations || 0) > 0) { liveKind = "warning"; liveIcon = "■"; liveText = "自动迭代已停止"; }
+    else if (pending.length) { liveKind = "neutral"; liveIcon = "•"; liveText = "待执行 job " + pending[0].id; }
+    $("liveStatus").className = "pill " + liveKind;
+    $("liveStatus").innerHTML = '<span class="ic">' + esc(liveIcon) + '</span>' + esc(liveText);
+
+    // Meta line: only show anomalies strongly
+    var meta = [];
+    meta.push('<span class="meta-item ' + (sys.helper ? "ok" : "bad") + '">helper ' + (sys.helper ? "✓" : "✕ 缺失") + '</span>');
+    meta.push('<span class="meta-item ok">Wi-Fi ' + esc(sys.last_wifi || sys.wifi || "-") + (sys.wifi === "online" ? " ✓" : "") + '</span>');
+    var nvh = sys.nvaccel_headless;
+    if (nvh !== null && nvh !== undefined) {
+      meta.push('<span class="meta-item ' + (String(nvh) === "1" ? "ok" : "warn") + '">NVAccel headless=' + esc(nvh) + (String(nvh) === "1" ? " ✓" : " ⚠") + '</span>');
+    }
+    if (auto.pending_reboot) meta.push('<span class="meta-item warn">待重启: ' + esc(auto.pending_reboot) + ' ⚠</span>');
+    if (job.phase === "post" || job.phase === "inline") meta.push('<span class="meta-item warn">阶段：' + esc(phaseLabel(job.phase)) + '</span>');
+    $("metaLine").innerHTML = meta.join("");
+
+    // KPI 1: current test
+    setText("jobId", job.id || "—");
+    var jb = [];
+    if ((job.phase === "post" || job.phase === "inline") && (job.summary_pass === null || job.summary_pass === undefined)) {
+      jb.push(pill("warning", "▶", "进行中"));
+    } else {
+      jb.push(passPill(job.summary_pass));
+    }
+    if (job.mode) jb.push(pill("neutral", "•", "模式 " + job.mode));
+    if (job.action) jb.push(pill("neutral", "•", "动作 " + job.action));
+    $("jobBadges").innerHTML = jb.join("");
+    $("jobSub").textContent = "开始于 " + (job.started || "-") + " · 最近结果 " + (job.latest_result || "-") +
+      (job.test_exit !== null && job.test_exit !== undefined ? "（退出码 " + job.test_exit + "）" : "");
+
+    // KPI 2: elapsed
+    setText("elapsedBig", job.elapsed || "-");
+    $("elapsedSub").textContent = "测试阶段 " + (job.test_elapsed && job.test_elapsed !== "-" ? job.test_elapsed : (job.active ? "进行中" : "-")) +
+      " · " + (job.active ? "当前任务进行中" : "当前任务已完成");
+    $("elapsedSub2").textContent = agent.running
+      ? "Claude 已运行 " + (agent.elapsed || "-") + "（PID " + (agent.pid || "-") + "）"
+      : "当前无 Claude 进程运行 · 最近结果时间 " + (job.end_timestamp || "-");
+
+    // KPI 3: remaining restarts / iterations
+    var used = auto.used_iterations || 0;
+    var maxIter = auto.max_iterations || 5;
+    var remaining = auto.remaining_iterations || 0;
+    setText("remainBig", remaining);
+    setText("remainMax", maxIter);
+    var usedPct = maxIter > 0 ? Math.min(100, Math.round(used / maxIter * 100)) : 0;
+    $("remainBar").style.width = usedPct + "%";
+    $("remainProgress").setAttribute("aria-valuenow", String(usedPct));
+    var dots = "";
+    for (var i = 0; i < maxIter; i++) dots += '<span class="' + (i < used ? "used" : "") + '"></span>';
+    $("remainDots").innerHTML = dots;
+    $("remainSub").textContent = "已用 " + used + " 轮 · 上限 " + maxIter + " 轮（每轮可触发一次修复/重启）" + (sys.paused ? " · 已暂停" : "");
+
+    // KPI 4: Claude agent
+    if (agent.running) {
+      $("agentState").innerHTML = pill("good", "▶", "运行中");
+      setText("agentBig", agent.elapsed || "-");
+      $("agentSub").textContent = "PID " + (agent.pid || "-") + " · CPU " + (agent.cpu || "-") + "% · " +
+        (agent.parent ? "父进程 " + agent.parent.pid : "无父进程信息");
+    } else {
+      $("agentState").innerHTML = pill("neutral", "■", "空闲");
+      setText("agentBig", "空闲");
+      $("agentSub").textContent = "等待下一轮测试完成（JOB_ACTION=agent）";
+    }
+
+    // Current issue
+    var issueState = issue.state || "none";
+    var issueKind = issueState === "good" ? "good" : (issueState === "critical" ? "critical" : (issueState === "pending" ? "warning" : "neutral"));
+    var issueIcon = issueState === "good" ? "✓" : (issueState === "critical" ? "✕" : (issueState === "pending" ? "▶" : "•"));
+    var issueLabel = issueState === "good" ? "无阻塞" : (issueState === "critical" ? "当前阻塞" : (issueState === "pending" ? "测试进行中" : "无数据"));
+    $("issueBadge").innerHTML = pill(issueKind, issueIcon, issueLabel);
+    $("issueCard").className = "card issue-card issue-" + (issueState === "critical" ? "critical" : (issueState === "good" ? "good" : (issueState === "pending" ? "pending" : "none")));
+    setText("issueShort", issue.short || issue.headline || "—");
+    var im = [];
+    if (job.latest_result) im.push("测试 " + job.latest_result);
+    if (job.test_exit !== null && job.test_exit !== undefined) im.push("退出码 " + job.test_exit);
+    if (sys.nvaccel_headless !== null && sys.nvaccel_headless !== undefined && String(sys.nvaccel_headless) !== "1") im.push("debug.nvaccel_headless=" + sys.nvaccel_headless);
+    $("issueMeta").textContent = im.join(" · ");
+    var detailItems = issue.details || [];
+    $("issueDetailList").innerHTML = detailItems.map(function (x) { return "<li>" + esc(x) + "</li>"; }).join("");
+    var reasons = issue.reasons || [];
+    if (reasons.length) {
+      $("issueReasonsLabel").textContent = "最近 NVK 原因（" + reasons.length + " 条，显示最近 4 条）";
+      $("issueReasons").textContent = reasons.slice(-4).join("\n");
+      $("issueReasonsLabel").style.display = "";
+      $("issueReasons").style.display = "";
+    } else {
+      $("issueReasonsLabel").style.display = "none";
+      $("issueReasons").style.display = "none";
+    }
+    if (!detailItems.length && !reasons.length) {
+      $("issueDetails").style.display = "none";
+    } else {
+      $("issueDetails").style.display = "";
+    }
+
+    // Next plan
+    setText("planSummary", plan.summary || "—");
+    $("planMeta").textContent = "待执行 job：" + pending.length + " · 当前阶段：" + phaseLabel(job.phase) +
+      (pending.length ? " · 下一轮：" + pending[0].id : "");
+    if (pending.length) {
+      $("planPending").innerHTML = '<div class="sub">队列：' + pending.map(function (p) {
+        return esc(p.id) + "（" + esc(p.action || "-") + (p.reboot ? "，重启" : "") + "）";
+      }).join(" · ") + '</div>';
+    } else {
+      $("planPending").innerHTML = "";
+    }
+
+    // Collapsed section: roadmap
+    var currentStage = stages.filter(function (st) { return st.status === "in_progress"; })[0] || null;
+    var curIdx = currentStage ? stages.indexOf(currentStage) + 1 : 0;
+    var roadmapSummary = stages.length
+      ? (currentStage ? "阶段 " + curIdx + "/" + stages.length + " · " + currentStage.title + " · " : "") + "总进度 " + (rm.percent || 0) + "%"
+      : "";
+    setText("roadmapSummaryLine", roadmapSummary);
+    setText("roadmapGoal", rm.goal || "（roadmap.json 未配置 goal）");
+    $("roadmapBar").style.width = (rm.percent || 0) + "%";
+    $("roadmapProgress").setAttribute("aria-valuenow", String(rm.percent || 0));
+    $("roadmapCounts").textContent = stages.length
+      ? "已完成 " + (counts.done || 0) + " / " + (counts.total || stages.length) + " · 进行中 " + (counts.in_progress || 0) + " · 待开始 " + (counts.pending || 0) + " · " + (rm.percent || 0) + "%"
+      : "";
+    if (stages.length) {
+      $("stageGrid").innerHTML = stages.map(function (st, idx) {
+        var k, icon, label;
+        if (st.status === "done") { k = "good"; icon = "✓"; label = "已完成"; }
+        else if (st.status === "in_progress") { k = "warning"; icon = "▶"; label = "进行中"; }
+        else { k = "neutral"; icon = "○"; label = "待开始"; }
+        var live = "";
+        if (st.status === "in_progress") {
+          var bits = [];
+          if (job.id) bits.push("当前任务 " + job.id);
+          if (job.phase === "post" || job.phase === "inline") bits.push("自动测试进行中");
+          else if (agent.running) bits.push("Claude 运行中（" + (agent.elapsed || "-") + "）");
+          if (job.summary_pass === false) bits.push("最近结果 FAIL");
+          if (bits.length) live = '<div class="stage-live">实时：' + esc(bits.join(" · ")) + '</div>';
+        }
+        return '<div class="stage' + (st.status === "in_progress" ? " current" : "") + '">' +
+          '<div class="stage-top">' + pill(k, icon, label) + '<span class="stage-idx">阶段 ' + (idx + 1) + ' / ' + stages.length + '</span></div>' +
+          '<div class="stage-title">' + esc(st.title || "") + '</div>' +
+          '<div class="stage-detail">' + esc(st.detail || "") + '</div>' +
+          (st.evidence ? '<div class="stage-evidence">证据：' + esc(st.evidence) + '</div>' : "") +
+          live + '</div>';
+      }).join("");
+    } else {
+      $("stageGrid").innerHTML = '<div class="sub">roadmap.json 为空或读取失败。</div>';
+    }
+
+    // Collapsed section: history
+    var history = d.history || [];
+    function histResult(h) {
+      if (h.in_progress) return "进行中";
+      if (h.pass === true) return "PASS";
+      if (h.pass === false) return "FAIL";
+      return "-";
+    }
+    $("historySummary").textContent = history.length
+      ? "最近：" + history.slice(0, 3).map(function (h) { return h.id + " " + histResult(h); }).join(" · ")
+      : "暂无记录";
+    if (history.length) {
+      $("historyTable").innerHTML = '<table><thead><tr><th class="nowrap">测试</th><th class="nowrap">时间</th><th class="nowrap">结果</th><th class="nowrap">动作</th><th>说明</th></tr></thead><tbody>' +
+        history.map(function (h) {
+          var r = h.in_progress ? pill("warning", "▶", "进行中")
+            : (h.pass === true ? passPill(true) : (h.pass === false ? passPill(false) : passPill(null)));
+          return '<tr><td class="mono nowrap">' + esc(h.id) + '</td><td class="nowrap">' + esc(h.timestamp || "-") + '</td><td class="nowrap">' + r +
+            '</td><td class="nowrap">' + esc(h.action || "-") + '</td><td>' + esc(h.notes || "-") + '</td></tr>';
+        }).join("") + '</tbody></table>';
+    } else {
+      $("historyTable").innerHTML = '<div class="sub">暂无历史结果。</div>';
+    }
+
+    // Collapsed section: details
+    var detailsBits = ["待执行 " + pending.length];
+    if (plan.notes_full) detailsBits.push("AGENT_NOTES");
+    detailsBits.push("agent.log", "LaunchAgent 日志");
+    $("detailsSummary").textContent = detailsBits.join(" · ");
+
+    $("jobNotesDetail").innerHTML = job.notes
+      ? '<div class="sub">' + esc(job.notes) + '</div>'
+      : '<div class="sub muted">（无当前 job 说明）</div>';
+
+    if (agent.running) {
+      $("agentDetail").innerHTML = '<dl class="kv">' +
+        '<dt>状态</dt><dd>运行中（PID ' + esc(agent.pid) + '，父进程 ' + esc(agent.parent ? agent.parent.pid : "-") + '）</dd>' +
+        '<dt>已运行</dt><dd>' + esc(agent.elapsed || "-") + '</dd>' +
+        '<dt>CPU</dt><dd>' + esc(agent.cpu || "-") + '% · 状态 ' + esc(agent.stat || "-") + '</dd>' +
+        '<dt>命令行</dt><dd class="mono">' + esc(agent.cmd || "-") + '</dd>' +
+        '<dt>父进程</dt><dd class="mono">' + esc(agent.parent ? agent.parent.command : "-") + '</dd>' +
+        '</dl>';
+    } else {
+      $("agentDetail").innerHTML = '<div class="sub">当前没有 headless Claude 进程运行。</div>';
+    }
+    $("agentLog").innerHTML = agent.log_tail && agent.log_tail.trim()
+      ? '<div class="sub">agent.log 末尾（' + esc(agent.log_path || "") + '）</div><pre>' + esc(agent.log_tail.slice(-1200)) + '</pre>'
+      : "";
+
+    if (pending.length) {
+      $("pendingDetail").innerHTML = '<div class="table-wrap"><table><thead><tr><th class="nowrap">Job</th><th class="nowrap">动作</th><th class="nowrap">重启</th><th>说明</th></tr></thead><tbody>' +
+        pending.map(function (p) {
+          return '<tr><td class="mono nowrap">' + esc(p.id) + '</td><td class="nowrap">' + esc(p.action || "-") + '</td><td class="nowrap">' + esc(p.reboot || "-") +
+            '</td><td>' + esc(p.notes || "-") + '</td></tr>';
+        }).join("") + '</tbody></table></div>';
+    } else {
+      $("pendingDetail").innerHTML = '<div class="sub">队列中暂无待执行 job' + (agent.running ? '（Claude 完成后会自动提交）' : '') + '。</div>';
+    }
+
+    if (plan.notes_full && plan.notes_full.trim()) {
+      $("notesSection").style.display = "";
+      $("notesDetail").innerHTML = '<pre>' + esc(plan.notes_full) + '</pre>';
+    } else {
+      $("notesSection").style.display = "none";
+    }
+    $("launchLog").innerHTML = '<pre>' + esc((d.log_tail || []).join("\n")) + '</pre>';
+  }
+
+  function reloadData() {
+    var s = document.createElement("script");
+    s.src = "status-data.js?t=" + Date.now();
+    s.onload = function () {
+      if (window.STATUS_DATA) {
+        DATA = window.STATUS_DATA;
+        render();
+      }
+      s.remove();
+    };
+    s.onerror = function () {
+      var u = $("updated");
+      if (u) u.textContent = "刷新失败（显示最近数据）";
+      s.remove();
+    };
+    document.head.appendChild(s);
+  }
+
+  $("refreshBtn").addEventListener("click", reloadData);
+  $("themeBtn").addEventListener("click", function () {
+    var root = document.documentElement;
+    var currentDark = root.getAttribute("data-theme") === "dark" ||
+      (!root.getAttribute("data-theme") && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    root.setAttribute("data-theme", currentDark ? "light" : "dark");
+    try { localStorage.setItem("nvauto-theme", root.getAttribute("data-theme")); } catch (e) {}
+  });
+  try {
+    var saved = localStorage.getItem("nvauto-theme");
+    if (saved === "light" || saved === "dark") document.documentElement.setAttribute("data-theme", saved);
+  } catch (e) {}
+
+  restoreFolds();
+  reloadData();
+  setInterval(reloadData, 30000);
+})();
+</script>
+</body>
+</html>

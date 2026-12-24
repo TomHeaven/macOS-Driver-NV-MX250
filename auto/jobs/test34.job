@@ -1,0 +1,19 @@
+JOB_ID="test34"
+JOB_MODE="custom"
+JOB_BUILD='xcrun clang -arch x86_64 -fobjc-arc -framework Foundation -framework Metal -framework IOSurface -o "$ROOT/tmp/mtlprobe" "$ROOT/scripts/mtlprobe.m" && ls -l "$ROOT/tmp/mtlprobe" "$ROOT/scripts/powercheck.py"'
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='/usr/bin/python3 "$ROOT/scripts/powercheck.py" "$RES" "$ROOT/tmp/mtlprobe" "$AUTO/bin/run_timeout.py"'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="Stage s8 power/thermal/sleep-readiness check (no driver change, no install). test33 passed all presentprobe/stress checks; documented the legacy 387-RM path has no S3 sleep/resume PM hooks (NVAccel/NVRMLegacy define no systemWillSleep/systemDidWake/setPowerState/registerPowerDriver overrides; 387 RM is not suspend-resume managed) and automation keeps sleep/displaysleep 0 with -nodisplaysleepDC6, so test34 does NOT trigger S3 sleep unattended. scripts/powercheck.py samples NVAccel Temperature(C) (TSENS) during a 14 s idle soak, runs mtlprobe once (rc=0 RESULT OK expected), samples post-load temperature, verifies no PreventSystemSleep assertion or driver/test power-assertion owner, checks NVRMLegacy status properties all 0 with chanWin>=1, records defined PM symbols in both kexts, and scans the last 15 min of kernel driver lines for panic/fault/timeout/FAILED. README.md rewritten with current architecture, build, testing, compat fixes, limitations and restore steps. Reboot to run the power check in the real postboot (LaunchAgent) context."

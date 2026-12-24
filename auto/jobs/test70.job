@@ -1,0 +1,19 @@
+JOB_ID="test70"
+JOB_MODE="plugin"
+JOB_BUILD='bash scripts/build_nvmtl_plugin_auto.sh'
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=1
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/pages_switch_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="test70 PowerPoint full-screen slide-switch latency (TODO 2c.6): MSAA render-target VRAM block pool in NVMTL (plugin only, release safe, env NVMTL_MS_POOL default ON; =0 A/B control). test69 verification on the unlocked console with the test68 plugin: visible video pacing PASS (ppt_video_order 30.0 fps, 0 backward jumps, 0 stalls; video_pace_bench distinct 29.84 / timeline 30.12, p50 33.4 ms, p95 50.5, skipped 0, stutter 4, 0 backward jumps, CPU 80.9%, GPU 100%). New pages_probe (marker colour + automatic advTm timings on a tmp copy of the user's deck) confirmed the 2-3 s page switch: NVMTL dwell median 2523.9 ms (switch 2273.9, max 2739.6) vs Intel 268.7 ms (switch 18.7). Root cause (tmp/pages_timing_probe.dylib + scripts/msaa_texbench.m): every slide switch creates+frees ~30 large 8-sample colour targets (3000x1689 = 166 MB, 3000x752 = 72 MB, 10 rotated 36-48 MB, 2999x1227 = 118 MB, ...; the same size set repeats each slide); the 387 RM allocation and free each cost ~1 ms per MB CPU (166 MB: create 156-183 ms, free 160-183 ms; GPU clear/render only 12 ms) and nvmtlFinishExecution releases the CB's target before waitUntilCompleted completes (so the free time lands in WAITC too). Plugin change (src/nullmoth-nvidia-macos-driver/plugin/nvmtl_vk.c; backup tmp/pre-test70/): NVMTL_MS_POOL default ON — multisample colour targets >= 4 MiB are placed at offsets inside shared VRAM blocks (32..256 MiB blocks, pool kind 4; pool_take_vram_sz generalized with a block-size parameter), so only the first block allocation pays the RM cost and each freed target returns its range for the next one; NVMTL_MS_POOL=0 restores one allocation per target. Logs: 'vk: multisample image pool ON/OFF ...' and 'vk: multisample image pool: %llu placed images (%u MB in a %zu MiB block, %zu blocks total)'. New probes/tests: scripts/msaa_texbench.m (default vs OFF: 2131x695 and 3000x1689 create/free timings; two live 1024x1024 8-sample targets cleared+resolved and colour-checked so the non-zero-offset placement is verified), scripts/make_pages_probe_ppsx.py, scripts/pages_probe.py, scripts/pages_switch_test.sh. Local: build PASS 0 warnings; staged binary sha256 f04c832738ea636e7fdab7f5d53ddd19f2d36a1689b07c7860a5d7ec76ec461d; markers verified; msaa_texbench baseline on the old plugin FAILs the pixel expectation only in colour order (fixed) and shows both creates slow (2131x695 37/35 ms, 3000x1689 156-175 ms create, 160-183 ms free). postboot pages_switch_test.sh checks plugin sha/codesign/release+pool markers, hostmem_probe+mtlprobe, host unit tests, msaa_texbench default vs OFF (reused creates <= 0.25x control and fast, pixel PASS, ON/OFF log markers), then pages_probe default vs OFF when the screen is unlocked (dwell median <= 1000 ms and <= 0.6x control; TCC_SKIP/LOCKED_SKIP tolerated)."

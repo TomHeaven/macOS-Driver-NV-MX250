@@ -1,0 +1,16 @@
+JOB_ID="test37"
+JOB_MODE="nvk"
+JOB_BUILD='mkdir -p "$STAGE/nvmtl" && cp "$ROOT/tmp/nvk-depthfix-out/libvulkan_nouveau.dylib" "$STAGE/nvmtl/libvulkan_nouveau.dylib" && ls -l "$STAGE/nvmtl/libvulkan_nouveau.dylib" && shasum -a 256 "$STAGE/nvmtl/libvulkan_nouveau.dylib"'
+JOB_KEXT=""
+JOB_NVK=1
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="none"
+JOB_WAIT_NVACCEL=0
+JOB_READY_TIMEOUT=1
+JOB_ENSURE_WIFI=0
+JOB_ACTION="stop"
+JOB_MAX_BOOTS=1
+JOB_NOTES="NVK depth/stencil pte_kind legacy fix (no reboot): NV50_MEMORY_VIRTUAL legacy RM rejects NVOS32_TYPE_STENCIL (16) with status 0x1f for block-linear depth/stencil; use NVOS32_TYPE_DEPTH (1), which returns the requested pte kinds 0x11 S8Z24, 0x46 Z24S8, 0x2a S8. Fixes Chrome windowed WebGL depth texture (MTLPixelFormatDepth24Unorm_Stencil8 -> pte_kind 0x11) allocation failure. Also includes nvk-gpu-util from test36. No kext/AuxKC changes; inline install only."

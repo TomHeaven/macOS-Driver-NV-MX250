@@ -1,0 +1,231 @@
+#!/bin/bash
+# nvauto-root: restricted root helper for the nvauto automation kit.
+# Installed as /usr/local/sbin/nvauto-root and allowed via /etc/sudoers.d/nvauto
+# (only this program, only the fixed subcommands below).
+set -uo pipefail
+[ "$(id -u)" = 0 ] || { echo "nvauto-root: root only" >&2; exit 1; }
+
+USER_NAME=tomheaven
+ROOT="/Users/tomheaven/sys/Nvidia驱动"
+AUTO="$ROOT/auto"
+STAGE="$AUTO/staging"
+KNOWN="$AUTO/known-good"
+EXT=/Library/Extensions
+GB=/Library/GPUBundles
+KC=/Library/KernelCollections/AuxiliaryKernelExtensions.kc
+RESTORE_BACKUP=/Library/NullMoth/legacyrm/AuxiliaryKernelExtensions.kc.orig
+
+log() { echo "nvauto-root: $*"; }
+fail() { echo "nvauto-root: STOP: $*" >&2; exit 1; }
+
+copy_clone_or_ditto() { # src dst
+    local s=$1 d=$2
+    rm -rf "$d"
+    cp -Rc "$s" "$d" 2>/dev/null || ditto "$s" "$d" || return 1
+    return 0
+}
+
+case "${1:-}" in
+    check)
+        echo OK
+        ;;
+    install-kext)
+        name=${2:-}
+        case "$name" in NVRMLegacy|NVAccel) ;; *) fail "kext not allowed: '$name'";; esac
+        src="$STAGE/kexts/$name.kext"
+        [ -d "$src" ] || fail "staged kext missing: $src"
+        codesign -v --strict "$src" || fail "staged $name.kext signature invalid"
+        rm -rf "$EXT/$name.kext"
+        ditto "$src" "$EXT/$name.kext" || fail "copy $name.kext"
+        chown -R root:wheel "$EXT/$name.kext" && chmod -R go-w "$EXT/$name.kext" || fail "permissions $name.kext"
+        codesign -v --strict "$EXT/$name.kext" || fail "installed $name.kext signature invalid"
+        log "installed $name.kext sha256 $(shasum -a 256 "$EXT/$name.kext/Contents/MacOS/$name" | cut -d' ' -f1)"
+        ;;
+    install-nvk)
+        src="$STAGE/nvmtl/libvulkan_nouveau.dylib"
+        [ -f "$src" ] || fail "staged NVK missing: $src"
+        [ "$(lipo -archs "$src")" = "x86_64" ] || fail "staged NVK is not x86_64"
+        strings -a "$src" | grep -F 'no NVAccel, NVRM or NVRMLegacy service' >/dev/null \
+            || fail "staged NVK lacks the nvk-legacy-rm marker"
+        dst="$GB/nvmtl/libvulkan_nouveau.dylib"
+        [ -d "$(dirname "$dst")" ] || fail "missing $(dirname "$dst")"
+        codesign --force -s - "$src" || fail "codesign staged NVK"
+        codesign -v --strict "$src" || fail "verify staged NVK"
+        ditto "$src" "$dst" || fail "copy NVK"
+        chown root:wheel "$dst" && chmod 755 "$dst" || fail "permissions NVK"
+        codesign -v --strict "$dst" || fail "installed NVK signature invalid"
+        log "installed legacy NVK sha256 $(shasum -a 256 "$dst" | cut -d' ' -f1)"
+        ;;
+    install-plugin)
+        src="$STAGE/plugin/NVMTLDriver.bundle"
+        [ -d "$src" ] || fail "staged plugin missing: $src"
+        codesign --verify --deep --strict "$src" || fail "staged NVMTLDriver.bundle signature invalid"
+        rm -rf "$GB/NVMTLDriver.bundle"
+        ditto "$src" "$GB/NVMTLDriver.bundle" || fail "copy NVMTLDriver.bundle"
+        chown -R root:wheel "$GB/NVMTLDriver.bundle" && chmod -R go-w,a+rX "$GB/NVMTLDriver.bundle" \
+            || fail "permissions NVMTLDriver.bundle"
+        codesign --verify --deep --strict "$GB/NVMTLDriver.bundle" || fail "installed NVMTLDriver.bundle signature invalid"
+        log "installed NVMTLDriver.bundle"
+        ;;
+    apply-auxkc)
+        [ -f "$ROOT/scripts/rebuild_auxkc.sh" ] || fail "missing rebuild_auxkc.sh"
+        bash "$ROOT/scripts/rebuild_auxkc.sh" || fail "rebuild_auxkc.sh failed"
+        ;;
+    sync-usb-efi)
+        src="$STAGE/usb-efi/EFI/OC"
+        dst=/Volumes/EFI/EFI/OC
+        [ -d "$src" ] || fail "staged USB EFI missing: $src"
+        [ -d "$dst" ] || fail "USB EFI is not mounted at /Volumes/EFI"
+        if [ -f "$src/config.plist" ]; then
+            plutil -lint "$src/config.plist" >/dev/null || fail "staged config.plist fails plutil -lint"
+            if [ -f "$dst/config.plist" ]; then
+                cp -p "$dst/config.plist" "$dst/config.plist.bak_auto_$(date +%Y%m%d_%H%M%S)" || fail "backup USB config"
+            fi
+            ditto "$src/config.plist" "$dst/config.plist" || fail "copy USB config.plist"
+        fi
+        if [ -d "$src/Kexts" ]; then
+            [ -d "$dst/Kexts" ] || fail "USB OC/Kexts missing"
+            ditto "$src/Kexts" "$dst/Kexts" || fail "copy USB Kexts"
+        fi
+        sync
+        log "USB EFI synced to $dst"
+        ;;
+    backup-known-good)
+        mkdir -p "$KNOWN" || fail "mkdir known-good"
+        rm -rf "$KNOWN/previous"
+        [ -d "$KNOWN/latest" ] && mv "$KNOWN/latest" "$KNOWN/previous"
+        dest="$KNOWN/latest"
+        mkdir -p "$dest/Extensions" "$dest/KernelCollections" "$dest/GPUBundles/nvmtl"
+        for k in NVRMLegacy NVAccel; do
+            [ -d "$EXT/$k.kext" ] && copy_clone_or_ditto "$EXT/$k.kext" "$dest/Extensions/$k.kext"
+        done
+        [ -f "$KC" ] && { cp -c "$KC" "$dest/KernelCollections/AuxiliaryKernelExtensions.kc" 2>/dev/null \
+            || cp -p "$KC" "$dest/KernelCollections/AuxiliaryKernelExtensions.kc"; }
+        [ -f "$GB/nvmtl/libvulkan_nouveau.dylib" ] && { cp -c "$GB/nvmtl/libvulkan_nouveau.dylib" "$dest/GPUBundles/nvmtl/libvulkan_nouveau.dylib" 2>/dev/null \
+            || cp -p "$GB/nvmtl/libvulkan_nouveau.dylib" "$dest/GPUBundles/nvmtl/libvulkan_nouveau.dylib"; }
+        [ -d "$GB/NVMTLDriver.bundle" ] && copy_clone_or_ditto "$GB/NVMTLDriver.bundle" "$dest/GPUBundles/NVMTLDriver.bundle"
+        [ -f "$GB/nvmtl-allow.txt" ] && cp -p "$GB/nvmtl-allow.txt" "$dest/GPUBundles/nvmtl-allow.txt"
+        ( cd "$dest" && find . -type f -print0 | xargs -0 shasum -a 256 > manifest.sha256 ) 2>/dev/null || true
+        log "backed up known-good -> $dest"
+        ;;
+    rollback-known-good)
+        src="$KNOWN/latest"
+        [ -d "$src" ] || fail "no known-good snapshot at $src"
+        for k in NVRMLegacy NVAccel; do
+            if [ -d "$src/Extensions/$k.kext" ]; then
+                rm -rf "$EXT/$k.kext"
+                ditto "$src/Extensions/$k.kext" "$EXT/$k.kext" || fail "restore $k.kext"
+                chown -R root:wheel "$EXT/$k.kext" && chmod -R go-w "$EXT/$k.kext" || fail "permissions $k.kext"
+            fi
+        done
+        if [ -f "$src/KernelCollections/AuxiliaryKernelExtensions.kc" ]; then
+            rm -f "$KC.new"
+            cp -p "$src/KernelCollections/AuxiliaryKernelExtensions.kc" "$KC.new" || fail "stage AuxKC"
+            chown root:wheel "$KC.new" && chmod 744 "$KC.new" && mv -f "$KC.new" "$KC" || fail "publish AuxKC"
+        fi
+        if [ -f "$src/GPUBundles/nvmtl/libvulkan_nouveau.dylib" ]; then
+            ditto "$src/GPUBundles/nvmtl/libvulkan_nouveau.dylib" "$GB/nvmtl/libvulkan_nouveau.dylib" || fail "restore NVK"
+            chown root:wheel "$GB/nvmtl/libvulkan_nouveau.dylib"
+            chmod 755 "$GB/nvmtl/libvulkan_nouveau.dylib"
+        fi
+        if [ -d "$src/GPUBundles/NVMTLDriver.bundle" ]; then
+            rm -rf "$GB/NVMTLDriver.bundle"
+            ditto "$src/GPUBundles/NVMTLDriver.bundle" "$GB/NVMTLDriver.bundle" || fail "restore NVMTLDriver"
+            chown -R root:wheel "$GB/NVMTLDriver.bundle" && chmod -R go-w,a+rX "$GB/NVMTLDriver.bundle"
+        fi
+        [ -f "$src/GPUBundles/nvmtl-allow.txt" ] && cp -p "$src/GPUBundles/nvmtl-allow.txt" "$GB/nvmtl-allow.txt"
+        log "rolled back from $src"
+        ;;
+    restore-system)
+        # Remove the NVIDIA test installation, restore a clean AuxKC, remove GPUBundles additions.
+        log "restoring system state (removing test drivers and GPUBundles)"
+        TMPD=$(mktemp -d /var/tmp/nvauto-restore.XXXXXX) || fail "mktemp failed"
+        trap 'rm -rf "$TMPD"' EXIT
+        # Snapshot the current AuxKC ids/paths (needed for an explicit clean rebuild if the saved
+        # .orig backup turns out to contain test kexts or is missing).
+        kmutil inspect -a x86_64 -A "$KC" 2>/dev/null | awk -F'\t' 'NF>=3 && $1 ~ /\./ {print $1 "\t" $3}' > "$TMPD/old.txt" || true
+        cp -p "$KC" "$TMPD/current-auxkc-backup" 2>/dev/null || true
+        rm -rf "$EXT/NVDAStartupWeb.kext" "$EXT/NVDAResmanWeb.kext" "$EXT/NVDAGP100HalWeb.kext" \
+               "$EXT/NVDAGM100HalWeb.kext" "$EXT/NVRMLegacy.kext" "$EXT/NVAccel.kext"
+        ORIG_OK=0
+        if [ -f "$RESTORE_BACKUP" ]; then
+            if kmutil inspect -a x86_64 -A "$RESTORE_BACKUP" 2>/dev/null | grep -qE '^com\.(nvidia|nullmoth)\.'; then
+                log "saved .orig AuxKC contains test kexts; will rebuild a clean collection instead"
+            else
+                ORIG_OK=1
+            fi
+        fi
+        if [ "$ORIG_OK" = 1 ]; then
+            rm -f "$KC.new"
+            cp -p "$RESTORE_BACKUP" "$KC.new" || fail "copy original AuxKC backup"
+            chown root:wheel "$KC.new" && chmod 744 "$KC.new" && mv -f "$KC.new" "$KC" || fail "restore original AuxKC"
+            log "restored original AuxKC from $RESTORE_BACKUP"
+        else
+            VA=()
+            while IFS=$'\t' read -r id path; do
+                case "$id" in com.nvidia.*|com.nullmoth.*|'') continue;; esac
+                [ -n "$path" ] && [ -d "$path" ] && VA+=(-p "$path")
+            done < "$TMPD/old.txt"
+            kmutil create -n aux --volume-root / --allow-missing-kdk \
+                -B /System/Library/KernelCollections/BootKernelExtensions.kc \
+                -S /System/Library/KernelCollections/SystemKernelExtensions.kc \
+                --repository "$EXT" ${VA[@]+"${VA[@]}"} -A "$TMPD/clean.kc" -z > "$TMPD/kmutil.log" 2>&1 \
+                || { tail -20 "$TMPD/kmutil.log" >&2; fail "clean AuxKC rebuild failed; current AuxKC left unchanged"; }
+            [ -s "$TMPD/clean.kc" ] || fail "clean AuxKC build produced no output"
+            if kmutil inspect -a x86_64 -A "$TMPD/clean.kc" 2>/dev/null | grep -qE '^com\.(nvidia|nullmoth)\.'; then
+                fail "clean AuxKC unexpectedly contains test kexts; current AuxKC left unchanged"
+            fi
+            rm -f "$KC.new"
+            cp -p "$TMPD/clean.kc" "$KC.new" || fail "stage clean AuxKC"
+            chown root:wheel "$KC.new" && chmod 744 "$KC.new" && mv -f "$KC.new" "$KC" || fail "publish clean AuxKC"
+            log "rebuilt clean AuxKC (test kexts excluded)"
+        fi
+        rm -rf "$GB/NVMTLDriver.bundle" "$GB/nvmtl" "$GB/nvmtl-allow.txt"
+        log "removed /Library/GPUBundles additions"
+        ;;
+    uninstall-auto)
+        rm -f /etc/sudoers.d/nvauto
+        rm -f /usr/local/sbin/nvauto-root
+        log "removed /etc/sudoers.d/nvauto and /usr/local/sbin/nvauto-root"
+        ;;
+    wifi-connect)
+        dev=${2:-}; ssid=${3:-}; pwfile=${4:-}
+        case "$dev" in en*) ;; *) fail "wifi device not allowed: '$dev'";; esac
+        [ -n "$ssid" ] || fail "wifi-connect needs an SSID"
+        # Avoid the SSID starting with '-' being parsed as an option.
+        case "$ssid" in -*) fail "invalid SSID";; esac
+        if [ -n "$pwfile" ]; then
+            [ -f "$pwfile" ] || fail "password file missing"
+            case "$pwfile" in "$STAGE"/wifi.secret.*) ;; *) fail "password file outside staging";; esac
+            pw=$(cat "$pwfile"); rm -f "$pwfile"
+            /usr/sbin/networksetup -setairportnetwork "$dev" "$ssid" "$pw" || fail "networksetup failed"
+        else
+            /usr/sbin/networksetup -setairportnetwork "$dev" "$ssid" || fail "networksetup failed"
+        fi
+        log "wifi-connect requested for $ssid on $dev"
+        ;;
+    kext-policy-dump)
+        DB=/var/db/SystemPolicyConfiguration/KextPolicy
+        [ -f "$DB" ] || fail "KextPolicy database not found"
+        echo "== schema"
+        /usr/bin/sqlite3 "$DB" ".schema" 2>&1 || fail "sqlite schema failed"
+        echo "== kext_policy (all rows)"
+        /usr/bin/sqlite3 -header -column "$DB" \
+            "select team_id,bundle_id,allowed,developer_name,flags from kext_policy order by bundle_id;" 2>&1 || true
+        echo "== kext_load_history_v3 (nvidia/nullmoth)"
+        /usr/bin/sqlite3 -header -column "$DB" \
+            "select bundle_id,team_id,substr(cdhash,1,12) as cdhash,flags,path from kext_load_history_v3 where bundle_id like '%nvidia%' or bundle_id like '%nullmoth%' or bundle_id like '%NVRM%' or bundle_id like '%NVAccel%' order by bundle_id;" 2>&1 || true
+        ;;
+    reboot)
+        sync
+        /sbin/shutdown -r now "nvauto reboot" || fail "shutdown -r failed"
+        ;;
+    poweroff)
+        sync
+        /sbin/shutdown -h now "nvauto poweroff" || fail "shutdown -h failed"
+        ;;
+    *)
+        echo "usage: nvauto-root {check|install-kext NAME|install-nvk|install-plugin|apply-auxkc|sync-usb-efi|wifi-connect DEV SSID [PWFILE]|kext-policy-dump|backup-known-good|rollback-known-good|restore-system|uninstall-auto|reboot|poweroff}" >&2
+        exit 2
+        ;;
+esac

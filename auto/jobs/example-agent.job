@@ -1,0 +1,29 @@
+# Example: full unattended loop job (copy to jobs/pending/<id>.job).
+# Kernel change: rebuild kext, install, AuxKC, reboot, test, then launch headless Claude for the next iteration.
+JOB_ID="example-kext"
+JOB_MODE="kext"
+JOB_BUILD='bash scripts/build_nvrmlegacy_auto.sh'
+JOB_KEXT="NVRMLegacy"
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=1
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="mtlprobe"
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="full loop with automatic Claude iteration"
+
+# Example: userland-only job (no reboot). Build into $STAGE/nvmtl/ and use JOB_NVK=1.
+# JOB_ID="example-nvk"
+# JOB_MODE="userland"
+# JOB_BUILD='bash scripts/build_legacy_nvk.sh tmp/tc/nvk-legacy-out && mkdir -p "$STAGE/nvmtl" && cp tmp/tc/nvk-legacy-out/libvulkan_nouveau.dylib "$STAGE/nvmtl/"'
+# JOB_NVK=1
+# JOB_REBOOT=0
+# JOB_ACTION="agent"
+# JOB_MAX_BOOTS=2

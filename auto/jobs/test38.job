@@ -1,0 +1,16 @@
+JOB_ID="test38"
+JOB_MODE="kext"
+JOB_BUILD='bash scripts/build_nvrmlegacy_auto.sh'
+JOB_KEXT="NVRMLegacy"
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=1
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="none"
+JOB_WAIT_NVACCEL=0
+JOB_READY_TIMEOUT=1
+JOB_ENSURE_WIFI=0
+JOB_ACTION="stop"
+JOB_MAX_BOOTS=1
+JOB_NOTES="NVRMLegacy per-connection object table 1024 -> 8192 (kMaxObjs), fVirts 512 -> 4096, fDmas 1024 -> 4096. Diagnosed from PowerPoint 16.79.1 opening 45-slide 32MB deck: NVMTL/NVK failed newTextureWithDescriptor with nvRmApiAlloc(NV50_MEMORY_VIRTUAL, pte_kind 0xfe) -> NV_STATUS 0x1a; probe tmp/nvrml_vacount showed NVRMLegacy table full after 1022 VA allocations (root+dev + 1022 = 1024), which is exactly NV_ERR_INSUFFICIENT_RESOURCES. No NVK/NVAccel change. Install inline (JOB_REBOOT=0), AuxKC rebuilt; reboot required to load new kext before retesting the PowerPoint deck."

@@ -1,0 +1,19 @@
+JOB_ID="test78"
+JOB_MODE="custom"
+JOB_BUILD=''
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/visible_ux_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test78 inline visible-UX regression (no driver change). test77 ran while the console was unlocked and verified on the installed test72 plugin + test73 NVK + test75 NVRMLegacy: barcode video pacing 720p/1080p (timeline 30.0 fps, skipped 0, 0 backward jumps) and 4K (timeline 30.1 fps, 0 backward jumps, skipped 4-16, p50 42-44 ms; 439 ms outlier aligned with the 16th fresh 3840x2160 surface bind, ~750 MB/s uploads); visible pages_probe default dwell median 540-628 ms (switch 290-378 ms) vs NVK_VA_CACHE=0 control 1350-1509 ms (0.40-0.42x) and ~4x faster than test69's pre-pool 2524 ms. This job makes that suite repeatable: new scripts/visible_ux_test.sh runs 720p/1080p/4K video_pace_bench (NVMTL default) + pages_probe default/control (pool/VA markers + dwell <=1000 ms and <=0.6x control) + mtlprobe; locked/TCC sessions fail/skip rather than silently pass. Test-harness additions: make_framecoded_video.swift optional W/H, make_barcode_ppsx.py --mp4/--out, ppt_video_order.py/video_pace_bench.py --ppsx; 1080p/4K decks are generated in tmp/ only. Runs the full suite inline into auto/results/test78/ (thresholds: timeline >=28.5 fps, 0 backward jumps, skipped <=4 for 720p/1080p and <=20 for 4K, NVMTL errors 0). Docs updated: TODO §32, roadmap s10, NVIDIA_CAPABILITIES, AGENT_NOTES."

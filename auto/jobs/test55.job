@@ -1,0 +1,19 @@
+JOB_ID="test55"
+JOB_MODE="nvk"
+JOB_BUILD='mkdir -p "$STAGE/nvmtl" && cp "$ROOT/tmp/nvk-copyce-out/libvulkan_nouveau.dylib" "$STAGE/nvmtl/libvulkan_nouveau.dylib" && ls -l "$STAGE/nvmtl/libvulkan_nouveau.dylib" && shasum -a 256 "$STAGE/nvmtl/libvulkan_nouveau.dylib" && xcrun clang -arch x86_64 -fobjc-arc -framework Foundation -framework Metal -framework IOSurface -o "$ROOT/tmp/nvmtltest" "$ROOT/scripts/hostimport_probe.m"'
+JOB_KEXT=""
+JOB_NVK=1
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/nvk_copy_ce_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="test54 follow-up (line B: bypass NVK's slow vk_meta copy shader for simple full-image 4-byte colour copies): local measurements showed a full-screen 3000x2000 LOAD quad costs write bandwidth (~0.5 ms; 33 per PowerPoint present), the texture->texture blit goes through nvk_cmd_copy_image_meta (a fragment shader copy; 3.7 ms in a Metal blit bench), the 24 MB surface-out readback goes through nvk_CmdCopyImageToMemoryKHR's compute meta copy (~8.8 ms/call, 39% of the 22.2 ms present), and the 1280x720 video upload goes through nvk_CmdCopyMemoryToImageKHR's gfx meta copy; a compute-shader texture diff (shadow image) was benchmarked at 9-13 ms and rejected. NVK patch nvk/nvk-copy-ce.patch (added to scripts/build_legacy_nvk.sh NVK_EXTRA_PATCHES): (1) nvk_cmd_meta.c routes full-image 4-byte uncompressed single-sample Fermi-GOB-tiled 2D copies (offset 0, extent == image, row_stride % 16 == 0, address % 16 == 0, !is_compressed, same format for image->image) to nvk_cmd_copy_{image_to_memory,memory_to_image,image}_ce (NV90B5 LAUNCH_DMA blocklinear<->pitch / blocklinear<->blocklinear); everything else keeps the meta path; NVK_CE_COPY=0 opts out when the process keeps its environment; one-time stderr marker 'nvk: copy <kind> via the copy engine DMA'. (2) nvk_cmd_copy.c: nouveau_copy_rect's linear branches no longer add an extra array_stride (the layer offset is already applied via offset_el.a) so buffer<->image CE copies address the buffer base correctly. Local build: incremental compile zero warnings; full clean build scripts/build_legacy_nvk.sh tmp/nvk-copyce-out (release 3.1, re-applies the whole patch chain). Probe scripts/hostimport_probe.m gains: full 3000x2000 private-texture blit into an IOSurface surface texture + CPU page verification (image->image + image->buffer CE paths), a sub-region blit correctness check (meta fallback), and a full replaceRegion+getBytes pixel-exact round-trip (buffer->image + image->buffer CE). New test scripts/nvk_copy_ce_test.sh: NVK marker strings, hostmem_test (hostmem_probe+mtlprobe), nvmtltest with in-flight guard expecting RESULT OK + copy-engine stderr lines for all three kinds, 12 s PowerPoint telemetry expecting host==readbacks, copy<=1 ms, NVDEC default-off, no errors and copy-engine stderr lines for image->image/image->buffer/buffer->image, plus 16 s barcode pacing/order with 0 backward jumps (TCC_SKIP tolerated)."

@@ -1,0 +1,19 @@
+JOB_ID="test99"
+JOB_MODE="kext"
+JOB_BUILD='bash scripts/build_nvrmlegacy_auto.sh'
+JOB_KEXT="NVRMLegacy"
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=1
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0; bash scripts/objtable_regression.sh || rc=1; bash scripts/core_regression_test.sh || rc=1; bash scripts/status_docs_test.sh || rc=1; exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="test99 (NVRMLegacy + AuxKC + reboot): close the test98 observation on the dynamic object-table diagnostics. NVRMLegacy published virtGrowFails/dmaGrowFails as 0 at boot via publishTables(true), but objGrowFails was only written by noteObjGrowFail() on the first (never expected) growth failure, so ioreg omitted the key in the healthy state and core_regression_test.sh had to treat absent as 0. Change in kexts/NVRMLegacy/NVRMLegacy.cpp (backup tmp/test99_diag/NVRMLegacy.cpp.pre-test99): add service fPubObjFail, publish objGrowFails inside publishTables(force) like virt/dma (if (force || fObjGrowFails != fPubObjFail) setNum), and make noteObjGrowFail() increment fObjGrowFails then call publishTables(); start() already calls publishTables(true) so objGrowFails=0 is present from boot. No functional change. Local build PASS 0 warnings: staged NVRMLegacy sha256 4860674ff0a33395ddca5dc566cdfe4a1ce0af77823911d8bd83f4b86495756d, codesign strict OK, strings contain objGrowFails/virtGrowFails/dmaGrowFails. Test script updates (test-only, release-safe): scripts/objtable_regression.sh adds check_present0 and asserts objGrowFails is published as 0 at boot and after vacount 9000 (instead of accepting absent); scripts/core_regression_test.sh and scripts/status_docs_test.sh match the installed NVRMLegacy against auto/staging/kexts/NVRMLegacy.sha256 when the job staged a new build (the known-good manifest still holds the pre-install kext) and core_regression requires objGrowFails published as 0 at start and after probes. Docs updated: auto/TODO.md §52, roadmap.json s8/s10 (compact), NVIDIA_CAPABILITIES.md; status_docs_test.sh dry-run on current stack: 33 PASS RESULT OK. Test cmd runs objtable_regression.sh (vacount 0/1500/9000 dynamic object table growth + fVirts dynamic table + hostmem_probe + mtlprobe), core_regression_test.sh (manifest/staged sha, codesign, markers, ioreg status all 0 incl. published objGrowFails, headless=1, no new panic, hostmem_probe/mtlprobe/nvmtltest + leak check + session safety) and status_docs_test.sh (docs/roadmap/status-panel/installed binaries). Note: the reboot required for the kext closes the desktop session's open PowerPoint (pid 8083) and NVIDIA settings app. Expected postboot: all three scripts RESULT OK; ioreg objGrowFails=0 present immediately after boot; vacount 1500/9000 grow to objCap 16384 / objHighWater 9002, virtCap 16384 / virtHighWater 9000, growFails 0, objConns and table counts return to baseline."

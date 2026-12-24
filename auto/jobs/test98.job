@@ -1,0 +1,19 @@
+JOB_ID="test98"
+JOB_MODE="custom"
+JOB_BUILD=''
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/core_regression_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test98 (inline, test-only, no driver/plugin/kext change, no reboot, no app killing/GUI): after test97 closed the main TODO, add session-safe core regression scripts/core_regression_test.sh and run it on the installed known-good stack (NVRMLegacy 7f68f62b, NVAccel db28115b, NVK 3a663315, NVMTLDriver 1ccb96bc) while the user's PowerPoint (pid 8083) and NVIDIA settings app are open. Checks: (1) four installed artifacts vs auto/known-good/latest/manifest.sha256, codesign on NVRMLegacy/NVAccel kexts + NVMTLDriver bundle, release/PowerPoint/pool/fusion/async markers; (2) debug.nvaccel_headless=1, no Kernel-*.panic newer than kern.boottime, NVRMLegacy ioreg keys present, status/growFails/hostRo errs 0 (objGrowFails absent==0), mapCount<=4096, hostMemCount<=1024; (3) hostmem_probe (3 NVOS02 cycles), mtlprobe (compute/render/IOSurface), nvmtltest (bytesNoCopy, 3000x2000 blit+surface-out, surface-in async/deferred, fusion) all RESULT OK with required PASS lines and no device lost/channel FAULTED/MMU fault/REFUSED VRAM/SPILLED markers (inflight panic guard); (4) after probes objConns<=base+1 and objCount/mapCount/hostMemCount/virtCount/dmaCount<=base+16, growFails 0; (5) pre-existing PowerPoint pids still alive, no new PowerPoint/probe .ips, no new panic. Local dry-run RES=tmp/test98_diag/dryrun: all PASS RESULT OK (tables identical conn=34 obj=4340 map=647 hostmem=511 virt=2038 dma=1796; PowerPoint alive). Docs synced: TODO §51, roadmap s8 evidence + updated, NVIDIA_CAPABILITIES §3 item5 (status_docs_test 33 PASS RESULT OK). Expected: core_regression_test.sh RESULT OK. Observation for next kext round: publish objGrowFails=0 at start like virt/dmaGrowFails."

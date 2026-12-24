@@ -1,0 +1,19 @@
+JOB_ID="test45"
+JOB_MODE="kext"
+JOB_BUILD='bash scripts/build_nvrmlegacy_auto.sh'
+JOB_KEXT="NVRMLegacy"
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=1
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/nvdec_probe_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="NVRMLegacy NVDEC probe follow-up (test45): implement the NVRM companion-connection mapping contract (clientMemoryForType). test44 showed nvd264 got past the synthetic 0xc461 MapMemory ioctl (kernel: synthetic usermode map hMem 0x10000004 -> 0x15855a000, nvdecUserdMap=5776973824, nvdecMapErr=0) but nvd264 still printed 'nvd264: usermode map -> 0xffff' (= NV_ERR_GENERIC). Root cause from libnvdec_h264_t2d disassembly: its bundled nvrm_xnu shim follows the NVRM 610 userclient flow: after NV_ESC_RM_MAP_MEMORY (NVOS33 with fd naming a freshly opened companion connection bound via selector 3), userland calls IOConnectMapMemory64(conn, memoryType 0, ...) and treats the mmap address as the CPU mapping; NVRMLegacy returned kIOReturnUnsupported from clientMemoryForType, so IOConnectMapMemory64 failed and nvRmApiMapMemory returned 0xffff. NVK's legacy branch skips this (uses pLinearAddress directly) which is why NVK worked; prebuilt libnvdec/libnvencvt cannot be patched to match. Change (NVRMLegacy.cpp only): clientMemoryForType(type 0) now returns a pending descriptor handed to the connection found by w->fd (retained); synthetic 0xc461 usermode MapMemory sets pending=IOBufferMemoryDescriptor (4KB page), generic sysmem/vidmem mapMemory sets pending=the physical-range IOMemoryDescriptor also backed by MapRec; pending released on close/free; sBindFd clears stale fBound on other connections when an fd is rebound (pooled connections keep old fd; fd numbers are reused). ioreg adds nvdecPendMap; test script prints it. Expected: nvd264 no longer stops at usermode map; it proceeds to 0x90f1 vaspace (nvdecVaStatus), 7x _buf_alloc (sysmem 0x3e + 0x50a0 VA + cpu map via clientMemoryForType + MapMemoryDma), ctxdma class 2, channel 0xc06f engineType 0x13, A06F BIND/SCHEDULE, C36F token controls, then class 0xc2b0 alloc (nvdecObjStatus). PASS = probe fired + usermode map ok + 0xc2b0 alloc reached (any status; status 0 also requires barcode video order pass) + mtlprobe RESULT OK."

@@ -1,0 +1,19 @@
+JOB_ID="test56"
+JOB_MODE="plugin"
+JOB_BUILD='bash scripts/build_nvmtl_plugin_auto.sh'
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=1
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/desc_batch_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="test55 follow-up (PowerPoint video path CPU): local probe timings on the slide-show path (probe9 on PowerPoint, pbtime on a 33-single-draw-cb replay) showed the render thread spends ~1.6-3.2 ms per video frame in setFragmentTexture (synchronous host-pages surface upload inside nvmtlSurfaceIn) and ~0.15-0.17 ms per draw in NVMTL drawPrimitives. A/B with NVMTL_DESC_BATCH on the installed plugin showed the descriptor batch is allocated per command buffer at the fixed NVMTL_DESC_BATCH_MAX=32 sets: PowerPoint commits one single-draw command buffer per render pass, so NVK allocated 32 descriptor sets and freed 30 at retire for every pass (~50k sets/s). Measured over repeated interleaved runs (pbtime 120 frames, 5x): drawPrimitives median 211 us -> 62 us (batch 32 -> 2), total plugin encode+commit 556 us -> 379 us per draw. Plugin patch: (1) nvmtl_vk.h nvk_cmdbuf.dbatch + nvmtl_vk.c nvmtl_desc_want(): adaptive descriptor batch: first allocation asks for 2 sets (vertex+fragment), each exhaustion doubles 2->4->8->16->32 up to nvmtl_desc_batch() (NVMTL_DESC_BATCH still caps; =1 unchanged behaviour); multi-draw command buffers ramp up, single-draw command buffers allocate exactly 2. Added release-safe census nvlog_every 'vk: descriptor alloc: %llu sets in %llu batches (%.2f sets/batch) - adaptive batches from 2 up to %u'. (2) NVMTLObjects.m nvmtl_vc_caller_log caches resolved return addresses (16-entry table under the existing lock) so the per-render-pass dladdr is skipped after the first occurrence per call site. New probe scripts/desc_batch_probe.m (33 single-draw cbs vs one 33-draw cb) and scripts/desc_batch_test.sh: plugin sha/codesign/release+marker strings, hostmem_probe+mtlprobe regression, probe RESULT OK + timings, 12 s PowerPoint telemetry (descriptor alloc ratio <= 8 sets/batch, host==readbacks, copy<=1 ms, vc caller encoder logged once, NVDEC default-off, no errors, no NVDEC stderr), 16 s barcode pacing 0 backward jumps (TCC_SKIP tolerated). Local build PASS: staged plugin binary sha256 a9d543d719c3afffcce705ae7c12a200cd50027648ba694bc059bcf2dfe83a73 (3bfae71c... pre-deep-sign reported by script)."

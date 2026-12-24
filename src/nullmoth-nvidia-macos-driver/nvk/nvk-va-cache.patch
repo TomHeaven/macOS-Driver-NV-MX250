@@ -1,0 +1,621 @@
+--- a/src/nouveau/vulkan/nvkmd/nvrm/nvkmd_nvrm.h
++++ b/src/nouveau/vulkan/nvkmd/nvrm/nvkmd_nvrm.h
+@@ -138,6 +138,26 @@
+    struct nvkmd_va base;
+    NvHandle hMemoryPhys;
+    NvHandle hMemoryVirt;
++   /* nvk-va-cache: the alignment this range was allocated with, and the memory binding currently active in the RM
++    * (bound_range_B == 0: not bound). A rebound cached range with an identical binding skips MapMemoryDma. */
++   NvU64 align_B;
++   NvU64 bound_va_offset_B;
++   NvU64 bound_mem_offset_B;
++   NvU64 bound_range_B;
++   NvU32 bound_map_flags;
++   /* nvk-va-cache: only a range handed back by the parked cache (from_cache) still carries its old RM mapping and
++    * may be unbound before a different binding is mapped. A range that receives several different bindings of its
++    * own (a contiguous memory arena binding chunk after chunk, a sparse resource bound region by region) keeps
++    * every mapping (multi_bind) and is never parked in the cache. */
++   NvU32 from_cache;
++   NvU32 multi_bind;
++   /* nvk-va-cache: every range (parked or live) is linked in the global registry under g_va_cache.lock, so
++    * nvkmd_nvrm_va_forget_mem can unmap and clear a live range whose memory is freed (G-SUB deferred frees run on a
++    * different thread than the app's allocations) and the cache hit and forget paths stay serialised. */
++   struct nvkmd_nvrm_va *reg_prev;
++   struct nvkmd_nvrm_va *reg_next;
++   NvU32 attached;
++   NvU32 parked;
+ };
+ 
+ NVKMD_DECL_SUBCLASS(va, nvrm);
+@@ -148,6 +168,11 @@
+                                 uint64_t size_B, uint64_t align_B,
+                                 uint64_t fixed_addr, struct nvkmd_va **va_out);
+ 
++/* nvk-va-cache: drop parked VA ranges that are mapped to hMemoryPhys (before the RM memory is freed) or belong to dev
++ * (before the device is destroyed). Parked ranges whose mapping is still valid are kept. */
++void nvkmd_nvrm_va_forget_mem(struct nvkmd_nvrm_dev *dev, NvHandle hMemoryPhys);
++void nvkmd_nvrm_va_drop_dev(struct nvkmd_nvrm_dev *dev);
++
+ /* G-SUB (b79): the channels a pending signal can name. A signal recorded as (slot, gen, seq) has completed once that
+  * channel's semaphore reaches seq, or once the slot's generation moved on (a channel is idled before it is
+  * unregistered). Every field but the semaphore memory is guarded by nvkmd_nvrm_gsub_mtx. */
+--- a/src/nouveau/vulkan/nvkmd/nvrm/nvkmd_nvrm_va.c
++++ b/src/nouveau/vulkan/nvkmd/nvrm/nvkmd_nvrm_va.c
+@@ -13,6 +13,7 @@
+ #include <stdio.h>
+ 
+ #include "class/cl50a0.h" // NV50_MEMORY_VIRTUAL
++#include "../../nvmtl_cfg.h" // nvk-va-cache: NVK_VA_CACHE
+ 
+ 
+ /* The legacy 387 RM (Kepler..Pascal) predates the 610 RM's pte-kind protocol: its NV50_MEMORY_VIRTUAL
+@@ -84,6 +85,133 @@
+ }
+ 
+ 
++
++/* nvk-va-cache: the 387 RM's NV50_MEMORY_VIRTUAL allocator costs ~0.24 ms per MB of VA range, on every alloc AND on
++ * every free (measured: a 3000x1689 8-sample colour target = 158 MB -> ~38 ms create and the same again on destroy,
++ * of which the NVMTL device-memory pool removes only its own half). Apps that create and destroy the same image sizes
++ * over and over (PowerPoint's slide switch makes ~50 repeated render targets per switch) pay that on every cycle even
++ * though the VA range is identical. Park freed VA ranges here and hand them back to the next alloc of the same
++ * (device, flags, pte kind, size, alignment). A parked range whose previous memory binding is identical to the next
++ * bind skips MapMemoryDma too. Every parked range is evicted when the memory it is mapped to is freed
++ * (nvkmd_nvrm_va_forget_mem) or when its device is destroyed (nvkmd_nvrm_va_drop_dev), so no cached RM handle
++ * outlives the memory or client it belongs to. NVK_VA_CACHE=0 restores an RM alloc/free per VA (A/B control). */
++#define NVKM_VA_CACHE_MAX       128
++#define NVKM_VA_CACHE_BYTES_MAX (2ull << 30)
++typedef struct nvkmd_nvrm_va_ent {
++   struct nvkmd_nvrm_va *va;
++   uint64_t align_B;
++   uint64_t lru;
++} nvkmd_nvrm_va_ent;
++static struct {
++   pthread_mutex_t lock;
++   nvkmd_nvrm_va_ent e[NVKM_VA_CACHE_MAX];
++   unsigned n;
++   uint64_t bytes, lru;
++   uint64_t hits, misses, map_skips, map_rebinds, evicted;
++   uint64_t stale_clears, forget_unmap_fail;
++   struct nvkmd_nvrm_va *all;   /* registry of every range (parked or live) */
++   int on;
++} g_va_cache = { .lock = PTHREAD_MUTEX_INITIALIZER, .on = -1 };
++
++static void
++nvkmd_nvrm_va_reg_add_locked(struct nvkmd_nvrm_va *va)
++{
++   va->reg_prev = NULL;
++   va->reg_next = g_va_cache.all;
++   if (g_va_cache.all)
++      g_va_cache.all->reg_prev = va;
++   g_va_cache.all = va;
++   va->attached = 1;
++}
++
++static void
++nvkmd_nvrm_va_reg_del_locked(struct nvkmd_nvrm_va *va)
++{
++   if (!va->attached)
++      return;
++   if (va->reg_prev)
++      va->reg_prev->reg_next = va->reg_next;
++   else if (g_va_cache.all == va)
++      g_va_cache.all = va->reg_next;
++   if (va->reg_next)
++      va->reg_next->reg_prev = va->reg_prev;
++   va->reg_prev = va->reg_next = NULL;
++   va->attached = 0;
++}
++
++/* Remove a parked range from the cache list (g_va_cache.lock held); 1 if it was parked. */
++static int
++nvkmd_nvrm_va_cache_unlink_locked(struct nvkmd_nvrm_va *va)
++{
++   if (!va->parked)
++      return 0;
++   for (unsigned i = 0; i < g_va_cache.n; i++) {
++      if (g_va_cache.e[i].va == va) {
++         g_va_cache.bytes -= va->base.size_B;
++         g_va_cache.e[i] = g_va_cache.e[--g_va_cache.n];
++         va->parked = 0;
++         return 1;
++      }
++   }
++   va->parked = 0;
++   return 0;
++}
++
++static void
++nvkmd_nvrm_va_clear_binding(struct nvkmd_nvrm_va *va)
++{
++   va->hMemoryPhys = 0;
++   va->bound_va_offset_B = 0;
++   va->bound_mem_offset_B = 0;
++   va->bound_range_B = 0;
++   va->bound_map_flags = 0;
++}
++
++static int
++nvkmd_nvrm_va_cache_on(void)
++{
++   int on = __atomic_load_n(&g_va_cache.on, __ATOMIC_ACQUIRE);
++   if (on >= 0)
++      return on;
++   pthread_mutex_lock(&g_va_cache.lock);
++   on = g_va_cache.on;
++   if (on < 0) {
++      const char *e = nvmtl_cfg_getenv("NVK_VA_CACHE");
++      on = !(e && e[0] == '0');
++      if (on)
++         fprintf(stderr, "nvk: va cache ON (%u VA ranges, %llu MB of VA kept parked): repeated VA allocs reuse the 387 RM range and an unchanged map skips MapMemoryDma (NVK_VA_CACHE=0 disables)\n",
++                 NVKM_VA_CACHE_MAX, (unsigned long long)(NVKM_VA_CACHE_BYTES_MAX >> 20));
++      else
++         fprintf(stderr, "nvk: va cache OFF (NVK_VA_CACHE=0): every VA alloc/free goes to the RM\n");
++      __atomic_store_n(&g_va_cache.on, on, __ATOMIC_RELEASE);
++   }
++   pthread_mutex_unlock(&g_va_cache.lock);
++   return on;
++}
++
++static int
++nvkmd_nvrm_va_cacheable(const struct nvkmd_nvrm_va *va)
++{
++   /* sparse / replay / fixed ranges name a specific address or layout and never share a range. */
++   return va->hMemoryVirt != 0 && !va->multi_bind &&
++          !(va->base.flags & (NVKMD_VA_SPARSE | NVKMD_VA_REPLAY | NVKMD_VA_ALLOC_FIXED));
++}
++
++static void
++nvkmd_nvrm_va_rm_free(struct nvkmd_nvrm_va *va)
++{
++   struct nvkmd_nvrm_dev *dev = nvkmd_nvrm_dev(va->base.dev);
++   struct nvkmd_nvrm_pdev *pdev = nvkmd_nvrm_pdev(dev->base.pdev);
++   struct NvRmApi rm;
++   nvkmd_nvrm_dev_api_ctl(pdev, &rm);
++   pthread_mutex_lock(&g_va_cache.lock);
++   nvkmd_nvrm_va_reg_del_locked(va);
++   pthread_mutex_unlock(&g_va_cache.lock);
++   if (va->hMemoryVirt)
++      nvRmApiFree(&rm, va->hMemoryVirt);
++   FREE(va);
++}
++
+ VkResult
+ nvkmd_nvrm_alloc_va(struct nvkmd_dev *_dev,
+                        struct vk_object_base *log_obj,
+@@ -97,13 +225,6 @@
+ 
+    //fprintf(stderr, "nvkmd_nvrm_alloc_va(%#x)\n", pte_kind);
+ 
+-   struct NvRmApi rm;
+-   nvkmd_nvrm_dev_api_ctl(pdev, &rm);
+-
+-   struct nvkmd_nvrm_va *va = CALLOC_STRUCT(nvkmd_nvrm_va);
+-   if (va == NULL)
+-      return vk_error(log_obj, VK_ERROR_OUT_OF_HOST_MEMORY);
+-
+    const uint32_t min_align_B = _dev->pdev->bind_align_B;
+    size_B = align64(size_B, min_align_B);
+ 
+@@ -112,6 +233,40 @@
+ 
+    assert((fixed_addr == 0) == !(flags & NVKMD_VA_ALLOC_FIXED));
+ 
++   if (fixed_addr == 0 && !(flags & (NVKMD_VA_SPARSE | NVKMD_VA_REPLAY | NVKMD_VA_ALLOC_FIXED)) && nvkmd_nvrm_va_cache_on()) {
++      struct nvkmd_nvrm_va *hit = NULL;
++      pthread_mutex_lock(&g_va_cache.lock);
++      for (unsigned i = 0; i < g_va_cache.n; i++) {
++         nvkmd_nvrm_va_ent *en = &g_va_cache.e[i];
++         struct nvkmd_nvrm_va *c = en->va;
++         if (en->align_B == align_B && c->base.dev == &dev->base && c->base.flags == flags &&
++             c->base.pte_kind == pte_kind && c->base.size_B == size_B) {
++            hit = c;
++            g_va_cache.bytes -= c->base.size_B;
++            g_va_cache.e[i] = g_va_cache.e[--g_va_cache.n];
++            hit->parked = 0;
++            hit->from_cache = 1;   /* the parked range may still be mapped to its old memory */
++            g_va_cache.hits++;
++            break;
++         }
++      }
++      if (!hit)
++         g_va_cache.misses++;
++      pthread_mutex_unlock(&g_va_cache.lock);
++      if (hit) {
++         *va_out = &hit->base;
++         return VK_SUCCESS;
++      }
++   }
++
++   struct NvRmApi rm;
++   nvkmd_nvrm_dev_api_ctl(pdev, &rm);
++
++   struct nvkmd_nvrm_va *va = CALLOC_STRUCT(nvkmd_nvrm_va);
++   if (va == NULL)
++      return vk_error(log_obj, VK_ERROR_OUT_OF_HOST_MEMORY);
++
++   va->align_B = align_B;
+    va->base.ops = &nvkmd_nvrm_va_ops;
+    va->base.dev = &dev->base;
+    va->base.flags = flags;
+@@ -226,6 +381,10 @@
+    va->hMemoryVirt = hMemoryVirt;
+    va->base.addr = params.offset;
+ 
++   pthread_mutex_lock(&g_va_cache.lock);
++   nvkmd_nvrm_va_reg_add_locked(va);
++   pthread_mutex_unlock(&g_va_cache.lock);
++
+    *va_out = &va->base;
+ 
+    return VK_SUCCESS;
+@@ -234,16 +393,128 @@
+ static void
+ nvkmd_nvrm_va_free(struct nvkmd_va *_va)
+ {
+-   struct nvkmd_nvrm_dev *dev = nvkmd_nvrm_dev(_va->dev);
+-   struct nvkmd_nvrm_pdev *pdev = nvkmd_nvrm_pdev(dev->base.pdev);
+    struct nvkmd_nvrm_va *va = nvkmd_nvrm_va(_va);
+ 
++   if (!nvkmd_nvrm_va_cache_on() || !nvkmd_nvrm_va_cacheable(va) ||
++       va->base.size_B > NVKM_VA_CACHE_BYTES_MAX) {
++      nvkmd_nvrm_va_rm_free(va);
++      return;
++   }
++
++   struct nvkmd_nvrm_va *ev[NVKM_VA_CACHE_MAX];
++   unsigned nev = 0;
++   pthread_mutex_lock(&g_va_cache.lock);
++   while (g_va_cache.n >= NVKM_VA_CACHE_MAX || g_va_cache.bytes + va->base.size_B > NVKM_VA_CACHE_BYTES_MAX) {
++      if (g_va_cache.n == 0)
++         break;
++      unsigned oi = 0;
++      for (unsigned i = 1; i < g_va_cache.n; i++)
++         if (g_va_cache.e[i].lru < g_va_cache.e[oi].lru)
++            oi = i;
++      struct nvkmd_nvrm_va *o = g_va_cache.e[oi].va;
++      g_va_cache.bytes -= o->base.size_B;
++      g_va_cache.e[oi] = g_va_cache.e[--g_va_cache.n];
++      o->parked = 0;
++      g_va_cache.evicted++;
++      ev[nev++] = o;
++   }
++   if (g_va_cache.bytes + va->base.size_B <= NVKM_VA_CACHE_BYTES_MAX && g_va_cache.n < NVKM_VA_CACHE_MAX) {
++      nvkmd_nvrm_va_ent *en = &g_va_cache.e[g_va_cache.n++];
++      en->va = va;
++      en->align_B = va->align_B;
++      en->lru = ++g_va_cache.lru;
++      va->parked = 1;
++      va->from_cache = 0;
++      g_va_cache.bytes += va->base.size_B;
++      const uint64_t ops = g_va_cache.hits + g_va_cache.misses;
++      if (ops && (ops & 0x3FF) == 0)
++         fprintf(stderr, "nvk: va cache: %llu hits, %llu misses, %llu map skips, %llu rebinds, %llu evicted; %u parked (%llu MB)\n",
++                 (unsigned long long)g_va_cache.hits, (unsigned long long)g_va_cache.misses,
++                 (unsigned long long)g_va_cache.map_skips, (unsigned long long)g_va_cache.map_rebinds,
++                 (unsigned long long)g_va_cache.evicted, g_va_cache.n, (unsigned long long)(g_va_cache.bytes >> 20));
++   } else {
++      ev[nev++] = va;
++   }
++   pthread_mutex_unlock(&g_va_cache.lock);
++   for (unsigned i = 0; i < nev; i++)
++      nvkmd_nvrm_va_rm_free(ev[i]);
++}
++
++/* nvk-va-cache: G-SUB deferred memory frees run on whichever thread reaps completions (often NVMTL's execution
++ * worker) while the app's thread allocates and binds ranges. A live range (parked then popped for a new bind, or an
++ * image whose memory is freed before the image) can therefore still name a memory that is about to be freed: walk the
++ * whole registry, unmap the single recorded binding and clear it, so no range keeps a dead handle and no later bind
++ * tries to unmap a memory object that no longer exists (NV_ERR_OBJECT_NOT_FOUND, 0x57). Parked ranges stay parked
++ * unbound; a parked range whose unmap fails is evicted, a live one only loses its stale record. */
++void
++nvkmd_nvrm_va_forget_mem(struct nvkmd_nvrm_dev *dev, NvHandle hMemoryPhys)
++{
++   if (!hMemoryPhys)
++      return;
++   struct nvkmd_nvrm_pdev *pdev = nvkmd_nvrm_pdev(dev->base.pdev);
+    struct NvRmApi rm;
+    nvkmd_nvrm_dev_api_ctl(pdev, &rm);
++   struct nvkmd_nvrm_va *ev[NVKM_VA_CACHE_MAX];
++   unsigned nev = 0;
++   pthread_mutex_lock(&g_va_cache.lock);
++   for (struct nvkmd_nvrm_va *c = g_va_cache.all; c; ) {
++      struct nvkmd_nvrm_va *next = c->reg_next;
++      if (c->base.dev != &dev->base || c->hMemoryPhys != hMemoryPhys) {
++         c = next;
++         continue;
++      }
++      if (!c->multi_bind && c->bound_range_B != 0) {
++         NV_STATUS st = nvRmApiUnmapMemoryDma(&rm, pdev->hDevice, c->hMemoryVirt, c->hMemoryPhys, 0,
++                                              c->base.addr + c->bound_va_offset_B);
++         if (st != NV_OK) {
++            g_va_cache.forget_unmap_fail++;
++            if (g_va_cache.forget_unmap_fail <= 4 || (g_va_cache.forget_unmap_fail & 0x3FF) == 0)
++               fprintf(stderr, "nvk: va cache: memory %#x freed while VA %#llx stayed bound (unmap %#x) - clearing the stale binding\n",
++                       (unsigned)hMemoryPhys, (unsigned long long)(c->base.addr + c->bound_va_offset_B), (unsigned)st);
++            if (c->parked && nvkmd_nvrm_va_cache_unlink_locked(c)) {
++               g_va_cache.evicted++;
++               ev[nev++] = c;
++            }
++         }
++      }
++      nvkmd_nvrm_va_clear_binding(c);
++      c = next;
++   }
++   pthread_mutex_unlock(&g_va_cache.lock);
++   for (unsigned i = 0; i < nev; i++)
++      nvkmd_nvrm_va_rm_free(ev[i]);
++}
+ 
+-   nvRmApiFree(&rm, va->hMemoryVirt);
++void
++nvkmd_nvrm_va_drop_dev(struct nvkmd_nvrm_dev *dev)
++{
++   for (;;) {
++      struct nvkmd_nvrm_va *c = NULL;
++      pthread_mutex_lock(&g_va_cache.lock);
++      for (struct nvkmd_nvrm_va *p = g_va_cache.all; p; p = p->reg_next)
++         if (p->base.dev == &dev->base) { c = p; break; }
++      if (c) {
++         if (c->parked && nvkmd_nvrm_va_cache_unlink_locked(c))
++            g_va_cache.evicted++;
++         nvkmd_nvrm_va_reg_del_locked(c);
++      }
++      pthread_mutex_unlock(&g_va_cache.lock);
++      if (!c)
++         break;
++      nvkmd_nvrm_va_rm_free(c);
++   }
++}
+ 
+-   FREE(va);
++static NV_STATUS
++nvkmd_nvrm_va_unbind_locked(struct nvkmd_nvrm_va *va, struct nvkmd_nvrm_pdev *pdev, struct NvRmApi *rm,
++                            uint64_t va_offset_B)
++{
++   /* res3: RM unmaps by the mapping's ABSOLUTE GPU VA (WAS the relative va_offset_B, which named no mapping). */
++   NV_STATUS nvRes = nvRmApiUnmapMemoryDma(rm, pdev->hDevice, va->hMemoryVirt, va->hMemoryPhys, 0,
++                                           va->base.addr + va_offset_B);
++   if (nvRes == NV_OK)
++      nvkmd_nvrm_va_clear_binding(va);
++   return nvRes;
+ }
+ 
+ static VkResult
+@@ -269,9 +540,45 @@
+    } else {
+       gpuMapFlags |= DRF_DEF(OS46, _FLAGS, _CACHE_SNOOP, _DISABLE);
+    }
++   /* One lock around the whole binding transition: a G-SUB deferred free on another thread must not run
++    * forget_mem over a range between the cache pop and the new MapMemoryDma. */
++   pthread_mutex_lock(&g_va_cache.lock);
++   const int from_cache = va->from_cache;
++   va->from_cache = 0;
++   if (va->bound_range_B != 0) {
++      if (!from_cache) {
++         /* Not a parked range with a stale mapping: this VA already has a binding of its own and another one is
++          * being added. Contiguous arenas (NVK's descriptor tables and heaps bind chunk after chunk) and sparse
++          * resources (bound region by region) rely on every mapping staying in place - the old code mapped each
++          * on top of the others. Never unmap an earlier range and never park such a VA. */
++         va->multi_bind = 1;
++      } else if (va->hMemoryPhys == mem->hMemoryPhys && va->bound_va_offset_B == va_offset_B &&
++                 va->bound_mem_offset_B == mem_offset_B && va->bound_range_B == range_B &&
++                 va->bound_map_flags == gpuMapFlags) {
++         /* the parked range is still mapped to this exact memory range: nothing for the RM to do. */
++         g_va_cache.map_skips++;
++         pthread_mutex_unlock(&g_va_cache.lock);
++         return VK_SUCCESS;
++      } else {
++         NV_STATUS ur = nvkmd_nvrm_va_unbind_locked(va, pdev, &rm, va->bound_va_offset_B);
++         if (ur == NV_OK) {
++            g_va_cache.map_rebinds++;
++         } else {
++            /* The recorded binding names an object the RM no longer has (its memory was freed while this range
++             * was live, e.g. a deferred free finishing between the cache pop and this bind). Drop the stale
++             * record and map the new memory; if the old mapping really is still in place the map below says so. */
++            g_va_cache.stale_clears++;
++            if (g_va_cache.stale_clears <= 4 || (g_va_cache.stale_clears & 0x3FF) == 0)
++               fprintf(stderr, "nvk: va cache: stale binding on VA %#llx (unmap %#x) - clearing it and mapping the new memory\n",
++                       (unsigned long long)(va->base.addr + va->bound_va_offset_B), (unsigned)ur);
++            nvkmd_nvrm_va_clear_binding(va);
++         }
++      }
++   }
+    NvU64 dmaOffset = va_offset_B;
+    NV_STATUS nvRes = nvRmApiMapMemoryDma(&rm, pdev->hDevice, va->hMemoryVirt, mem->hMemoryPhys, mem_offset_B, range_B, gpuMapFlags, &dmaOffset);
+    if (nvRes != NV_OK) {
++      pthread_mutex_unlock(&g_va_cache.lock);
+       fprintf(stderr, "[!] nvRes: %#x\n", nvRes);
+       /* NVMTL apps-rmreason: the RM status rides back in the VkResult's message, not only on a stderr nobody reads */
+       return vk_errorf(log_obj, VK_ERROR_UNKNOWN, "nvRmApiMapMemoryDma(%llu B at +%llu) -> NV_STATUS %#x",
+@@ -279,6 +586,13 @@
+    }
+ 
+    va->hMemoryPhys = mem->hMemoryPhys;
++   if (!va->multi_bind) {
++      va->bound_va_offset_B = va_offset_B;
++      va->bound_mem_offset_B = mem_offset_B;
++      va->bound_range_B = range_B;
++      va->bound_map_flags = gpuMapFlags;
++   }
++   pthread_mutex_unlock(&g_va_cache.lock);
+ 
+    return VK_SUCCESS;
+ }
+@@ -296,14 +610,13 @@
+    struct NvRmApi rm;
+    nvkmd_nvrm_dev_api_ctl(pdev, &rm);
+ 
+-   /* res3: RM unmaps by the mapping's ABSOLUTE GPU VA (WAS the relative va_offset_B, which named no mapping). */
+-   NV_STATUS nvRes = nvRmApiUnmapMemoryDma(&rm, pdev->hDevice, va->hMemoryVirt, va->hMemoryPhys, 0, va->base.addr + va_offset_B);
++   pthread_mutex_lock(&g_va_cache.lock);
++   NV_STATUS nvRes = nvkmd_nvrm_va_unbind_locked(va, pdev, &rm, va_offset_B);
++   pthread_mutex_unlock(&g_va_cache.lock);
+    if (nvRes != NV_OK)
+       return vk_errorf(log_obj, VK_ERROR_UNKNOWN, "nvRmApiUnmapMemoryDma(VA %#llx) -> NV_STATUS %#x",
+                        (unsigned long long)(va->base.addr + va_offset_B), nvRes);
+ 
+-   va->hMemoryPhys = 0;
+-
+    return VK_SUCCESS;
+ }
+ 
+--- a/src/nouveau/vulkan/nvkmd/nvrm/nvkmd_nvrm_mem.c
++++ b/src/nouveau/vulkan/nvkmd/nvrm/nvkmd_nvrm_mem.c
+@@ -409,6 +409,7 @@
+    nvkmd_nvrm_dev_api_ctl(pdev, &rm);
+ 
+    nvkmd_va_free(mem->base.va);
++   nvkmd_nvrm_va_forget_mem(dev, mem->hMemoryPhys);   // nvk-va-cache: no parked range may stay mapped to this memory
+    nvRmApiFree(&rm, mem->hMemoryPhys);
+    FREE(mem);
+ }
+--- a/src/nouveau/vulkan/nvkmd/nvrm/nvkmd_nvrm_dev.c
++++ b/src/nouveau/vulkan/nvkmd/nvrm/nvkmd_nvrm_dev.c
+@@ -83,6 +83,8 @@
+    struct nvkmd_nvrm_dev *dev = nvkmd_nvrm_dev(_dev);
+    struct nvkmd_nvrm_pdev *pdev = nvkmd_nvrm_pdev(dev->base.pdev);
+ 
++   nvkmd_nvrm_va_drop_dev(dev);   // nvk-va-cache: parked ranges belong to this device's RM client only
++
+    if (dev->mappings != NULL)
+       _mesa_hash_table_destroy(dev->mappings, NULL);
+ 
+
+# test82: NVMTL tiled image-pool blocks (nvmtl_nvk_alloc_tiled_memory_v1 / nvmtl_nvk_zero_memory_v1):
+# a non-dedicated VRAM VkDeviceMemory whose own VA carries pte_kind 0xfe (GENERIC_16BX2), so an image
+# bound into it at a 64 KiB-aligned offset reuses that VA in nvk_image_plane_bind instead of allocating,
+# mapping and freeing an NV50_MEMORY_VIRTUAL range per image (387 RM: ~0.5-1 ms per MB). Legacy 387 RM
+# only; the plugin falls back to linear blocks when the exports are missing.
+--- a/src/nouveau/vulkan/nvk_image.c
++++ b/src/nouveau/vulkan/nvk_image.c
+@@ -1799,10 +1799,20 @@
+       /* nvmtl: the allocation must REALLY carry the compressed kind. nvk_AllocateMemory falls back to an
+        * uncompressed allocation when RM refuses the compressed recipe (nvk-compress fail-safe); marking that
+        * memory compressed would turn SET_COLOR/Z_COMPRESSION on over plain pixels. */
++      /* NVMTL tiled pool block (nvmtl_nvk_alloc_tiled_memory_v1): the memory's own VA is already mapped with this
++       * image's block-linear kind. Place the plane at its 64 KiB-aligned offset inside that VA instead of allocating
++       * and mapping a separate NV50_MEMORY_VIRTUAL range (and freeing it) for every image. */
++      const bool tiled_reuse = mem->dedicated_image == NULL && not_shared && mem->mem->va != NULL &&
++              mem->mem->va->pte_kind == plane->nil.pte_kind &&
++              !(image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_BINDING_BIT) &&
++              (mem->mem->va->addr & (plane->plane_align_B - 1)) == 0 &&
++              offset_B + align64(plane->nil.size_B, plane->plane_align_B) <= mem->mem->va->size_B;
+       if (mem->dedicated_image == image && image->can_compress && not_shared &&
+           mem->mem->va != NULL &&
+           mem->mem->va->pte_kind == plane->nil.compressed_pte_kind) {
+          image->is_compressed = true;
++         plane->addr = mem->mem->va->addr + offset_B;
++      } else if (tiled_reuse) {
+          plane->addr = mem->mem->va->addr + offset_B;
+       } else {
+          VkResult result = nvk_image_plane_alloc_va(dev, image, plane);
+--- a/src/nouveau/vulkan/nvk_device_memory.c
++++ b/src/nouveau/vulkan/nvk_device_memory.c
+@@ -15,6 +15,7 @@
+ #include <inttypes.h>
+ #include <sys/mman.h>
+ #include "nvmtl_cfg.h"
++#include "nvkmd/nvrm/nvrm_xnu.h"
+ 
+ /* nvk69: app memory that may be GPU-cached in L2 when it lands in system RAM. Defined here and in
+  * nvkmd_nvrm_mem.c, not in nvkmd.h (a new enumerator there reaches every object's DWARF).
+@@ -385,6 +386,98 @@
+    return result;
+ }
+ 
++/* NVMTL tiled image-pool blocks (dlsym'd by the Metal plugin as nvmtl_nvk_alloc_tiled_memory_v1).
++ * A VRAM VkDeviceMemory whose own GPU VA is allocated with a block-linear pte kind (GENERIC_16BX2 = 0xfe) at a
++ * 64 KiB-aligned address, with big non-contiguous physical pages (nvkmd_dev_alloc_tiled_mem). Images bound into
++ * this memory at 64 KiB-aligned offsets reuse this memory's VA in nvk_image_plane_bind, so creating and destroying
++ * them issues no RM NV50_MEMORY_VIRTUAL alloc / MapMemoryDma / free: the 387 RM charges ~0.5-1 ms per MB for
++ * those, which dominated PowerPoint's per-slide shape-target churn. zero != 0 clears the block through its own
++ * VA (all-zero data is invariant under the block-linear swizzle). Legacy 387 RM only; other RMs refuse so the
++ * caller keeps its linear blocks. */
++VkResult nvmtl_nvk_alloc_tiled_memory_v1(VkDevice device, uint64_t size_B, uint64_t align_B,
++                                         uint32_t pte_kind, uint32_t zero, uint32_t *memtype_out,
++                                         VkDeviceMemory *pMem);
++__attribute__((visibility("default"))) VkResult
++nvmtl_nvk_alloc_tiled_memory_v1(VkDevice device, uint64_t size_B, uint64_t align_B,
++                                uint32_t pte_kind, uint32_t zero, uint32_t *memtype_out,
++                                VkDeviceMemory *pMem)
++{
++   if (pMem == NULL)
++      return VK_ERROR_INITIALIZATION_FAILED;
++   *pMem = VK_NULL_HANDLE;
++   VK_FROM_HANDLE(nvk_device, dev, device);
++   if (dev == NULL || dev->nvkmd == NULL || size_B == 0 || align_B == 0 ||
++       (align_B & (align_B - 1)) != 0 || pte_kind == 0 || pte_kind > 0xff)
++      return VK_ERROR_INITIALIZATION_FAILED;
++   if (!nvrm_xnu_is_legacy())
++      return VK_ERROR_FEATURE_NOT_PRESENT;
++   struct nvk_physical_device *pdev = nvk_device_physical_mut(dev);
++   uint32_t mt = UINT32_MAX;
++   for (uint32_t t = 0; t < ARRAY_SIZE(pdev->mem_types); t++) {
++      const VkMemoryType *type = &pdev->mem_types[t];
++      if ((type->propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
++          !(type->propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) { mt = t; break; }
++   }
++   if (mt == UINT32_MAX)
++      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++   const VkMemoryType *type = &pdev->mem_types[mt];
++   const uint64_t alignment = MAX2(align_B, pdev->nvkmd->bind_align_B);
++   const uint64_t alloc_size = align64(size_B, alignment);
++   VkMemoryAllocateInfo ai = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++      .allocationSize = alloc_size,
++      .memoryTypeIndex = mt,
++   };
++   struct nvk_device_memory *mem = vk_device_memory_create(&dev->vk, &ai, NULL, sizeof(*mem));
++   if (mem == NULL)
++      return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
++   const enum nvkmd_mem_flags flags = nvk_memory_type_flags(type, 0, false);
++   VkResult result = nvkmd_dev_alloc_tiled_mem(dev->nvkmd, &dev->vk.base, alloc_size, alignment,
++                                               (uint8_t)pte_kind, 0, flags, &mem->mem);
++   if (result != VK_SUCCESS) {
++      vk_device_memory_destroy(&dev->vk, NULL, &mem->vk);
++      return result;
++   }
++   if (mem->mem->va == NULL || mem->mem->va->pte_kind != (uint8_t)pte_kind) {
++      nvkmd_mem_unref(mem->mem);
++      vk_device_memory_destroy(&dev->vk, NULL, &mem->vk);
++      return VK_ERROR_INITIALIZATION_FAILED;
++   }
++   if (zero) {
++      result = nvk_upload_queue_fill(dev, &dev->upload, mem->mem->va->addr, 0, mem->mem->size_B);
++      if (result == VK_SUCCESS)
++         result = nvk_upload_queue_sync(dev, &dev->upload);
++      if (result != VK_SUCCESS) {
++         nvkmd_mem_unref(mem->mem);
++         vk_device_memory_destroy(&dev->vk, NULL, &mem->vk);
++         return result;
++      }
++   }
++   struct nvk_memory_heap *heap = &pdev->mem_heaps[type->heapIndex];
++   p_atomic_add(&heap->used, mem->mem->size_B);
++   if (memtype_out)
++      *memtype_out = mt;
++   *pMem = nvk_device_memory_to_handle(mem);
++   return VK_SUCCESS;
++}
++
++/* NVMTL tiled pool blocks: clear a memory through its own VA (the block's zero fill, as the zero flag of
++ * nvmtl_nvk_alloc_tiled_memory_v1 does). The plugin calls it outside its pool lock so a submission's retire never
++ * waits on a zero fill. */
++VkResult nvmtl_nvk_zero_memory_v1(VkDevice device, VkDeviceMemory _mem);
++__attribute__((visibility("default"))) VkResult
++nvmtl_nvk_zero_memory_v1(VkDevice device, VkDeviceMemory _mem)
++{
++   VK_FROM_HANDLE(nvk_device, dev, device);
++   VK_FROM_HANDLE(nvk_device_memory, mem, _mem);
++   if (dev == NULL || dev->nvkmd == NULL || mem == NULL || mem->mem == NULL || mem->mem->va == NULL)
++      return VK_ERROR_INITIALIZATION_FAILED;
++   VkResult result = nvk_upload_queue_fill(dev, &dev->upload, mem->mem->va->addr, 0, mem->mem->size_B);
++   if (result == VK_SUCCESS)
++      result = nvk_upload_queue_sync(dev, &dev->upload);
++   return result;
++}
++
+ VKAPI_ATTR void VKAPI_CALL
+ nvk_FreeMemory(VkDevice device,
+                VkDeviceMemory _mem,

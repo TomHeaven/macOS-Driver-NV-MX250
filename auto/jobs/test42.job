@@ -1,0 +1,19 @@
+JOB_ID="test42"
+JOB_MODE="test"
+JOB_BUILD=""
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/ppt_video_order_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=0
+JOB_READY_TIMEOUT=1
+JOB_ENSURE_WIFI=0
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="Re-verify PowerPoint video old-frame fix (installed NVMTL plugin sha 0c1e163c…, schedule-after-publish mode 1) after test41 harness failures. test41 actually FAILed: (1) scripts/ppt_video_order_test.sh used strings|grep -q under pipefail -> SIGPIPE(141) false 'lacks PowerPoint rule'; (2) postboot load1=251 at 2 min, PowerPoint opened deck but video did not start within 16 s (valid=0; local idle rerun same plugin: 0 backward jumps, 30.3 fps, span 411); (3) postboot.sh counted nested 'mtlprobe: RESULT OK' as PASS. Fixes (scripts only): test script SIGPIPE fix; ppt_video_order.py waits Dock+Finder+load1<16 (<=120 s), retries up to 3x only on no-playback, keeps failed attempts, records windows/settle/attempts; vidcap.c dumps noframe diagnostic PPMs; postboot.sh custom PASS now requires TEST_RC==0 and line-start ^(RESULT OK). Inline job: installed plugin rule + 16 s barcode playback default knobs (expect 0 backward jumps, >=300 frames) + mtlprobe RESULT OK."

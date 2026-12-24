@@ -1,0 +1,18 @@
+JOB_ID="test50"
+JOB_MODE="custom"
+JOB_BUILD=''
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="mtlprobe"
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="Resume automation after test49 panic fix PASS. Inline mtlprobe + headless Claude iteration continues auto/TODO.md (line B video efficiency/frame pacing; NVDEC fallback; page transition). Note ScreenCap.app is still not granted in System Settings Screen Recording (launchd preflight=0): capture-based tests will return TCC_SKIP/rc=3, not a playback regression; use in-process telemetry or wait for user grant."

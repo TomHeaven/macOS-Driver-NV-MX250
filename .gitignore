@@ -1,0 +1,33 @@
+# Generated / large / scratch data (not source)
+__pycache__/
+*.pyc
+auto/status-data.js
+.DS_Store
+*.log
+tmp/
+work/
+dist/
+test/
+MX250_VBIOS_*.rom
+
+# External source trees and tarballs (not modified by this project; Mesa base commit in src/nullmoth-commit.txt / nvk/MESA_BASE)
+src/mesa-git/
+src/ogkm-610.57.04/
+src/third_party/
+src/*.tar.gz
+
+# Build/scratch inside the source snapshot
+src/nullmoth-nvidia-macos-driver/build/
+src/nullmoth-nvidia-macos-driver/tmp/
+
+# Automation runtime state/results/backups/logs (kept locally, not in git)
+auto/results/
+auto/known-good/
+auto/staging/
+auto/logs/
+auto/state/*
+!auto/state/AGENT_NOTES.md
+
+# Local secrets (never commit)
+auto/wifi.env
+auto/claude.env

@@ -1,0 +1,19 @@
+JOB_ID="test84"
+JOB_MODE="custom"
+JOB_BUILD=''
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/video_hevc_parity_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test84 (inline, test-only, no driver change): close TODO 2b.6 open verifications — 4K H.264 pacing attribution and HEVC 720p/1080p playback. (1) 4K H.264 Intel vs NVMTL A/B (16 s barcode, tmp/ppt_video_barcode_4k.ppsx): Intel distinct 22.15-22.55 fps / timeline 29.84-29.87 / p50 37.7-38.7 ms / skipped 16 / CPU 134.9-135.2% vs NVMTL distinct 22.92-23.09 / timeline 30.03-30.17 / p50 36.1-37.2 ms / skipped 2-8 / CPU 54.4-54.6%, 0 backward jumps, 0 NVMTL errors -> both paths show the same ~22-23 distinct fps 4K cadence, so the remaining 4K skipped frames are PowerPoint/VideoToolbox 4K presentation-side, not a driver regression (test83 already cut host-page re-imports: delta 230->46, adaptive 1024 MB cap). (2) HEVC clips generated with /usr/bin/avconvert from the existing H.264 barcode mp4s (temp paths only): PresetHEVCHighestQuality -> tmp/framecoded_hevc_720.mp4 (hvc1 1280x720), PresetHEVC1920x1080 -> tmp/framecoded_hevc_1080.mp4 (hvc1 1920x1080), wrapped into tmp/ppt_video_barcode_hevc{,_1080}.ppsx by scripts/make_barcode_ppsx.py. HEVC NVMTL: 720p distinct 24.54-24.66 / timeline 30.04-30.08 / p50 33.4-33.6 ms / skipped 2 / CPU 79-80%; 1080p distinct 24.32-24.62 / timeline 30.07-30.08 / p50 33.6-33.8 ms / skipped 0 / CPU 75%; 0 backward jumps, 0 errors; logs: 'nvdec: HEVC decoder NOT registered' (NVDEC default off, Apple HEVC decode), surface-in deferred fresh 1280x720/1920x1080 host-page uploads at 3.687/8.295 MB per frame, stderr has no nvd264/StartSession failure. Intel HEVC baseline is itself Apple-decode bound (24.7-25.0 distinct when hardware decode active; a CPU-heavy ~12-13 fps software fallback appeared under load). New scripts/video_hevc_parity_test.sh: plugin sha/codesign/release sanity; hostmem_test.sh (hostmem_probe+mtlprobe); deck preparation/regeneration; 3 Intel-vs-NVMTL pairs (res4k, hevc720, hevc1080) with assertions: both valid+in order, timeline >=28.5 fps both, NVMTL 0 backward jumps, NVMTL distinct >=18 (4K)/>=20 (HEVC) and >=0.80x Intel, skipped <=20, NVMTL errors=0, NVDEC not registered + no failed NVDEC stderr, host upload census with steady per-frame byte size ~W*H*4 for HEVC, adaptive cap + 3840x2160 surfaces for 4K; locked/TCC returns RESULT SKIP rc=3. Dry-run (tmp/test84_diag/dryrun) ran all three pairs and all checks; caught and fixed a byte-size check that used the startup census window (now median of uploads>=10 windows -> 3.687/8.295 MB). Docs synced: TODO section 38 + 2b.6, roadmap s9/s10, NVIDIA_CAPABILITIES. Expected: RESULT OK with all parity checks passing; mtlprobe/hostmem regression OK."

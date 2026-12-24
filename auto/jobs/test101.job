@@ -1,0 +1,19 @@
+JOB_ID="test101"
+JOB_MODE="plugin"
+JOB_BUILD='bash scripts/build_nvmtl_plugin_auto.sh'
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=1
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0; bash scripts/msaa_sysmem_fault_test.sh || rc=1; bash scripts/core_regression_test.sh || rc=1; exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=0
+JOB_ACTION="stop"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test101 (NVMTLDriver plugin + inline, no reboot): finish hardening the PowerPoint crash2 class found by the test100 headless diagnosis. NVK maps block-linear pte_kind 0xfe over 4 KiB sysmem pages, so ANY optimal/tiled image used on the GPU from system memory faults the channel (not only 8x MSAA): the test100 fix still allowed single-sample colour/depth image spill, private placement/automatic/lazy heap sysmem fallback, image placement in shared sysmem heaps, and res1/res2 image page-off to sysmem. Changes in plugin/nvmtl_vk.c (backup tmp/test101_diag/nvmtl_vk.c.pre): colour and depth image allocations never spill to sysmem (allow_sysmem=0); nvmtl_vk_heap_create never falls back to sysmem for private heaps; placed_image_ok refuses placed images/depth in non-DEVICE_LOCAL heaps; nvmtl_vk_image_reback/migrate refuse to_sysmem (res1 purge / res2 paging can no longer create tiled sysmem images; buffer migration unaffected). Test script updated (backup tmp/test101_diag/msaa_sysmem_fault_test.sh.pre): no SPILLED marker allowed in any probe log; single-sample under pressure accepts VRAM rc 0 or clean refusal rc 3; checks new plugin markers. core_regression_test.sh and status_docs_test.sh now match the installed plugin against auto/staging/plugin/NVMTLDriver.sha256 when a plugin job staged a new build (same pattern test99 added for NVRMLegacy). Test cmd runs msaa_sysmem_fault_test.sh + core_regression_test.sh on the installed stack; expected both RESULT OK."

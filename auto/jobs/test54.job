@@ -1,0 +1,19 @@
+JOB_ID="test54"
+JOB_MODE="plugin"
+JOB_BUILD='bash scripts/build_nvmtl_plugin_auto.sh'
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=1
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/video_census_detail_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="test53 follow-up (line B diagnosis: where does PowerPoint's slideshow frame time go?): test52/53 census shows 2972 1x 3000x2000 LOAD passes and 90 host-import surface-out readbacks (24 MB each, GPU copy ~8.7 ms, no CPU copy) per 2 s at 45 presents/s, always ~33 passes per readback, GPU 100%, pacing 24.8 fps distinct vs 30 timeline. Local samples show the heavy render thread is PowerPoint's own Gfx/mso40ui Metal renderer in Art::View::FDrawToTarget -> Gfx::DrawingStrategy::Draw, blocked ~40% in waitUntilScheduled (mode 1 publishes surface writes first) and ~12% in surface-in sync upload waits. Local microbenchmarks: an empty 3000x2000 LOAD pass costs ~0.13 ms, a full-screen const quad ~0.65 ms, a 1280x720 quad ~0.22 ms, sampling the 1280x720 Shared buffer texture ~2.3-3.5 ms (system RAM over PCIe; private tiled source 2.7x faster), 24 MB readback ~8.7 ms. test54 adds release-safe diagnostics to the 2 s video census: per-pass buckets keyed by (pipeline VkPipeline ptr, target image ptr, w x h, fmt, LOAD, first draw vertex count, scissor coverage) printed as top-6 'vc bucket' lines, passes-per-command-buffer, surface upload calls/MB/wait for both host-import and staging paths, and dladdr caller-image lines for render command encoder creation ('vc caller encoder') and sampler creation ('vc caller sampler') to identify the driving framework. scripts/video_census_detail_test.sh checks plugin sha/codesign/release markers, hostmem_probe+mtlprobe regression, then 12 s PowerPoint telemetry asserts the new census fields/buckets/callers, host==readbacks, copy<=1 ms, NVDEC default-off, no errors."

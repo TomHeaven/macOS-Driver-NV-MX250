@@ -1,0 +1,19 @@
+JOB_ID="test44"
+JOB_MODE="kext"
+JOB_BUILD='bash scripts/build_nvrmlegacy_auto.sh'
+JOB_KEXT="NVRMLegacy"
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=1
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/nvdec_probe_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="NVRMLegacy NVDEC probe follow-up (test44): fix synthetic 0xc461 usermode MapMemory that stalled test43 with nvd264 'usermode map -> 0x51' (NV_ERR_NO_MEMORY). Root cause: mapMemory synthetic branch used IOBufferMemoryDescriptor::withCapacity(0x1000, kIODirectionInOut, false) then createMappingInTask(fTask,...); it failed silently (no kernel log; generic path never ran). Change: allocate a physically contiguous page with withCapacity(PAGE_SIZE, kIODirectionInOut, true), get its physical page via pmap_find_phys(kernel_pmap), build IOMemoryDescriptor::withAddressRanges(range, 1, kIODirectionInOut|kIOMemoryMapperNone, nullptr) and map with createMappingInTask(fTask, 0, kIOMapAnywhere|cachingOf(flags)) - same proven shape as the RM sysmem mapping path; release temp range descriptor after map (IOMemoryMap retains it), keep bd in MapRec.md; add ioreg nvdecMapErr step code (1 withCapacity, 2 not physical, 3 withAddressRanges, 4 createMappingInTask; 0 ok) and failure LOG. Test script expanded DIAG_KEYS and checks nvdecUserdMap non-zero; video probe now --attempts 2 --settle-timeout 180 because postboot load1 was ~18 and attempt1 never started playback (valid=0). Expected: nvd264 proceeds to vaspace 0x90f1, 7 buffers (0x50a0 VA + 0x3e/0x40 mem + MapMemoryDma), ctxdma class 2, channel 0xc06f engineType 0x13, A06F BIND/SCHEDULE, C36F token controls, then class 0xc2b0 alloc under the channel; ioreg records nvdecVaStatus/ctxAllocStatus/chan*/cdV*/nvdecTok*/nvdecObjStatus. PASS = nvd264 reaches the 0xc2b0 allocation (any status; status 0 requires barcode video order pass) + mtlprobe RESULT OK."

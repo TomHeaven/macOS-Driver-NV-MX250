@@ -1,0 +1,19 @@
+JOB_ID="test67"
+JOB_MODE="test"
+JOB_BUILD=""
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/cb_commit_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=0
+JOB_READY_TIMEOUT=1
+JOB_ENSURE_WIFI=0
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test67: diagnose test66 FAIL (desc_batch_probe 3+3 fixed-order 5% wall-encode assertion: default 302.1 vs old 264.7 us/pass at postboot load1~150) as measurement noise and make the A/B reliable; no plugin/kext change, inline re-run of cb_commit_test.sh on the installed test66 plugin (sha 3e1947cd9e1dfae91496240baf2c1c2bd21e1fcfb8526cf68515e571ebf26877). test66 postboot functional checks all passed (hostmem_probe+mtlprobe RESULT OK, host unit tests 4+1+12, nvmtltest default/old RESULT OK with ahead-pthread/pool ON+recycled vs dispatch/OFF, 12 s telemetry default/control playback/0 errors/fusion 4-6/host==readbacks/copy 0 ms/NVDEC off, pacing LOCKED_SKIP); the only FAIL was the probe performance assertion. Local diagnosis: repeating the same binary/mode varies raw thread-CPU/encode 115-313 us/pass (+-70%) with CPU frequency/background load; under 12 CPU-hog processes default vs old thread-CPU is ~equal (362-377 vs 368); PowerPoint telemetry present rate (readbacks/2s) also jumps 35-90 between runs for both configs, so it is not an A/B signal. Changes (scripts only): (1) scripts/desc_batch_probe.m runs a fixed 60k-iteration xorshift64 reference loop on the same thread right before each frame (same CLOCK_THREAD_CPUTIME_ID, ~1.0 ms at -O0) and prints 'normalized single-draw plugin cost: <total> total, <median> median ref-ratio' (frame thread-CPU / reference-loop CPU), cancelling CPU frequency scaling and sibling-CPU contention; raw thread-CPU spread 22% collapses to ~3% normalized across 8 runs. (2) scripts/cb_commit_test.sh waits up to 60 s for load1<=12, runs 4 ABBA pairs (8 runs, alternating default/old order to cancel load drift), and asserts the paired median normalized ratio default/old <= 1.10 plus a gross-regression guard on encode wall <= 1.50; per-pair ratios and medians are printed. Local full-script dry run on installed plugin: RESULT OK; default normalized median 5.5930 vs old 5.8018, per-pair ratios 1.030/0.975/0.888/0.918 (median 0.946), encode wall median ratio 0.989; no FAIL lines. This inline job re-runs the full cb_commit_test.sh (plugin sha/markers, hostmem+mtlprobe, host unit tests, nvmtltest default/old, normalized desc_batch_probe A/B, 12 s PowerPoint telemetry default/control, 16 s barcode pacing with LOCKED_SKIP tolerated) to close test66 as functionally validated and confirm the fixed benchmark PASSes."

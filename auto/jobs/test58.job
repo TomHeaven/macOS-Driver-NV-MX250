@@ -1,0 +1,19 @@
+JOB_ID="test58"
+JOB_MODE="plugin"
+JOB_BUILD='bash scripts/build_nvmtl_plugin_auto.sh'
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=1
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/blit_fusion_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="test58 line B: blit -> surface readback fusion. Probe of PowerPoint's slideshow path (tmp/fp_probe.m with DYLD injection, in-process swizzles of NVMTL encoders) showed per present: 33 single-draw render command buffers into one private 3000x2000 BGRA8 texture (opaque blend-disabled letterbox draws + premultiplied-alpha layer quads + 1280x720 video frame from a rotating IOSurface pool), then one blit-only command buffer copying A -> B (full 3000x2000 copy to an IOSurface-backed private texture, alternating between two IOSurfaces). Both the A->B blit and the B->host readback run on the copy engine, so the blit only existed to be read back. New plugin path (NVMTL_BLIT_READBACK, default ON for apps, WindowServer stays on the old path): when a blit command buffer's only op is a full copy from a plain private 2D 4-byte image into a plain single-plane IOSurface texture (same dims/format, !_vramOn, copyable, host-import path available), the copy from the source image into the surface's own host pages is recorded directly into the blit command buffer (nvmtl_vk_cmd_read_image_host: barrier to TRANSFER_SRC, vkCmdCopyImageToBuffer into the imported host pages, TRANSFER_WRITE->HOST_READ barrier) instead of copying into the surface's private image and submitting a separate readback; the new submission is deferred from submit-ahead to the worker, which takes the surface monitor + IOSurface write lock before submitting and holds them across the fence wait (same lock order and duration as the old surface-out readback), then publishes via nvmtlSurfaceOutFusedLocked (unlock, seed, _surfSynced=NO so a later GPU use uploads the published pages via nvmtlSurfaceIn). Any later blit op/encoder/event in the same command buffer triggers nvmtl_br_fallback: the surface image is materialized from the host pages in-stream (nvmtl_vk_cmd_copy_host_full_image) before that work, so the ordinary surface-out still reads a current image. Host-pages imports (owned or leased) are released at FinishExecution after all part fences; nvmtl_vk_vc_rb_direct keeps the video census readback counters meaningful (bytes, wait 0). Probe scripts/hostimport_probe.m gains test_blit_fusion: three alternating fused copies of 3000x2000 (surface host pages verified pixel-by-pixel), a compute sample of the surface afterwards (stale private image refreshed by surface-in), and a fallback command buffer (fused copy + fillBuffer: pages correct and later op recorded). New scripts/blit_fusion_test.sh: plugin markers/release/codesign, hostmem_probe+mtlprobe, host unit tests, nvmtltest default vs NVMTL_BLIT_READBACK=0 (pixel tests + fusion/fused/fallback log evidence vs none), 12 s PowerPoint telemetry default vs NVMTL_BLIT_READBACK=0 (playback, fused log counts, host readbacks, readback wait per readback <=2 ms default vs >=3 ms and >=2x higher control, copy<=1 ms, NVDEC off, no errors), 16 s barcode pacing (LOCKED_SKIP tolerated). Local build PASS: staged plugin sha256 6c9d79249add5514157b295c353208eda93dada4c4b1637d53b06eb1ffc1fb5e; probe built and runs PASS on the old installed plugin (fusion pixel checks are path-independent)."

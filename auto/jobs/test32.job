@@ -1,0 +1,19 @@
+JOB_ID="test32"
+JOB_MODE="custom"
+JOB_BUILD='xcrun clang -arch x86_64 -fobjc-arc -framework Foundation -framework Metal -framework IOSurface -o "$ROOT/tmp/mtlprobe" "$ROOT/scripts/mtlprobe.m" && xcrun clang -arch x86_64 -fobjc-arc -framework Foundation -framework AppKit -framework Metal -framework QuartzCore -framework IOSurface -framework ImageIO -framework CoreGraphics -o "$ROOT/tmp/presentprobe" "$ROOT/scripts/presentprobe.m" && ls -l "$ROOT/tmp/mtlprobe" "$ROOT/tmp/presentprobe"'
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='fail=0; echo "=== presentprobe: GUI app selects NVIDIA Metal device, CAMetalLayer -> Intel WindowServer ==="; PRESENTPROBE_SHOT="$RES/presentprobe.png" NVMTL_PROCESS_ENV=1 NVMTL_LOG_PATH="$RES/presentprobe-nvmtl.log" "$AUTO/bin/run_timeout.py" 45 "$ROOT/tmp/presentprobe" > "$RES/presentprobe.txt" 2>&1; prc=$?; echo "presentprobe_rc=$prc"; cat "$RES/presentprobe.txt"; if [ "$prc" != 0 ] || ! grep -q "RESULT OK" "$RES/presentprobe.txt"; then fail=1; fi; echo "=== stability: 8 sequential mtlprobe ==="; : > "$RES/stability.txt"; for i in 1 2 3 4 5 6 7 8; do NVMTL_PROCESS_ENV=1 NVMTL_LOG_PATH="$RES/stab-seq-$i-nvmtl.log" "$AUTO/bin/run_timeout.py" 30 "$ROOT/tmp/mtlprobe" > "$RES/stab-seq-$i.txt" 2>&1; rc=$?; ok=0; grep -q "RESULT OK" "$RES/stab-seq-$i.txt" && ok=1; nr=$(grep -c "nvk-reason:" "$RES/stab-seq-$i-nvmtl.log" 2>/dev/null || true); echo "seq $i rc=$rc ok=$ok nvk_reason=$nr" >> "$RES/stability.txt"; if [ "$rc" != 0 ] || [ "$ok" != 1 ]; then fail=1; fi; done; echo "=== stability: 4 concurrent mtlprobe ==="; pids=""; for i in 1 2 3 4; do ( NVMTL_PROCESS_ENV=1 NVMTL_LOG_PATH="$RES/stab-conc-$i-nvmtl.log" "$AUTO/bin/run_timeout.py" 45 "$ROOT/tmp/mtlprobe" > "$RES/stab-conc-$i.txt" 2>&1; echo $? > "$RES/stab-conc-$i.rc" ) & pids="$pids $!"; done; wait $pids; for i in 1 2 3 4; do rc=$(cat "$RES/stab-conc-$i.rc" 2>/dev/null || echo 99); ok=0; grep -q "RESULT OK" "$RES/stab-conc-$i.txt" && ok=1; nr=$(grep -c "nvk-reason:" "$RES/stab-conc-$i-nvmtl.log" 2>/dev/null || true); echo "conc $i rc=$rc ok=$ok nvk_reason=$nr" >> "$RES/stability.txt"; if [ "$rc" != 0 ] || [ "$ok" != 1 ]; then fail=1; fi; done; cat "$RES/stability.txt"; echo "=== NVRMLegacy/NVAccel state after stress ==="; ioreg -r -c NVRMLegacy -w 0 | grep -E "\"(chanStatus|tsgStatus|ctxStatus|ctxAllocStatus|memStatus|vaStatus|chanWin)\"" || true; sysctl debug.nvaccel_headless 2>/dev/null || true; echo "=== driver fault scan (last 10m) ==="; /usr/bin/log show --last 10m --style compact --predicate "process == \"kernel\" AND (eventMessage CONTAINS[c] \"NVAccel\" OR eventMessage CONTAINS[c] \"NVRMLegacy\")" > "$RES/kernel-driver-lines.txt" 2>/dev/null || true; f=$(grep -ciE "panic|fault|timed out|timeout|FAILED" "$RES/kernel-driver-lines.txt" || true); echo "kernel_fault_lines=$f"; if [ "$fail" = 0 ]; then echo "RESULT OK: GUI presentation to WindowServer + 12 stress runs passed"; else echo "RESULT FAIL"; fi'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="Stage s8 on-screen presentation + stability: scripts/presentprobe.m is an ordinary Cocoa app that selects the NVIDIA NVMTL/NVK Metal device, renders a clear colour into a CAMetalLayer drawable, presents it, verifies the window is onscreen in WindowServer's window list, and checks the centre pixel of a screencapture -l PNG (expects RGBA ~255,0,127). Then runs mtlprobe 8 times sequentially and 4 times concurrently on one boot, checking rc=0 + RESULT OK + nvk-reason count, plus NVRMLegacy ioreg state and a kernel driver-line fault scan. No driver/plugin install changes (build only recompiles tmp probes; reboot to run clean in postboot and continue the agent loop)."

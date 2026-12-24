@@ -1,0 +1,19 @@
+JOB_ID="test86"
+JOB_MODE="custom"
+JOB_BUILD=''
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/video_hevc_parity_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test86 (inline, test-only, no driver/plugin/kext change): extend the video parity regression to 4K HEVC and re-verify all four A/B pairs. Added hevc4k to scripts/video_hevc_parity_test.sh: tmp/framecoded_4k.mp4 -> avconvert PresetHEVC3840x2160 -> tmp/framecoded_hevc_4k.mp4 (hvc1) -> scripts/make_barcode_ppsx.py -> tmp/ppt_video_barcode_hevc_4k.ppsx; Python checker now maps tag->resolution (hevc720 1280x720 / hevc1080 1920x1080 / hevc4k 3840x2160), expects ~W*H*4 upload bytes/frame (4K HEVC 33.18 MB/frame), requires the adaptive host-pages cap + 3840x2160 surfaces in the hevc4k log, and uses a 16 fps NVMTL distinct floor + 30 skipped-frame cap for hevc4k (shared >=0.80x Intel, timeline >=28.5, 0 backward jumps, 0 errors, NVDEC default-off rules unchanged). Local measurements (installed test83 plugin 57842ac6...): tmp 12 s A/B hevc4k Intel hw-decode distinct 23.18/p50 38.5/skipped 2/CPU 135% vs NVMTL 19.66/p50 40.8/skipped 17/CPU 60.5%, 0 backward, 0 errors; full dry-run tmp/test86_diag/dryrun.txt RESULT OK rc=0 with all four pairs (Intel HEVC fell back to software decode ~11-12 distinct/CPU 200% in that run, NVMTL hevc720 24.35, hevc1080 25.14, hevc4k 21.15 distinct, all 0 backward/0 errors, hevc4k 33.18 MB upload/frame; res4k 23.29 vs 22.85). Expected postboot: RESULT OK."

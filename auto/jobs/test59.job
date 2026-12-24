@@ -1,0 +1,19 @@
+JOB_ID="test59"
+JOB_MODE="test"
+JOB_BUILD=""
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/blit_fusion_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=0
+JOB_READY_TIMEOUT=1
+JOB_ENSURE_WIFI=0
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test59: re-verify test58 blit->surface readback fusion (installed plugin sha 6c9d7924…, no driver change, inline JOB_REBOOT=0) after fixing two test-harness bugs in scripts/blit_fusion_test.sh: (1) the fusion-log assertion expected >=6 'G13 blit->surface readback fused #' lines but the plugin rate-limits that marker to the first 4 (then every 2000), so the 12 s PowerPoint run logs exactly 4 (surface-out fused is first 6, logged 6) — assertion is now fused>=4 && surface-out>=6; (2) the pacing step invoked ppt_video_order.py without its required --name/--outdir (argparse rc=2) — now --name default --outdir RES/pacing. test58 evidence: fusion functional PASS end to end (nvmtltest default/disabled RESULT OK, pixel/fallback checks; PowerPoint telemetry default readbacks 44/2s all host pages 1058.8 MB wait 0.0 ms copy 0 ms, AdvancePart 232 + surface readback 9, no 3000x2000 image->image CE line; control 36/2s wait 272.1 ms=7.56 ms/readback, surface readback 234, image->image CE line present; 0 errors, NVDEC off). Screen is locked (CGSSessionScreenIsLocked=Yes) so barcode pacing is expected LOCKED_SKIP(4); telemetry A/B stands."

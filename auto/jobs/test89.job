@@ -1,0 +1,19 @@
+JOB_ID="test89"
+JOB_MODE="kext"
+JOB_BUILD='bash scripts/build_nvrmlegacy_auto.sh'
+JOB_KEXT="NVRMLegacy"
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=1
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/host_ro_import_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="test89 (NVRMLegacy + AuxKC + reboot): fix read-only host-memory import direction. test88 (auto/results/test88) loaded the new kext (UUID C7A90B44, hostRoImports/hostRoBytes present) but READ-ONLY 4 KB pages were still refused: hostRoImports 0->0, hostMemAllocs +11, windowed PowerPoint host_import_refused 8 with 0 backward/0 errors; no RM allocMemory failure log so prepare() still failed. Root cause: IOKit IODirection is from the device side (IOMemoryDescriptor.h readBytes/writeBytes): kIODirectionOut = memory output to the device (GPU reads, VM_PROT_READ); kIODirectionIn = device input into memory (GPU writes, VM_PROT_WRITE) - test88 retry with kIODirectionIn still demanded write access. Corroborated by kexts/NVRM/os-xnu2.cpp:1885 os_lock_user_pages (write ? kIODirectionInOut : kIODirectionOut). Fix (kexts/NVRMLegacy/NVRMLegacy.cpp; backup tmp/NVRMLegacy.cpp.pre-test88 retained): InOut prepare failure -> retry kIODirectionOut (direct zero-copy wire); if Out prepare fails or RM rejects it (hostRoRmErr) -> hostRoSnapshot() last resort: IOBufferMemoryDescriptor::withCapacity(len, kIODirectionInOut, false) + prepare + copyin of the immutable read-only pages (caller cannot write them, so semantics identical; NVK still imports as host memory, plugin no longer falls back to COPIED/resync and no sync_out SIGBUS). New ioreg diagnostics hostRoCopies/hostRoInOutErr/hostRoOutErr/hostRoRmErr published 0 at start; log markers '(read-only: wired kIODirectionOut)' and '(read-only: kernel snapshot)'. Build PASS, no warnings in edited region: staged NVRMLegacy sha256 7f68f62b7e521c294cbe7002b175016be883454f4631a8cfb1ecb42cd0f43709 (123232 B), codesign OK, UUID B5F080FE-B04F-341A-B76B-838FB3471A3F. Test updates: scripts/host_ro_import_test.sh marker assertions for the two new markers, prints hostRoCopies and prepare/RM error codes, reports direct vs snapshot mode, windowed hostRoCopies delta; scripts/hostimport_probe.m comment. Dry-run on installed test88 kext (RES=tmp/test89_diag/dryrun): only expected sha/marker/zero-copy/window-refusal assertions FAIL (window baseline timeline 30.07, 0 backward, 0 errors); no script errors. Expected postboot: RESULT OK (probe hostRoImports delta >= 1, hostRoBytes >= 4096, no refused/COPIED 4 KB; GPU read 1024/1024 words; windowed host_import_refused 0, hostRoImports delta >= 1)."

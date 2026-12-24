@@ -1,0 +1,79 @@
+--- a/src/nouveau/vulkan/nvkmd/nvrm/nvkmd_nvrm_ctx.c
++++ b/src/nouveau/vulkan/nvkmd/nvrm/nvkmd_nvrm_ctx.c
+@@ -19,6 +19,7 @@
+ 
+ #include "util/u_memory.h"
+ #include "nv_push_clc36f.h"
++#include "nv_push_cl906f.h" // Fermi..Pascal GPFIFO class semaphores (SEMAPHOREA..D)
+ #include "nv_push_clc86f.h" // nvk69: host MEM_OP (same methods C86F..CA6F, NVK pushes them on Hopper+)
+ 
+ #include "class/cl0002.h" // NV01_CONTEXT_DMA
+@@ -72,6 +73,7 @@
+ 
+ 
+ #define SUBC_NVC36F 0
++#define SUBC_NV906F 0
+ 
+ 
+ #define NV_CHECK(nvRes) {NV_STATUS _nvRes = nvRes; if (_nvRes != NV_OK) {vkRes = vk_error(log_obj, VK_ERROR_UNKNOWN); goto error;}}
+@@ -633,6 +635,24 @@
+ static void
+ write_semaphore_release(struct nv_push *push, uint64_t adrGpu, uint64_t value, bool waitForIdle)
+ {
++   if (nvrm_xnu_is_legacy()) {
++      /* 387 RM (Kepler..Pascal): the methods below 0x100 belong to the channel's GPFIFO class (0xc06f on
++       * Pascal), which has only the classic SEMAPHOREA..D methods at 0x10..0x1c (40-bit address, 32-bit
++       * payload). The Volta+ SEM_ADDR_LO/PAYLOAD/SEM_EXECUTE methods at 0x5c..0x6c do not exist there and the
++       * channel never releases the fence. The CPU reads a 64-bit semaphore: the high word stays zero. */
++      P_MTHD(push, NV906F, SEMAPHOREA);
++      P_NV906F_SEMAPHOREA(push, (uint32_t)(adrGpu >> 32));
++      P_NV906F_SEMAPHOREB(push, (uint32_t)((adrGpu & 0xffffffffu) >> 2));
++      P_NV906F_SEMAPHOREC(push, (uint32_t)value);
++      P_NV906F_SEMAPHORED(push, {
++         .operation = OPERATION_RELEASE,
++         .release_wfi = waitForIdle ? RELEASE_WFI_EN : RELEASE_WFI_DIS,
++         .release_size = RELEASE_SIZE_4BYTE,
++      });
++      P_MTHD(push, NV906F, NON_STALL_INTERRUPT);
++      P_NV906F_NON_STALL_INTERRUPT(push, 0);
++      return;
++   }
+    P_MTHD(push, NVC36F, SEM_ADDR_LO);
+    P_NVC36F_SEM_ADDR_LO(push, (uint32_t)adrGpu >> 2);
+    P_NVC36F_SEM_ADDR_HI(push, (uint32_t)(adrGpu >> 32));
+@@ -651,6 +671,18 @@
+ static void
+ write_semaphore_acquire(struct nv_push *push, uint64_t adrGpu, uint64_t value)
+ {
++   if (nvrm_xnu_is_legacy()) {
++      P_MTHD(push, NV906F, SEMAPHOREA);
++      P_NV906F_SEMAPHOREA(push, (uint32_t)(adrGpu >> 32));
++      P_NV906F_SEMAPHOREB(push, (uint32_t)((adrGpu & 0xffffffffu) >> 2));
++      P_NV906F_SEMAPHOREC(push, (uint32_t)value);
++      P_NV906F_SEMAPHORED(push, {
++         .operation = OPERATION_ACQ_GEQ,
++         .acquire_switch = ACQUIRE_SWITCH_ENABLED,
++         .release_size = RELEASE_SIZE_4BYTE,
++      });
++      return;
++   }
+    P_MTHD(push, NVC36F, SEM_ADDR_LO);
+    P_NVC36F_SEM_ADDR_LO(push, (uint32_t)adrGpu >> 2);
+    P_NVC36F_SEM_ADDR_HI(push, (uint32_t)(adrGpu >> 32));
+@@ -1073,6 +1105,16 @@
+    userD->GPPut = ctx->gpPut;
+    // batch 56: USERD and host-visible VRAM are write-combined; drain the fill buffers before the doorbell
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
++   (void)*(volatile NvU32 *)&userD->GPPut;
++   if (nvrm_xnu_is_legacy()) {
++      static int said;
++      if (said++ < 12)
++         fprintf(stderr, "nvrm: legacy submit ch=0x%x seq=%llu slot=%u gpPut=%u GPGet=%u GPPut=%u sem=%llu semVA=%#llx\n",
++                 (unsigned)ctx->hChannel, (unsigned long long)ctx->wSeq, ctx->slot1, (unsigned)ctx->gpPut,
++                 userD->GPGet, userD->GPPut,
++                 (unsigned long long)__atomic_load_n((uint64_t *)ctx->sem->map, __ATOMIC_ACQUIRE),
++                 (unsigned long long)ctx->sem->va->addr);
++   }
+    // With NVK_LOCAL_MAP_SYSMEM=0 USERD sits in VRAM behind BAR1. The fence only empties the CPU's write-combining
+    // buffers: the posted write can still be on its way through BAR1 when the doorbell (BAR0) reaches the host, which
+    // then reads the old GPPut and leaves this submission unseen until the next ring (measured in Cyberpunk: one

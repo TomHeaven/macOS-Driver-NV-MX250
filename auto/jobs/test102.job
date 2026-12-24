@@ -1,0 +1,19 @@
+JOB_ID="test102"
+JOB_MODE="plugin"
+JOB_BUILD='bash scripts/build_nvmtl_plugin_auto.sh'
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=1
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0; bash scripts/msaa_sysmem_fault_test.sh || rc=1; bash scripts/core_regression_test.sh || rc=1; exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=0
+JOB_ACTION="stop"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test102 (NVMTLDriver plugin + inline, no reboot): fix the test100 pool regression that made PowerPoint slideshows ~10x slower (user report: App-launched PowerPoint playback very laggy and slow slide changes). In pool_take_vram_sz's new fresh-block loop, nvmtl_vk_heap_create_tiled() returns 1 on success (0 on failure), but the test100 code tested 'if (!tiled && heap_create_vram(...) == 0) ok = 1': a successful tiled allocation left ok=0, was destroyed, then the exact-size tiled allocation did the same and pool_take_vram_sz returned NULL. Every pooled image (optimal small images, large single-sample targets, 8x MSAA targets) then fell back to a per-image VkDeviceMemory allocation through the 387 RM (30 MSAA targets per slide ~9-28 s/slide; probe current plugin: excerpt 16-21 dwell 9.09 s / 28.34 s, only 3/6 slides in 45 s vs test96 median 2.03 s max 3.34 s). Fix: 'if (tiled || nvmtl_vk_heap_create_vram(sz, &fresh->heap) == 0) ok = 1;'. msaa_sysmem_fault_test.sh baseline now requires 'multisample image pool: N placed images' so a discarded tiled block fails the test. Backup tmp/test102_diag/nvmtl_vk.c.pre. Test cmd runs msaa_sysmem_fault_test.sh + core_regression_test.sh; post-test manual slideshow probe on excerpt 16-21 must return dwell ~2 s and pool placed markers."

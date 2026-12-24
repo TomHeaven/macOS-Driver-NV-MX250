@@ -1,0 +1,19 @@
+JOB_ID="test73"
+JOB_MODE="nvk"
+JOB_BUILD='mkdir -p "$STAGE/nvmtl" && cp "$ROOT/tmp/nvk-vacache2-out/libvulkan_nouveau.dylib" "$STAGE/nvmtl/libvulkan_nouveau.dylib" && ls -l "$STAGE/nvmtl/libvulkan_nouveau.dylib" && shasum -a 256 "$STAGE/nvmtl/libvulkan_nouveau.dylib"'
+JOB_KEXT=""
+JOB_NVK=1
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='bash scripts/pages_switch_test.sh'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="test73 fix: test71 NVK VA-cache regression caused a deterministic GPU channel fault (Xid 31, error notifier 0xffff info32 0x1f, VK_ERROR_DEVICE_LOST) in PowerPoint's slideshow on the locked console. test72 (plugin MS+large image pools) PASSed its probe checks (s=1 loops 0.10/0.02 ms vs large-pool-off 2.07/3.55; slide churn 2.66 vs cacheoff 153.14/limgoff 24.74/off 299.71 ms/slide) but pages_probe was LOCKED_SKIP; driving tmp/ppt_pages_probe.ppsx directly under NVMTL showed PowerPoint faulting at the morph/shape pass under the installed test71 NVK (LC_UUID C117BC5E...), while test70's copy-ce NVK (DF4899C5...) did not. Reproduced with default, NVMTL_LARGE_IMG_POOL=0, NVK_VA_CACHE=0, all pools+VA off, NVMTL_ASYNC_COMMIT=0, NVMTL_NO_SPARSE_BUF=1, NVK_CE_COPY=0, NVMTL_POOL_REUSE=0, display woken with caffeinate, and without the timing dylib. Root cause: nvk-va-cache.patch's nvkmd_nvrm_va_bind_mem() unbound the previous binding on any second bind of a VA; NVK's contiguous memory arenas (nvk_mem_arena.c: bindless descriptor table nvk_descriptor_table.c and heaps, grown chunk by chunk via nvkmd_va_bind_mem(va, mem_offset_B, ...)) and sparse resources (nvk_queue_buffer_bind/image_bind, one bind per region/row) bind many disjoint ranges of one VA, so the second bind unmapped the first chunk and the shader read bindless descriptors from an unmapped VA. Minimal repro scripts/vk_va_multibind_test.c: sparse VkBuffer 3x64 KiB regions on one VA via vkQueueBindSparse, GPU copy back: old NVK faults with the identical 'channel FAULTED ... info32 0x1f at sem 3 of 4' and fence wait -4; fixed NVK copies all three regions (bad=0) RESULT OK. Fix (nvk/nvk-va-cache.patch; backup tmp/nvk-va-cache.patch.pre-test73): add from_cache/multi_bind to struct nvkmd_nvrm_va; alloc_va marks a cache hit with from_cache=1; bind_mem only skips/unbinds when the VA came from the cache, otherwise treats it as a multi-bind VA (maps on top like pre-test71 NVK, sets multi_bind, never cached; cacheable() excludes multi_bind); with NVK_VA_CACHE=0 bind_mem matches pre-test71 behaviour. Local incremental build verified: multibind RESULT OK; vk_va_cache_test 8 5 default 0.00 ms/iter vs cache-off 41.01/232.63/8.92 ms, pixel checks PASS at bind offsets 0/64 MB. New scripts/ppt_slide_fault_test.py (locked-safe PowerPoint slideshow fault regression: no device lost, >=2 video census windows, morph sizes 2368x515/3000x251/3000x2000 reached; on the old NVK it reports fault=true census=1 morph=false RESULT FAIL) and scripts/pages_switch_test.sh extended with installed-vs-staged NVK sha, vk_va_multibind_test default/NVK_VA_CACHE=0, PowerPoint slide fault default/NVK_VA_CACHE=0, plus existing vk_va_cache_test, msaa_texbench 4 configs and pages_probe when unlocked. Clean build scripts/build_legacy_nvk.sh tmp/nvk-vacache2-out with the updated patch: applied on a fresh export, warnings 0 (ceiling 0), exports identical to test71 (2326), final stripped dylib sha256 06cb4d0676133f1d24d6c5b0ab542e28ce081e453aac4f9aef896e2fcab2e88f LC_UUID B7C9B474-16EC-3298-8010-027C5BA15E54; clean-built dylib re-tested: vk_va_multibind_test RESULT OK default and NVK_VA_CACHE=0 (region0/1/2 bad=0), vk_va_cache_test 8 5 default 0.01/0.02/0.01 ms/iter vs cache-off 18.86/68.03/7.65 ms with pixel checks PASS at 0/64 MB."
