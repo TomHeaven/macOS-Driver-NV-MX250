@@ -1751,3 +1751,19 @@
   auto/jobs/test104.job: kext job (JOB_KEXT=NVRMLegacy, rebuild AuxKC, reboot, MAX_BOOTS=2) runs bind guard +
   core_regression + status_docs and JOB_ACTION=agent to resume the iterate loop with the safety rules in
   auto/prompts/iterate.md. Do NOT run bind probes against the old kext before this job/reboot.
+
+- test104 second panic (2026-12-24 23:39, pid 1479 bind_engine_guard_probe): the new NVRMLegacy BIND whitelist was
+  active (installed b59392c4, guard marker present) but the test probe itself still allocated a bare
+  dev/sub/mem/ctxdma+channel graph via direct escapes with minimal/zeroed 610 params. On exit the final
+  NvRmFree(h,h,h) in clientClose (disassembly: clientClose+0x55f = return address after the final _NvRmFree)
+  crashed in NVDAResmanWeb kfree invalid pointer. So the test103/104 panic cause is the raw minimal object graph
+  (likely bare channel/ctxdma state corrupting the RM client), not the BIND engine value alone. Panic report copied
+  to tmp/test104_diag/KP-2026-12-24-233946-bind_engine_guard_probe.panic (original left untouched in system
+  DiagnosticReports; its mtime is 4s newer than current boottime, so core_regression_test.sh's 'panic newer than
+  boot' check will report a false positive on this boot until the next reboot).
+  Fix of test: scripts/bind_engine_guard_probe.c is now ROOT-ONLY (open root client only, send invalid BIND 0x49
+  and oversized 8-byte BIND on root, expect local 0x1f/0x3a, no channel/device/memory/ctxdma allocation); run on
+  installed b59392c4 -> root status 0, 0x49 -> 0x1f, oversized -> 0x3a, RESULT OK, no panic. test104 core probes
+  (hostmem_probe, mtlprobe, nvmtltest) passed on new kext. New hard rule in iterate prompt: no new raw escape
+  probes creating/destroying channels/ctxdma/memory; only vetted scripts (bind_engine_guard_test.sh root-only,
+  existing probes). Automation was paused; test105 resumes loop after guard+msaa+status_docs pass.

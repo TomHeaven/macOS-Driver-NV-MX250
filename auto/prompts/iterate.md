@@ -30,6 +30,7 @@
 - NVDEC/NVENC 工作先做**只读/静态分析**（VBIOS、GP100HAL/class/engine 表、已有 nvlog/ioreg、源码、Linux nouveau 参考）；优先复用已有安全探针并限制为已知有效参数。
 - 如必须做可能影响 RM 状态的新探测/新 kext 路径：先在 kext/插件侧加严格参数校验与失败清理保护，写清回滚；用 `JOB_REBOOT=1` 的 auto job 安装新构建后再测试，测试脚本必须带 `*_inflight` 防 panic 标记（标记存在时不得重试）并先检查 `log show`/panic 文件；一次只验证一个安全改动，绝不一次尝试大量 engineType/控制码候选。
 - 如果再次出现 panic/标记残留：立即停止该方向，记录到 `AGENT_NOTES.md` 并在修复/人工确认前不要重试相同探测。
+- **禁止通过直接 IOConnect/escape 创建或销毁裸 channel / ctxdma / memory 对象图（即使只是测试 BIND 白名单）**：test104 的旧版 `bind_engine_guard_probe` 在 BIND 已被本地拒绝的情况下仍因退出时 `NvRmFree(h,h,h)` 客户端销毁崩溃（clientClose+0x55f）。只允许运行已审查的脚本（如 root-only 的 `scripts/bind_engine_guard_test.sh`、既有 mtlprobe/nvmtltest/msaa 探针）；禁止自写新的原始 RM 对象图探针。
 - test104 起 NVRMLegacy 在 `control()` 对 `NVA06F_CTRL_CMD_BIND` 做本地白名单校验：`paramsSize==4` 且 engineType 仅允许 `{0x1 GR, 0x9/0xa COPY0/1, 0x13 BSP/NVDEC0, 0x1b MSENC/NVENC0}`，其余返回 0x1f 且不传给 387 RM；`scripts/bind_engine_guard_test.sh` 回归非法值。不要尝试绕过或扩大该白名单，除非先证明新 engineType 在 387 RM 上安全并补充测试/保护。
 
 # 约束（必须遵守）
