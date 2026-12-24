@@ -1735,3 +1735,19 @@
   kernel (especially arbitrary engineType candidates or ad-hoc channel/VA experiments) without first adding strict
   input validation / a panic-loop inflight guard and validating through the auto job pipeline; prefer static/read-only
   class/engine/BIOS analysis and existing safe probes; one guarded experiment per job.
+
+- test104 round (2026-12-24 ~23:20): safety hardening before resuming the NVDEC/NVENC loop after the test103 KP.
+  Root-cause assessment: the ad-hoc bindprobe passed arbitrary old/unknown engineType candidates to NVA06F
+  BIND on the 387 RM; clientClose then crashed inside NVDAResmanWeb freeing a corrupted pointer
+  (kfree ... found in heap data.* @kalloc.c:2725). Fix in kexts/NVRMLegacy/NVRMLegacy.cpp (backup
+  tmp/test104_diag/NVRMLegacy.cpp.pre): validate NVA06F_CTRL_CMD_BIND locally - paramsSize must equal
+  sizeof(NVA06F_CTRL_BIND_PARAMS) (4) and engineType must be one of {0x1 GRAPHICS, 0x9 COPY0, 0xa COPY1,
+  0x13 BSP/NVDEC0 (probe), 0x1b MSENC/NVENC0 (probe)}; anything else returns NV_ERR_INVALID_ARGUMENT (0x1f)
+  before calling NvRmControl and records nvdecBindRejected for the probe connection. Local build PASS
+  (staged tmp/test104_diag/stage NVRMLegacy sha b59392c4c985cd000eb7872f59ff8f9ef85984b2d1ce03853ab8a8bddf2d0e3c,
+  codesign strict OK, marker string present). New regression scripts/bind_engine_guard_probe.c +
+  scripts/bind_engine_guard_test.sh send invalid BIND 0x49 and oversized 8-byte BIND to a freshly allocated
+  channel and expect local 0x1f / 0x3a with no RM bind; guarded by auto/state/bind_guard_inflight marker.
+  auto/jobs/test104.job: kext job (JOB_KEXT=NVRMLegacy, rebuild AuxKC, reboot, MAX_BOOTS=2) runs bind guard +
+  core_regression + status_docs and JOB_ACTION=agent to resume the iterate loop with the safety rules in
+  auto/prompts/iterate.md. Do NOT run bind probes against the old kext before this job/reboot.

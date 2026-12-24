@@ -1,0 +1,19 @@
+JOB_ID="test104"
+JOB_MODE="kext"
+JOB_BUILD='bash scripts/build_nvrmlegacy_auto.sh'
+JOB_KEXT="NVRMLegacy"
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=1
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0; bash scripts/bind_engine_guard_test.sh || rc=1; bash scripts/core_regression_test.sh || rc=1; bash scripts/status_docs_test.sh || rc=1; exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="test104 (NVRMLegacy + AuxKC + reboot): harden after test103 bindprobe kernel panic. Root cause: ad-hoc raw bindprobe sent arbitrary old/unknown engineType candidates to NVA06F_CTRL_CMD_BIND on the live 387 RM, corrupting RM heap -> clientClose NvRmFree kfree invalid pointer in NVDAResmanWeb. Fix kexts/NVRMLegacy/NVRMLegacy.cpp (backup tmp/test104_diag/NVRMLegacy.cpp.pre): in control() case NVA06F_CTRL_CMD_BIND validate paramsSize == sizeof(NVA06F_CTRL_BIND_PARAMS) (4) and engineType in {0x1 GRAPHICS, 0x9 COPY0, 0xa COPY1, 0x13 BSP/NVDEC0 probe, 0x1b MSENC/NVENC0 probe}; reject everything else locally with NV_ERR_INVALID_ARGUMENT (0x1f), never pass to NvRmControl, record nvdecBindRejected. New scripts/bind_engine_guard_probe.c + scripts/bind_engine_guard_test.sh (bind_guard_inflight panic-loop marker) create a normal channel and assert invalid BIND 0x49 -> 0x1f and oversized 8-byte BIND -> 0x3a cleanly; core_regression_test.sh and status_docs_test.sh verify installed known-good/staged kext, probes, manifest and docs. JOB_ACTION=agent resumes headless iterate loop under the new safety rules (static/read-only NVDEC/NVENC survey first; no unguarded raw RM probes). Note reboot closes any open apps; display guard keeps screen awake."

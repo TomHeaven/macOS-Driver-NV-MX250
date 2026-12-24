@@ -41,6 +41,7 @@ extern "C" {
 #include "class/cl0000.h"
 #include "class/cl0080.h"
 #include "class/cl2080.h"
+#include "class/cl2080_notification.h"
 #include "class/cl0071.h"
 #include "alloc/alloc_channel.h"
 #include "ctrl/ctrl0000/ctrl0000gpu.h"
@@ -1225,6 +1226,28 @@ NV_STATUS NVRMLegacyClient::control(NVOS54_PARAMETERS *p, void *kparams)
         v1.fbInfoListSize = NV_MIN(v2->fbInfoListSize, (NvU32)NV2080_CTRL_FB_INFO_MAX_LIST_SIZE);
         v1.fbInfoList = NV_PTR_TO_NvP64(v2->fbInfoList);
         return NvRmControl(p->hClient, p->hObject, NV2080_CTRL_CMD_FB_GET_INFO, &v1, sizeof v1);
+    }
+    case NVA06F_CTRL_CMD_BIND: {
+        // test104 safety guard: the 387 RM's NVA06F BIND handler must only see engine types the driver has
+        // validated. test103's ad-hoc bindprobe sent arbitrary candidate values (old/unknown engine enum
+        // numbers) directly to the RM and corrupted its heap (kernel panic in NvRmFree on clientClose:
+        // kfree ... found in heap data.* @kalloc.c:2725). Keep the accepted set small and explicit:
+        // GRAPHICS (0x1), COPY0/COPY1 (0x9/0xa), BSP/NVDEC0 (0x13, probe only) and MSENC/NVENC0 (0x1b, probe only).
+        if (p->paramsSize != sizeof(NVA06F_CTRL_BIND_PARAMS)) return NV_ERR_INVALID_PARAM_STRUCT;
+        const NvU32 et = ((const NVA06F_CTRL_BIND_PARAMS *)kparams)->engineType;
+        switch (et) {
+        case NV2080_ENGINE_TYPE_GRAPHICS:   // 0x1
+        case NV2080_ENGINE_TYPE_COPY0:      // 0x9
+        case NV2080_ENGINE_TYPE_COPY1:      // 0xa
+        case NV2080_ENGINE_TYPE_BSP:        // 0x13 = NVDEC0 (NVDEC probe experiment)
+        case NV2080_ENGINE_TYPE_MSENC:      // 0x1b = NVENC0 (NVENC probe experiment)
+            break;
+        default:
+            if (fOwner && probeConn(p->hClient)) fOwner->setNum("nvdecBindRejected", (unsigned)et);
+            { static int n; if (n++ < 16) LOG("control BIND rejected engineType 0x%x (pid %d): not in validated set {0x1,0x9,0xa,0x13,0x1b}; not passed to RM", (unsigned)et, fPid); }
+            return NV_ERR_INVALID_ARGUMENT;
+        }
+        break;
     }
     case NVA06F_CTRL_CMD_GPFIFO_SCHEDULE: {
         // 610 sends {bEnable, bSkipSubmit, bSkipEnable} (3 bytes). The 387 RM's control table entry for
