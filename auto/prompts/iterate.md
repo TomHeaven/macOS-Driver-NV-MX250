@@ -25,6 +25,12 @@
 - HDMI 外接屏 45 页双屏放映（需外接屏在线）；Geekbench Face Detection 按用户要求暂缓；legacy 387 RM 无 PM 实现，S3 睡眠/唤醒不支持；Word/Photoshop 真实 App 验证属于设置 App 方向。
 - 注意：过去一轮（test100）在修改 `nvmtl_vk.c` 池逻辑时曾引入性能回归（`nvmtl_vk_heap_create_tiled()` 成功返回 1 被当 0，导致图像池失效、PowerPoint 换页 9–28 s/页），test102 已修复并加了 `msaa_sysmem_fault_test.sh` 的 placed-images 断言；修改驱动热路径后务必跑相关回归（至少 `scripts/msaa_sysmem_fault_test.sh`、`scripts/core_regression_test.sh`；涉及播放路径再跑 slideshow/video 测试）并看池/性能日志。
 
+# 安全红线（必须遵守，test103 KP 教训）
+- **禁止在 live kernel 上直接运行新的原始 RM escape/BIND/IOConnect 探测程序**（例如自写 `bindprobe` 尝试 `NVA06F_CTRL_CMD_BIND` 任意 engineType、任意通道/VA 组合）。test103 中此类 `bindprobe` 在退出时于 `NVRMLegacyClient::clientClose -> NvRmFree -> NVDAResmanWeb` 触发 `kfree ... found in heap data.* @kalloc.c:2725` 内核 panic（`tmp/test103_diag/KP-2026-12-24-bindprobe.panic`）。
+- NVDEC/NVENC 工作先做**只读/静态分析**（VBIOS、GP100HAL/class/engine 表、已有 nvlog/ioreg、源码、Linux nouveau 参考）；优先复用已有安全探针并限制为已知有效参数。
+- 如必须做可能影响 RM 状态的新探测/新 kext 路径：先在 kext/插件侧加严格参数校验与失败清理保护，写清回滚；用 `JOB_REBOOT=1` 的 auto job 安装新构建后再测试，测试脚本必须带 `*_inflight` 防 panic 标记（标记存在时不得重试）并先检查 `log show`/panic 文件；一次只验证一个安全改动，绝不一次尝试大量 engineType/控制码候选。
+- 如果再次出现 panic/标记残留：立即停止该方向，记录到 `AGENT_NOTES.md` 并在修复/人工确认前不要重试相同探测。
+
 # 约束（必须遵守）
 - 不要修改内部磁盘 EFI（只允许通过 `auto` 工具的 `JOB_SYNC_USB_EFI=1` 同步 U 盘 EFI，且必须保留备份）。
 - 不要修改 `scripts/rebuild_auxkc.sh` 绕过 AuxKC 重建流程；kext 安装和 AuxKC 必须通过 `/usr/local/sbin/nvauto-root`。

@@ -1721,3 +1721,17 @@
   Crash3 (~/Downloads/Powerpoint崩溃3, pid 12784, 21:52:37) was the cleanup termination of the automated probe's
   own PowerPoint (probe pid 12784, 21:51:15-21:52:28), not the user's App session (pid 12284, 21:47); no
   exceptionReason/device-lost/fault dump; fixed-plugin probes created no new .ips.
+
+- test103 incident (2026-12-24 23:11:43, kernel panic, automation paused): the headless iterate agent (iteration 1/200)
+  was surveying GP108 NVDEC/NVENC/BSP classes (downloaded Linux nouveau refs into tmp/test103_diag/ref, decoded
+  387 nvlog, inspected NVRMLegacy/NVK test47 BIND bypass). It then ran a new raw RM probe `bindprobe` (pid 23903)
+  that allocated root/dev/sub/VA/channel objects and tried NVA06F BIND engine candidates directly on the live
+  installed NVRMLegacy. On process exit, NVRMLegacyClient::clientClose -> NvRmFree -> NVDAResmanWeb crashed the
+  kernel: `kfree: addr 0xffffffa9d1d2f010, size 16 found in heap data.* instead of * @kalloc.c:2725` (panic report
+  /Library/Logs/DiagnosticReports/Kernel-2026-12-24-231143.panic, copied to tmp/test103_diag/KP-2026-12-24-bindprobe.panic).
+  The machine rebooted; installed known-good stack is unchanged (NVRMLegacy 4860674f, NVAccel db28115b, NVK 3a663315,
+  plugin f4563686); no pending jobs/reboot; automation set PAUSE, headless agent died with the reboot.
+  Safety rule added to auto/prompts/iterate.md: never run new raw IOConnect RM escape/BIND probe binaries on the live
+  kernel (especially arbitrary engineType candidates or ad-hoc channel/VA experiments) without first adding strict
+  input validation / a panic-loop inflight guard and validating through the auto job pipeline; prefer static/read-only
+  class/engine/BIOS analysis and existing safe probes; one guarded experiment per job.

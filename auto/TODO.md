@@ -10,6 +10,7 @@
   2. **NVDEC 硬解启用**：定位 BSP preinit 拒绝、engine/class 过滤与 `NVA06F BIND engine 0x13` 失败的具体代码/条件（NVRMLegacy/NVAccel/RM/HAL），研究补 class/engine 注册、BSP/firmware 加载、class 兼容映射或合理绕过；打通插件 `nvdec-vt` / `nvd264` 与 VideoToolbox 桥接（`NVMTL_NVDEC=1`）；若 387 RM 路线的 Pascal NVDEC 确实无法拉起，调研其他可行路径（不同 class 兼容、NVK/Vulkan Video、固件/引擎替代）并做量化对比。
   3. **NVENC 硬编启用**：核实 GP108 是否有编码硬件/class/固件（历史结论称无 `c2b7` 与 encoder library，需用 VBIOS/class DB/引擎表再次确认）；若存在则暴露 class、补 `nvencvt`/编码库并接入 VideoToolbox；若确实无硬件则保留可复现证明并评估最接近的硬件/软件编码方案。
   4. **基准、集成与回归**：H.264/HEVC 720p/1080p/4K 解码/编码基准、帧校验、PowerPoint 播放与稳定性回归；每轮更新 `auto/NVCODEC_REPORT.md`、`NVIDIA_CAPABILITIES.md`、`auto/TODO.md`、`auto/roadmap.json`、`auto/state/AGENT_NOTES.md`。
+- **安全事件（test103，2026-12-24 23:11）**：自动迭代 agent 的原始 `bindprobe`（探索 NVA06F BIND engine 候选）在进程退出时于 `NVRMLegacyClient::clientClose -> NvRmFree -> NVDAResmanWeb` 引发内核 panic（`kfree ... found in heap data.* @kalloc.c:2725`，panic 文件复制到 `tmp/test103_diag/KP-2026-12-24-bindprobe.panic`）。重启后 known-good 栈完好，agent 已停止，自动化已 `PAUSE`。后续任何新的 RM escape/BIND/通道探测必须先加严格输入校验与 `*_inflight` 防 panic 标记、通过 auto job 验证；禁止在 live kernel 上直接运行未护栏的原始探测。
 - **约束**：临时文件放 `tmp/`；不得改内部 EFI；不得改 `scripts/rebuild_auxkc.sh` 绕过 AuxKC；安装/重启走 `auto` + `nvauto-root`；不泄露 `auto/wifi.env`；kext/NVK/插件改动按需 `JOB_REBOOT=1`，纯测试/文档内联；每轮最多提交 1 个 job，`JOB_ACTION="agent"` 保持自动迭代。
 
 ## 1. NVRMLegacy 对象表动态化（test38 后续）— 已完成（test40 验证 PASS；test75 服务级表动态化+诊断，test76 回归断言修正验证 PASS）
