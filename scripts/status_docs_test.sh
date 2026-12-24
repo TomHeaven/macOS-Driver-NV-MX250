@@ -240,11 +240,20 @@ except (OSError, IndexError):
     staged_plugin = ""
 if not re.match(r"^[0-9a-f]{64}$", staged_plugin or ""):
     staged_plugin = ""
+staged_accel = ""
+try:
+    staged_accel = open(os.path.join(root, "auto/staging/kexts/NVAccel.sha256"), encoding="utf-8").read().split()[0]
+except (OSError, IndexError):
+    staged_accel = ""
+if not re.match(r"^[0-9a-f]{64}$", staged_accel or ""):
+    staged_accel = ""
 for rel, path in items:
     exp = want.get(rel)
     src = "known-good manifest"
     if rel == "Extensions/NVRMLegacy.kext/Contents/MacOS/NVRMLegacy" and staged:
         exp = staged; src = "staged kext build"
+    elif rel == "Extensions/NVAccel.kext/Contents/MacOS/NVAccel" and staged_accel:
+        exp = staged_accel; src = "staged kext build"
     elif rel == "GPUBundles/NVMTLDriver.bundle/Contents/MacOS/NVMTLDriver" and staged_plugin:
         exp = staged_plugin; src = "staged plugin build"
     if not exp:

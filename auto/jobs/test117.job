@@ -1,0 +1,19 @@
+JOB_ID="test117"
+JOB_MODE="custom"
+JOB_BUILD=''
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0; bash scripts/msaa_sysmem_fault_test.sh || rc=1; bash scripts/deck45_regression_test.sh || rc=1; bash scripts/status_docs_test.sh || rc=1; exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test117 (inline final visible-path regression; test/docs only: no kext/NVK/plugin/EFI change, no reboot, no RM/IOConnect/register-write probes): after the NVDEC/NVENC re-verification closed (test106-115: MX250 GP108M has no NVDEC/NVENC; test116 fixed the HEVC bench host-flake check and passed) the known-good stack is NVRMLegacy b59392c4 / NVAccel a5126eb5 / NVK 3a663315 / plugin f4563686. Driver hot path unchanged since test102 (test104 BIND whitelist hardening only; test114 NVAccel read-only PTOP diagnostics), but the 45-slide PowerPoint / image-pool visible paths were not re-run on this final stack. Run on the same boot: scripts/msaa_sysmem_fault_test.sh (crash2 no system-memory spill + MSAA pool placed-images assertion), scripts/deck45_regression_test.sh (NVK/plugin sanity, hostmem/mtlprobe, VA-cache probes + concurrent stress, full 45-slide PPTX autoplay 45/45 in order with 0 NVMTL errors, no new .ips, video census + fused readback), scripts/status_docs_test.sh (roadmap/TODO/CAPABILITIES/status panel/installed manifest consistency). Docs updated with plan/anchors (backups tmp/test117_diag/pre/): auto/TODO.md section 0 + new section 66, auto/roadmap.json s10 (detail/evidence compacted <=2000 chars), NVIDIA_CAPABILITIES.md docs index, auto/NVCODEC_REPORT.md section 4, auto/state/AGENT_NOTES.md. Local verification: status_docs_test RESULT OK (tmp/test117_diag/status_docs_local.txt), bash -n OK, source deck present, ScreenCap preflight=1, console unlocked, no PowerPoint running. Expected RESULT OK. Next round: read auto/results/test117/; on PASS record the result in TODO section 66/roadmap/CAPABILITIES/AGENT_NOTES and END the automated loop cleanly (submit no further job; optionally touch auto/state/PAUSE), keeping driver and automation installed pending new user goals (remaining items are external/manual: HDMI 45-slide dual-screen, Geekbench deferred, S3 unsupported, Word/Photoshop in the separate settings-app direction). On FAIL triage from logs first (lock/TCC vs real regression) before touching any driver path."

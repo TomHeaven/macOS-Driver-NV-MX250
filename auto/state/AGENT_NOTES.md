@@ -1767,3 +1767,559 @@
   (hostmem_probe, mtlprobe, nvmtltest) passed on new kext. New hard rule in iterate prompt: no new raw escape
   probes creating/destroying channels/ctxdma/memory; only vetted scripts (bind_engine_guard_test.sh root-only,
   existing probes). Automation was paused; test105 resumes loop after guard+msaa+status_docs pass.
+
+- test106 round (2026-12-25, inline test/doc-only, no reboot, no RM/IOConnect/GPU access): deterministic
+  read-only static survey of GP108 NVDEC/NVENC capability. Added scripts/nvcodec_survey.py +
+  scripts/nvcodec_survey_test.sh (86 structural assertions over VBIOS/GP100HAL/NVDAResmanWeb/NVRMLegacy files;
+  dry-run 86/86 PASS RESULT OK in tmp/test106_diag/dryrun/). Findings: (1) NVENC absent on GP108 — GP108 GPU
+  iface +0x438 engine-count getter 0x10e041 -> table 0x19a3a0 (37 rows, NO 0xe97b6c NVENC), +0x440 class
+  getter 0x10e08d -> class table D 0x19ab40 (64 effective entries, no c1b7/c2b7, no 0xe97b6c mapping);
+  sibling Pascal class tables A/B/C have 3/2/1 NVENC classes matching sibling engine-count tables
+  0x19a000/0x19a140/0x19a270 with 3/2/1 NVENC rows and nouveau nv137 (GP107 .nvenc=3) vs nv138 (GP108 no
+  .nvenc); VBIOS GP108 E2902 SKU 0 / 86.08.40.00.73. (2) NVDEC hardware exists on GP108 — class table D has
+  0xc2b0 -> 0x8f99e100, engine-count table 0x19a3a0 has 0x8f99e1 x1, engine descriptor tables T1/T2/T3 all
+  contain 0x8f99e100 (T2/T3 named NVDEC type 0xc), nouveau nv138 .nvdec={1, gm107_nvdec_new}; resman exports
+  non-stub GP100/GP102/GP107 BSP ucode accessors. 387 RM blocks via engine-presence/class filtering:
+  bspConstruct 0x22508 sets engineId 0x8f99e100; bspStatePreInit 0x228f8 calls
+  (*(pGpu+0x2030)+0x5e0)(pGpu, iface, 0x8f99e100) and returns 0x1e on 0; RmDisableBspLoad=1 only skips the
+  load check (classlist stayed 51, test46-47). Runtime classlist 51 model reconciled: table D 64 effective -
+  display engine 0xd1755e00 (9) - a083 GRID_DISPLAYLESS (1) - c2b0 (1) - 2x c0b5 (CE4/CE5 0x793ceb04/05
+  absent; nouveau nv138 .ce mask 0xf) = 51, matching test47 nvdecClassN=52 incl synthetic 0xc2b0;
+  387 gpuGetClassList 0x15477c copies classDB entries WITHOUT dedup (c0b5x4/c1b5x4) and honours
+  SuppressClassList. resman OBJGPU ctor 0x26de86 classDB slots: +0x198 build 0x75ff6, +0x1a0 destroy
+  0x76106, +0x1b8 add 0x761b4, +0x1c0 delete-by-classId 0x762e1, +0x1c8 delete-by-engineId 0x762fe,
+  +0x1d0 delete-by-both 0x76236, +0x1e8 getClassList 0x15477c. Next: statically locate caller(s) of *0x1c8
+  (delete-by-engineId) in the 387 engine-removal path and the identity/implementation of the pGpu+0x2030
+  iface +0x5e0 query; then design a guarded BSP-enable or class re-add experiment (JOB_REBOOT=1, inflight
+  marker), never raw live RM probes. Docs updated: auto/TODO.md §0 + §55, auto/NVCODEC_REPORT.md §0 + §4,
+  NVIDIA_CAPABILITIES.md, auto/roadmap.json (updated 2026-12-25, s10 note), auto/state/AGENT_NOTES.md.
+  Diagnostics: tmp/test106_diag/. auto/jobs/test106.job: custom inline test-only job (JOB_REBOOT=0, no
+  build/install) running scripts/nvcodec_survey_test.sh + scripts/status_docs_test.sh; JOB_ACTION=agent.
+  Dry-run PASS; test106 submitted inline and PASS (2026-12-25 00:14:58, exit 0): nvcodec_survey 86/86
+  + status_docs PASS, RESULT OK (auto/results/test106/). JOB_ACTION=agent relaunched headless iterate
+  (iteration 3/200) to continue locating resman engine-removal caller (*0x1c8) and pGpu+0x2030 +0x5e0.
+
+- test107 round (2026-12-25, inline test/doc-only, no reboot, no RM/IOConnect/GPU access): continued read-only
+  static analysis of the 387 engine-presence / classDB-removal path after test106. Extended
+  scripts/nvcodec_survey.py with section 11 (33 new byte-level assertions; total 86 -> 119; local dry-run
+  RES=tmp/test107_diag/dryrun bash scripts/nvcodec_survey_test.sh -> 119/119 PASS, RESULT OK; baselines
+  VBIOS 6b0d08bc, GP100HAL 64ff452c, Resman 44c9b457, NVRMLegacy b59392c4 unchanged). Key findings
+  (details tmp/test107_diag/PRESENCE_PATH.md):
+  (1) pGpu+0x2030 is the OBJBUS child (class 0xcc4c31, size 0xa40, class_def 0x611f20) per the OBJGPU child
+  descriptor table at resman 0x629598 (stride 0x18: flags/field_offset/class_def; field offsets 0x2088=OBJBSP
+  0x8f99e1, 0x2050=OBJGR 0xb0940a, 0x2020=OBJDISP 0xd1755e, 0x20e8=OBJCE 0x793ceb, 0x2138=OBJMSENC 0xe97b6c,
+  0x21a0=OBJSEC2 0x28c408, 0x2078=0x718b3d; class ids confirmed by 610 g_eng_desc_nvoc.h; OBJGPU class_def
+  0x612fc8 size 0x2cb8 class 0x7ef3cb). So *(pGpu+0x2030)+0x5e0 is a BUS HAL iface method, not a generic GPU one.
+  (2) engstateIsPresent = resman 0x226ace (installed into OBJENGSTATE metadata slot +0x128 by 0x29326a): loads
+  OBJBUS from pGpu+0x2030, calls OBJBUS+0x5e0(pGpu, bus, pEngstate+0x134 engDesc), caches missing at
+  pEngstate+0x130=1. For GP108 the rmcfg helper 0x2610b7 (comparator *0x150 on field 0x20 = GF117-or-better)
+  disables the old unconditional presence of classes 0x718b3d/0x8f99e1/0xa93b67, forcing the HAL query.
+  rmcfg_IsGP100/IsGP108 exact-match field 0x37/0x3d via *0x148. RmDisableBspLoad=1 only short-circuits
+  bspStatePreInit's own check, not this independent gate (explains test46-47 classlist staying 51).
+  (3) Class deletion path: OBJGPU slot +0x1b0 = 0x151c0b (gpuDeleteEngineOnPreInit analog) calls pGpu+0x1c8
+  (0x762fe delete-by-engineId), scrubs 4 engine tables replacing engDesc with sentinel 0xb33b1500, calls
+  pGpu+0x200 (0x1545b4 update engine table).
+  (4) GP100HAL BUS iface setup: builder 0xc67e -> 11-record conditional table 0x18b730 {cond_ptr, expected=1, fn};
+  record[8] = {cond_ptr 0x17ceb8 = 0xffffffff02080000, 1, fn 0xcf06} (validator 0xd635). 0xcf06 takes the default
+  branch on GP108 (rmcfg_IsGF119..GP100 all false) and stores +0x5d8=0xb5301, +0x5e0=0xb52db, +0x5e8=0xb5378.
+  GP100HAL 0x1565bc queries GR(0xb0940a00)/0x7efdd00/NVENC(0xe97b6c00)/NVDEC(0x8f99e100) via OBJBUS+0x5e0.
+  (5) Open tension for next round: 0xb52db thunk tail-calls *(bus+0x5d8) with edx forced to 1 (drops engDesc);
+  0xb5301 only performs a pGpu readReg/writeReg (+0x378/+0x340) RMW clearing bit 0 of register
+  0x616124+(*(bus+0x620)<<11). That cannot be the per-engine presence query (four calls in 0x1565bc use the
+  same OBJBUS and expect independent results). Next: find consumer of 0xc67e descriptor / decode cond key
+  0xffffffff02080000 to see whether record[8] fires on GP108, and trace any later setup overwriting OBJBUS
+  +0x5e0 (or the real presence method). Static only; no new live RM probes.
+  Docs updated: auto/TODO.md §0 + §56, auto/NVCODEC_REPORT.md §0 + §4, NVIDIA_CAPABILITIES.md,
+  auto/roadmap.json (s10 detail/evidence, updated 2026-12-25), auto/state/AGENT_NOTES.md; diagnostics
+  tmp/test107_diag/. New auto/jobs/test107.job: inline custom test-only job (JOB_REBOOT=0, no build/install)
+  running nvcodec_survey_test.sh + status_docs_test.sh, JOB_PASS_REGEX="RESULT OK", JOB_ACTION=agent.
+
+- test108 round (2026-12-25, inline test/doc-only, no reboot, no RM/IOConnect/GPU access): continued
+  read-only static analysis of the 387 HAL iface/arch-table path and RESOLVED the test107 open
+  tension. Extended scripts/nvcodec_survey.py with section 12 (22 new byte-level assertions + otool
+  relocation-symbol checks; total 119 -> 141; local dry-run RES=tmp/test108_diag/dryrun
+  bash scripts/nvcodec_survey_test.sh -> 141/141 PASS, RESULT OK; baselines VBIOS 6b0d08bc,
+  GP100HAL 64ff452c, Resman 44c9b457, NVRMLegacy b59392c4 unchanged). Key findings
+  (tmp/test108_diag/IFACE_MAP.md):
+  (1) GP100HAL registers 7 arch iface-setup tables via registerHalModule(thunk edi 55..61/tables
+  0x1830f0,0x183398,0x183640,0x1838e8,0x183b90,0x183e38,0x1840e0; branch reloc _registerHalModule at
+  0xba2..0xc26); each table is 85 x u64 (0x2a8 bytes) and alphabetically ordered by iface name
+  (bus=4, gpu=27, gr=29, msenc=48, vp=82 ...), mapped by matching each arch helper's vGPU fallback
+  call to _<iface>HalIfacesSetup_VGPUSTUB (165 call sites, 30 iface names). GP108 entry[4]=0x18ac3,
+  [27]=0x18f76, [36]=0x19195.
+  (2) OBJBUS iface = arch-index-4: GP108 wrapper 0x18ac3 calls helper 0x178cd which copies base blob
+  0x184b80 (size 0x490 = 137 method slots covering 0..0x488; no 0xc67e), calls
+  _busHalIfacesSetup_VGPUSTUB if pGpu+0xb5c!=0 (call 0x17900; reloc _busHalIfacesSetup_VGPUSTUB),
+  fills optional methods from resman BUS STUB GOT imports (0x2a8=_busCreateP2PMapping_STUB
+  GOT 0x182100 ... 0x338=_busRemoveWmbox_STUB GOT 0x182138), slot 0x18=0x31e2b, then wrapper
+  overrides 0x18=0x2fa30. Helper max slot 0x338 and never writes +0x5e0.
+  (3) test107 misattribution corrected: conditional-record builder 0xc67e, 11-record table 0x18b730,
+  validator 0xd635 and fn 0xcf06 (+0x5d8=0xb5301/+0x5e0=0xb52db/+0x5e8=0xb5378) belong to
+  arch-index-36 iface, not OBJBUS. GP100 entry[36]=0x12d8 copies blob 0x18b3a8 (0x388) only;
+  GP102+ 0x19195 copies same blob then clears 8 slots (0xc0,0xc8,0xd0,0xd8,0x190,0x198,0x350,0x358)
+  to GOT 0x182440 = _iGrp_ipVersions_UNASSIGNED. Blob 0x18b3a8 has 33 nonzero slots, max 0x380,
+  0xc67e at +0x378, 0xc6a3 at +0x380. 0xcf06 is the sole HAL write of an iface +0x5e0 method
+  pointer (0xd567) and is not OBJBUS. Thus 0xb52db is not the engstateIsPresent presence query.
+  (4) ODB HAL-module registry in resman: ODB root init 0x27f31f installs method slots
+  +0x90=0x2e8b0 (key dispatch), +0x188=0x2eda1 (class/engine registry at +0x1a98), +0x190=0x2edd5
+  (HAL arch table lookup at +0x1e30). registerHalModule 0x163ad3 uses key 0xE803B6 (mov esi at
+  0x163aed); dispatch branch 0x2e996 scans 91-entry array at +0x1e30 (stride 0x10, archId at
+  -4(%rbx)); helper 0x2edd5 returns the registered 85-entry table pointer for archId.
+  (5) OBJBUS high slots still open: class size 0xa40; OBJBUS ctor 0x26460b calls *(this+0x738)
+  (0x26470c), and resman calls pGpu+0x2030 slots 0x490,0x4a8,0x4c8,0x4d0,0x5e0,0x5f0,0x5f8,0x618,
+  0x630,0x648,0x650,0x6b8,0x6f8,0x8a0 — proving slots >=0x490 (including the real +0x5e0 presence
+  predicate) are populated by a second-stage/extension mechanism not in entry[4]'s helper. Next:
+  trace callers of the ODB table lookup (slot +0x190 / 0x2edd5) to find the iface setup caller(s),
+  look for a tail setup/memcpy at iface+0x490 or a resman-side class method table init for OBJBUS
+  (candidate resman writers of slot +0x5e0 found so far: 0x26e7dd -> 0x157895 class metadata, and
+  0x2de0e -> 0x3a235 NOT_SUPPORTED stub table). Static only; no raw live RM probes.
+  Docs updated: auto/TODO.md §0 + §57, auto/NVCODEC_REPORT.md §0 + §4, NVIDIA_CAPABILITIES.md,
+  auto/roadmap.json (s10 detail/evidence, updated 2026-12-25), auto/state/AGENT_NOTES.md;
+  diagnostics tmp/test108_diag/ (IFACE_MAP.md, dryrun). New auto/jobs/test108.job: inline custom
+  test-only job (JOB_REBOOT=0, no build/install) running nvcodec_survey_test.sh + status_docs_test.sh,
+  JOB_PASS_REGEX="RESULT OK", JOB_ACTION=agent.
+
+- test109 round (2026-12-25, inline test/doc-only, no reboot, no RM/IOConnect/GPU access): continued
+  read-only static analysis of the 387 engine-presence path and RESOLVED the test107/test108 open
+  question. Extended scripts/nvcodec_survey.py with section 13 (40 new byte-level assertions; total
+  141 -> 181; local dry-run RES=tmp/test109_diag/dryrun bash scripts/nvcodec_survey_test.sh ->
+  181/181 PASS, RESULT OK; baselines VBIOS 6b0d08bc, GP100HAL 64ff452c, Resman 44c9b457, NVRMLegacy
+  b59392c4 unchanged). Key findings (details tmp/test109_diag/PRESENCE_CHAIN.md; static branch
+  simulator tmp/test109_diag/sim_override.py):
+  (1) OBJBUS object embeds HAL BUS iface at obj+0x2d8 (OBJBUS ctor 0x26460b passes this+0x2d8 to
+  arch entry[4]; lea@0x2646f1 / call *32(%rax)@0x2646fb). Therefore resman engstateIsPresent
+  0x226ace's *(pGpu+0x2030)+0x5e0 = HAL BUS iface slot 0x308 (=0x5e0-0x2d8) = blob 0x184b80+0x308 =
+  HAL 0x306fe (not 0xb52db). test108's "high slot >=0x490 second-stage writer" mystery was an
+  iface-base offset error and is resolved.
+  (2) HAL presence 0x306fe(pGpu, bus, engineId) chain: call pGpu->0x528 (=resman 0x14fdaa) reads
+  *(pGpu+0x2168+idx*8) = OBJFIFO object (child field 0x2168 -> class_def 0x612ad0, cid 0xb02365,
+  size 0xfa8, flags array x2); OBJFIFO ctor 0x26b997 embeds HAL FIFO iface at obj+0x498 via arch
+  entry[19] (GP108 setup 0x18e1e -> helper 0x12624 copies blob 0x188658 size 0x9d8, sets
+  iface+0x1d8=GOT _fifoInitIdleFilter_STUB); 0x306fe calls obj+0xcb0 (iface 0x498+0x818 = blob+0x818
+  = 0xfcb6a). 0xfcb6a calls obj+0x828(pGpu,obj,&table,&count), scans 24-byte entries (engineId at
+  +4), then calls obj+0xa20 = 0xf69a2(pGpu,obj,0,engineId,1,&out) which scans the 48-byte engine
+  table (built by obj+0x820 = 0xf7a37) for engineId; found => present=1, status 0; not found =>
+  status 0x56 and 0x306fe default branch 0x30897 calls pGpu->0x218 = resman 0x151b17 (scans
+  HalModule object *0x530 -> count *0x98 / array *0x78 for engineId).
+  (3) FIFO iface conditional override framework: FIFO statePreInit 0x137e8c (method slot 0x428 from
+  0x26b832) calls ipVersion getter *(obj+0xc60) = blob+0x7c8 = 0xfceb1 (returns 0x04000000), stores
+  it at *(obj+0x160)+0x50, and calls resman runner 0x163cdc(pGpu,obj,builder=*(obj+0xe30)=
+  blob+0x998=0x84c1). Runner 0x163cdc: dynamicCast 0x6183c0, skip if ipVersion < 0x01000000, call
+  builder to fill desc {table, count, validator}, iterate records stride 24 {cond_ptr, nrange=1, fn}
+  where cond_ptr points to nrange inclusive u32 pairs [lo,hi]; call fn(ctx) when lo<=ipVersion<=hi
+  (cumulative, later overrides earlier); finally call validator 0xa3e0. FIFO table 0x189030 = 11
+  records lo 0x01000000..0x06000000 hi=0xffffffff fns 0x852a,0x8530,0x8536,0x853c,0x9c56,0xa1f1,
+  0xa209,0xa20f,0xa3ae,0xa3d4,0xa3da. For GP108 ipVersion 0x04000000 records 0..8 apply (last
+  0xa3ae; 0x05/0x06 skipped). Static emulation (rmcfg_IsGP108=1 exact match, all other rmcfg_IsX=0,
+  pGpu+0xb5c=0) yields final slots obj+0x820=0xf7a37 (record 0x9c56), obj+0x828=0xfce9b (record
+  0xa3ae; returns T3 0x197d10 count 15; T3[11] = {type 0x10, engineId 0x8f99e100, mask 0x8000}),
+  obj+0xa20=0xf69a2 (record 0x853c), obj+0x760=0xfe782, obj+0x940=0xfc08c, obj+0x7f8=GOT 0x182248
+  _fifoEnablePBDMA_STUB. (Records also call rmcfg chip predicates to choose per-chip methods;
+  T2 getter 0xf79e2 / T1 0x197b90 from lower records are overwritten; T3 getter 0xfce9b wins.)
+  (4) Remaining decision point: 0xf7a37 builds the 48-byte engine table by reading PTOP registers
+  0x22700+4*i (i<64) via pGpu->0x378 readReg, matching each PTOP entry to T3 via obj+0xcc8=0xfcebc
+  (T3.dword0 == r8d and T3.engineId byte0 == (PTOP>>26)&0xf), appending synthetic 0x95a6f500;
+  obj+0x7e8=0xfe597 caches PTOP count from reg 0x2004 low byte (>=17 => error 46). Hence NVDEC
+  presence returns 1 iff runtime PTOP reports a matching entry; historical test46/47 (classlist 51
+  without 0xc2b0, alloc 0xc2b0 -> 0x22, BSP preinit NOT_SUPPORTED) imply presence=0 at runtime.
+  NVENC: T3 generic descriptor table contains 0xe97b6c00..02, but GP108 engine-count table 0x19a3a0
+  and class table D have no NVENC entries -> test106 no-hardware conclusion unchanged.
+  Changed files (test/docs only, release-safe): scripts/nvcodec_survey.py, auto/TODO.md (§0 + §58),
+  auto/NVCODEC_REPORT.md (§0 + §4), NVIDIA_CAPABILITIES.md, auto/roadmap.json (s10, updated
+  2026-12-25), auto/state/AGENT_NOTES.md; new tmp/test109_diag/PRESENCE_CHAIN.md and
+  tmp/test109_diag/sim_override.py; auto/jobs/test109.job. No driver/plugin/kext/EFI changes.
+  Local dry-run: RES=tmp/test109_diag/dryrun bash scripts/nvcodec_survey_test.sh -> 181/181 PASS
+  RESULT OK; status_docs_test.sh PASS. Expected: 181/181 survey PASS + status_docs PASS, RESULT OK;
+  PASS relaunches iterate loop to design a reviewed read-only PTOP 0x22700..0x227ff dump.
+
+- test110 round (2026-12-25, kext + AuxKC + reboot): read-only PTOP register dump from NVAccel
+  to settle the runtime NVDEC/NVENC engine enumeration. Static survey/reconnaissance (test106-109)
+  proved NVDEC presence = 1 iff GP100HAL FIFO 0xf7a37 builds an engine table entry from PTOP
+  registers 0x22700+4*i (i<64; count precondition from reg 0x2004 low byte <=16) matching T3[11]
+  (dword0=0x10, engineId 0x8f99e100); historical test46/47 imply presence=0 at runtime, so the
+  next deterministic datum is the real register content.
+  Change (only driver change; NVRMLegacy/NVK/plugin/EFI untouched): kexts/NVRM/accel/nvrm-accel.cpp
+  (backup tmp/nvrm-accel.cpp.pre-test110) adds dumpPtopRegisters(), called once from the existing
+  5 s temperature timer tick after the existing BAR0 map (fTempMap, mapDeviceMemoryWithRegister
+  kIOPCIConfigBaseAddress0) is up. Read-only MMIO only: 64 PTOP words 0x22700..0x227fc, reg 0x2004,
+  16-word floor-sweep array 0x2390..0x23cc (count = min(low byte 0x2004,16)), PMC_BOOT_0 0x00000,
+  TSENS 0x20460. Publishes ioreg OSData properties PTOPDump/PTOPDumpMeta/PTOPSweep and
+  PTOPDumpVersion=1 plus one ALOG "ptop dump: ..." line; skips if BAR0 map length < 0x22800. No RM
+  call, no escape/IOConnect, no object graph, no register writes. Local build PASS 0 warnings:
+  staged NVAccel sha256 5233207808633a89053a813df593c6f83156f40531a91abe61890be591d0827a.
+  New script scripts/ptop_dump_test.sh (inflight marker auto/state/ptop_dump_inflight): checks
+  installed NVAccel == auto/staging/kexts/NVAccel.sha256 (else known-good manifest), codesign,
+  markers, no new Kernel panic, waits up to 30 s for PTOPDump in ioreg, validates lengths/meta/
+  PMC_BOOT_0/TSENS/sweepN/reg2004<=16/PTOP non-degenerate, emulates 0xf7a37/0xfcebc over the raw
+  words against GP108 T3 0x197d10 (15 entries; type bits w&3, bit31 chain skip, type1 -> last156,
+  type3 -> last152=(w>>2), type2 engine row, match T3.dword0==last152 and
+  (T3.engineId&0xff)==((last156>>26)&0xf)), prints all 64 raw words, type counts, type-3 device
+  types, T3-matched engineIds, and "ANSWER: ... NVDEC present=YES/NO, NVENC present=YES/NO"
+  (INFO), writes $RES/ptop_dump.json; PASS only gates dump validity + NVAccel health (headless=1,
+  Temperature(C) still published) + no new panic. Scripts/core_regression_test.sh and
+  scripts/status_docs_test.sh now accept auto/staging/kexts/NVAccel.sha256 as the expected installed
+  hash when present (the known-good manifest still holds the pre-install NVAccel until the next
+  backup-known-good).
+  Docs updated: auto/TODO.md (§0 + §59), auto/NVCODEC_REPORT.md (§0 + §4),
+  NVIDIA_CAPABILITIES.md, auto/roadmap.json (s10 compacted, 1174/530 chars), AGENT_NOTES.md;
+  local test fixture tmp/test110_diag/fake_ioreg.txt + decode_test.py verified decode paths.
+  New auto/jobs/test110.job: JOB_MODE=kext, JOB_BUILD='bash scripts/build_nvaccel_auto.sh',
+  JOB_KEXT="NVAccel", JOB_REBUILD_AUXKC=1, JOB_REBOOT=1, JOB_TEST=custom running
+  ptop_dump_test.sh + core_regression_test.sh + status_docs_test.sh, JOB_PASS_REGEX="RESULT OK",
+  JOB_ACTION=agent, JOB_MAX_BOOTS=2. Expected postboot: PTOPDump present, ptop_dump_test PASS
+  RESULT OK with the real PTOP word dump and NVDEC/NVENC answer, core_regression PASS,
+  status_docs PASS; PASS relaunches iterate to decide NVDEC enablement/alternative from the
+  runtime PTOP evidence.
+
+- test111 round (2026-12-25, inline test/doc-only, no reboot, no RM/IOConnect/GPU access):
+  test110 postboot produced the live PTOP dump (auto/results/test110/ptop_dump.json:
+  PMC_BOOT_0=0x138000a1, reg 0x2004 low byte 4, sweep [1,1,0x26,0x58],
+  TSENS 0x20003638; 18 nonzero words = 6 triples) and passed ptop_dump_test (with a
+  decode bug) + status_docs, while core_regression failed only its leak check because
+  of post-boot desktop churn (before map 464 -> after 483, obj/virt/dma down; a later
+  settled re-run showed before==after, proving the probes do not leak).
+  Corrected the 0xf7a37 decode (details tmp/test111_diag/PTOP_DECODE.md): the T3 matcher
+  0xfcebc is triggered on the bit31-clear kind1 (type1) word after the kind2 row/kind3
+  dtype (bit31-set words are skipped at 0xf7dcc js 0xf7f85); dtype is (w>>2)&0x1fffffff;
+  the 6 PTOP triples decode to GRAPHICS 0xb0940a00, CE0..CE3 0x793ceb00..03,
+  SEC2 0x28c40800, plus 0xf7a37's synthetic SOFTWARE 0x95a6f500 (7-entry table, 0
+  unmatched). There is no dtype 0x10 (NVDEC) or 0x0e (NVENC) triple, so this MX250's
+  runtime PTOP hardware table does not enumerate video engines: FIFO presence for
+  0x8f99e100 returns 0, matching test43-47 classlist 51 / BSP preinit 0x1e / BIND 0x13
+  ->0x1f. Static GP108 table D (0xc2b0) and engine-count 0x19a3a0 still list NVDEC, so
+  the open question is now whether the MX250 SKU fuses it off or the 387 stack leaves
+  PTOP unpopulated for video; next static targets: GP100HAL alternate PTOP readers
+  0x14cd47/0x14d7b8, pGpu->0x530 HalModule engine array feeding fallback 0x151b17,
+  BSP construct/preinit 0x22508/0x228f8 and class 0xc2b0 re-add feasibility, VBIOS
+  devinit/straps/fuses. NVENC is now confirmed absent at both static and runtime levels.
+  Changed files (test/scripts/docs only): new scripts/ptop_decode.py,
+  scripts/ptop_decode_test.py, scripts/ptop_decode_test.sh; scripts/ptop_dump_test.sh
+  now uses ptop_decode.py; scripts/core_regression_test.sh leak check re-runs the three
+  reviewed probes once against the drifted baseline (core2_*) and defers marker removal;
+  scripts/nvcodec_survey.py section 14 (9 assertions, 181 -> 190, 190/190 PASS).
+  Local verification: ptop_decode_test.sh 26/26 PASS; survey 190/190 PASS;
+  ptop_dump_test RESULT OK (ANSWER NVDEC=NO/NVENC=NO, engines GRAPHICS/CE0-3/SEC2);
+  core_regression dry-run RESULT OK + simulated +100-map drift exercised the rerun
+  branch and passed. Docs: auto/TODO.md (section 0 + 60), auto/NVCODEC_REPORT.md,
+  NVIDIA_CAPABILITIES.md, auto/roadmap.json s10, AGENT_NOTES. New auto/jobs/test111.job:
+  inline custom test-only job (JOB_REBOOT=0, no build/install) running
+  ptop_decode_test.sh + nvcodec_survey_test.sh + ptop_dump_test.sh +
+  core_regression_test.sh + status_docs_test.sh, JOB_PASS_REGEX="RESULT OK",
+  JOB_ACTION=agent.
+
+- test112 round (2026-12-25, inline test/doc-only, no reboot, no RM/IOConnect/GPU access):
+  continued read-only static analysis of the 387 GPU HAL iface and fallback presence path
+  after test111's runtime PTOP result. Extended scripts/nvcodec_survey.py with section 15
+  (16 new byte-level assertions + exact 0x14f9c9 emulation; total 190 -> 206; local dry-run
+  RES=tmp/test112_diag/survey bash scripts/nvcodec_survey_test.sh -> 206/206 PASS, RESULT OK;
+  baselines VBIOS 6b0d08bc, GP100HAL 64ff452c, Resman 44c9b457 unchanged). Key findings
+  (details tmp/test112_diag/PTOP_FALLBACK.md):
+  (1) HAL GPU iface embedding base is pGpu+0x628 (not 0x620): resman 0x14dfe9 lea
+  1576(%r15) + call table[27] (GPU setup 0x18f76); 0x18f76 calls base helper 0x128e4 which
+  copies blob 0x1899e0 (0x4d8 bytes). iface+0x430 -> pGpu+0xa58 = blob getter 0x10fce4 ->
+  52-row mask table 0x19ad60 {classId, mask} (masks {0xf,0xe,0x8,0x1,0x6,0x3,0xc}; NVDEC
+  0x8f99e1 mask 0xf once); iface+0x438 -> pGpu+0xa60 = GP108-overridden 0x10e041 -> 37-row
+  count table 0x19a3a0; iface+0x440 -> pGpu+0xa68 = 0x10e08d -> class table D; iface+0x448
+  -> pGpu+0xa70 = 0x10ebda.
+  (2) resman 0x14f58c (OBJGPU slot +0x2d8) builds the per-GPU snapshot at pGpu+0x1f78:
+  16-byte header + 264-byte HalModule template copy (archId = u32 at pGpu+0xc08; null
+  template -> error 86), zeroes +0xc8/+0xd8/+0xe0/+0xe8/+0xf0; for targets 0x2f9820[0..3]
+  = {1,2,4,8} calls 0x14f9c9 over mask table 0x19ad60 and count table 0x19a3a0, requiring
+  equal nonzero counts, stores the four descriptor arrays at +0xd8/+0xe8/+0xf0/+0xe0 and
+  count at +0xf8; copies class table D (67 rows) into +0xc8/+0xd0 via pGpu+0xa68. Exact
+  emulation gives 41 descriptors per target (identical set): includes NVDEC 0x8f99e100, GR
+  0xb0940a00, CE0..5 0x793ceb00..05, SEC2 0x28c40800, SOFTWARE 0x95a6f500; excludes MSENC
+  0xe97b6c00 (count table has no MSENC row, consistent with no NVENC hardware).
+  (3) Fallback 0x151b17: pGpu->0x530 (0x14fdfb) returns *(pGpu+0x1f78)+8 if the snapshot
+  exists, else ODB slot +0x190 (0x2edd5) lookup by archId -> 264-byte zero-initialized
+  HalModule template (0x270879; +0x98 getter 0x163ac7 -> u32 at +0xf8; +0x78 getter 0x163a93
+  -> pointer at +0xd8). 0x151b17 linearly scans (classId<<8|inst). So if the snapshot exists
+  the fallback would report NVDEC present=1 despite the PTOP miss; if pGpu+0x1f78 is absent
+  at preinit the template count is 0 -> presence 0. Historical runtime (classlist 51,
+  c2b0 -> 0x22, BSP 0x1e, BIND 0x13 -> 0x1f) therefore implies the snapshot is not built at
+  engine-presence time. Next: find which class/phase invokes the OBJBIF-style method 0x68b53
+  (which calls pGpu+0x2d8=0x14f58c) and compare with 0x151c0b gpuDeleteEngineOnPreInit /
+  0x228f8 BSP preinit ordering; then assess class 0xc2b0 re-add feasibility (BIND engine
+  0x13 still requires the channel engDesc path).
+  (4) Other PTOP readers: 0x14cd47 is installed at iface+0x10 by GP108 arch entry[49] setup
+  0x19405 (same iface: 0x14ccc1/+0, 0x14cdb3/+8); resman ctor 0x275a09 calls entry[49] with
+  iface = obj+0x258; entry[48] msenc-style setup 0x193b2 is called by 0x275456 with iface =
+  obj+0x428 (+0x38=0x14cc76, +0x78=0x14cc23). 0x14cd47 reads PTOP 0x22700 x64 + sweep 0x2390
+  x4. 0x14d7b8 is not in the 85 setup entries; it lives in HAL internal ops table 0x18c560
+  (0x14d1b4, 0x14d7b8, 0x14e39a...) and parses PTOP 0x22700..0x227ff stride 12 / dtype mask
+  0x00fff000 / type 0x12, returning 0x56 when none — also no video engine on this MX250.
+  Changed files (test/docs only): scripts/nvcodec_survey.py, auto/TODO.md (§0 + §61),
+  auto/NVCODEC_REPORT.md (§0 + §4), NVIDIA_CAPABILITIES.md, auto/roadmap.json (s10, updated
+  2026-12-25), auto/state/AGENT_NOTES.md; new tmp/test112_diag/PTOP_FALLBACK.md.
+  Local verification: survey 206/206 PASS RESULT OK; ptop_decode_test 26/26 PASS;
+  status_docs dry-run. New auto/jobs/test112.job: inline custom test-only job (JOB_REBOOT=0,
+  no build/install) running nvcodec_survey_test.sh + ptop_decode_test.sh +
+  status_docs_test.sh, JOB_PASS_REGEX="RESULT OK", JOB_ACTION=agent.
+
+- test113 round (2026-12-25, NVAccel kext + AuxKC + reboot + docs/scripts): read-only static
+  analysis of the 387 GPU devinit gate found resman 0x61d89 reads boot-arg nv_force_devinit
+  (PE_parse_boot_argn reloc 0x621c2, string 0x2ec7b9) and calls *(pGpu+0x928)(pGpu,2).
+  pGpu+0x928 is HAL GPU iface (base pGpu+0x628) slot 0x300 = blob 0x1899e0+0x300 = 0x10b733
+  (not overridden by GP108 setup 0x18f76/base helper 0x128e4); selector 2 reads PTOP env reg
+  0x2240c bit1 (sel0 0x22408 bit0, sel1 0x2240c bit0). bit1==0 -> unconditional
+  DevinitInitializeDevice 0x9f3ba; bit1==1 -> only if boot-arg nv_force_devinit != 0
+  (0x621d9..0x621e7). Inside 0x9f3ba the PMU branch (pGpu+0xbb5 && *(u32*)(pGpu+0x2878)==4 &&
+  *0x6b8) re-reads bit1 at 0x9f8ac and early-outs when 1; the other branch 0x9f907 clears bit1
+  via *(pGpu+0x930)(pGpu,2,0) = iface slot 0x308 = 0x10b7a0 (writeReg slot 0x340) then runs
+  VBIOS-script devinit. VBIOS env helpers 0xca767/0xca7b1 read/write reg 0x2240c bit2; HAL
+  0x109c8a reads reg 0x22400 bit16. 610 swref pascal/gp100/dev_boot.h defines NV_PMC_ENABLE
+  0x200 (PFIFO 8, PGRAPH 12, SEC 14, NVDEC 15, CE0/1 6/7, CE2..5 21..24, NVENC0/1 18/19,
+  NVENC2/PDISP 4/30); ampere/ga100/dev_top.h marks PTOP DEVICE_INFO2 read-only hardware
+  (R--4A/R--4R), so the 0x22700 table is not driver-written. Runtime data still needed:
+  0x2240c bit1 (devinit done?) and PMC_ENABLE bit15 (NVDEC clock?) distinguish SKU fuse
+  disable vs devinit/PTOP initialization gap.
+  Changes: kexts/NVRM/accel/nvrm-accel.cpp (backup tmp/nvrm-accel.cpp.pre-test113) adds
+  PTOPExtra (8x u32: 0x00200 PMC_ENABLE, 0x21c04 display fuse, 0x22400, 0x22404, 0x22408,
+  0x2240c, 0x22410, 0x224fc) + PTOPDumpVersion=2 + 'ptop extra: ...' log in the same one-shot
+  read-only BAR0 dump (no RM/escape/register writes). scripts/ptop_decode.py parses/decodes
+  PTOPExtra (devinit_done bit1, vbios_env bit2, env22400 bit16, env22408 bit0, display fuse
+  bit0, PMC bits incl NVDEC bit15/NVENC0-1; NVENC2 aliases PMEDIA bit4) and emits extra JSON
+  fields + ANSWER lines; scripts/ptop_decode_test.py 26 -> 34 assertions;
+  scripts/ptop_dump_test.sh waits/validates PTOPExtra 8 words, prints ANSWER devinit_done/
+  vbios_env/NVDEC_PMC_ENABLE/NVENC_PMC_ENABLE, requires decoded extra present;
+  scripts/nvcodec_survey.py section 16 (10 byte/file assertions, total 206 -> 216, 216/216 PASS).
+  Local build: bash scripts/build_nvaccel_auto.sh -> 0 warnings, codesign ok, staged NVAccel
+  sha256 a79c1a64e4d0993e1f4a78e2f63fdbffef0e12db531f6a210ca71cd7f7a470a4 (308360 B).
+  Dry-runs: survey 216/216 PASS; ptop_decode_test 34/34 PASS RESULT OK; synthetic ioreg with
+  PTOPExtra v2 decodes (devinit_done/vbios_env/NVDEC_PMC_ENABLE); status_docs dry-run PASS.
+  Docs: auto/TODO.md section 0 + 62; auto/NVCODEC_REPORT.md; NVIDIA_CAPABILITIES.md;
+  auto/roadmap.json s10 (detail 1478 / evidence 1082 chars); auto/state/AGENT_NOTES.md;
+  tmp/test113_diag/DEVINIT_GATE.md (+ fake_ioreg.txt/decode.json/survey).
+  New auto/jobs/test113.job: JOB_MODE=kext, JOB_BUILD='bash scripts/build_nvaccel_auto.sh',
+  JOB_KEXT=NVAccel, JOB_REBUILD_AUXKC=1, JOB_REBOOT=1, JOB_MAX_BOOTS=2, custom test
+  ptop_dump_test.sh + core_regression_test.sh + status_docs_test.sh. Expected PASS; next round
+  interprets devinit_done/NVDEC_PMC_ENABLE: if devinit_done=YES, consider guarded reversible
+  USB EFI boot-arg nv_force_devinit=1 (JOB_SYNC_USB_EFI=1 + backup) experiment; if NO and
+  NVDEC PMC bit clear, likely SKU-fused (keep NVDEC default off, alternative paths). Do not
+  force BSP/BIND without proof (test103/104 lessons).
+
+- test114 round (2026-12-25, NVAccel kext + AuxKC + reboot + docs/scripts): corrected the
+  test113 runtime interpretation. test113's one-shot 5 s PTOP dump fired at 01:57:12.778,
+  0.263 s BEFORE NVDAResmanWeb's RM GPU init (Override 'NV_RMNvLog' at 01:57:13.041; the
+  NVRMLegacy.cpp:658 comment already notes NVRMLegacy/NVAccel start ~5 s before the 387 RM
+  GPU init). So test113's devinit_done=NO, PMC_ENABLE=0x40002020 (PWR+PDISP only),
+  reg 0x2004=0xbad0da00 and 0x22410/0x224fc=0xbadf5040 were a PRE-devinit snapshot, not a
+  SKU/fuse verdict; 0xbadxxxxx is the 610 GPU PRI error (mask 0xfff00000, code 0xbad00000).
+  test110's dump was 0.73 s after RM init, which is why reg 0x2004=4/sweep [1,1,1,0x26,0x58]
+  was valid there.
+  Changes: kexts/NVRM/accel/nvrm-accel.cpp (backup tmp/nvrm-accel.cpp.pre-test114):
+  dumpPtopRegisters() -> refreshPtopRegisters(); first read at 5 s then every 4 temperature
+  ticks (~1 s) up to 600 publishes, republish only when ptop/meta/sweep/extra changed;
+  PTOPDumpVersion=3 + PTOPRefreshCount; log "ptop dump: #N"/"ptop extra: #N"; read-only BAR0,
+  no RM/escape/register writes. scripts/ptop_decode.py: PRI_ERROR_MASK/CODE + is_pri_error,
+  reg2004_pri_error, extra.pri_errors/pmc_pri_error/env2240c_pri_error, refresh_count, PRI
+  report line. scripts/ptop_decode_test.py: +8 assertions (34 -> 42: PRI helper, test113
+  real pre-init 0xbad0da00/0xbadf5040, clean/bad PMC, v3+PTOPRefreshCount ioreg/json).
+  scripts/ptop_dump_test.sh: marker PTOPRefreshCount; new §3b waits up to 20 s for a
+  post-devinit snapshot (PTOPDumpVersion>=3, PTOPRefreshCount, 0x2004/PMC/0x2240c not PRI
+  error, PGRAPH bit12 or 0x2240c bit1 set); §4 flags PRI error in 0x2004/PMC/0x2240c as
+  FAIL, prints version/refresh/PRI; decode-JSON fails on those PRI errors. Backups:
+  tmp/ptop_dump_test.sh.pre-test114, tmp/ptop_decode.py.pre-test114,
+  tmp/ptop_decode_test.py.pre-test114. Local verification: build 0 warnings, codesign ok,
+  staged NVAccel sha256 a5126eb5234932f1f2e0f18f5333ee28b36263529bbdcc72f79ed3d47bce1c5a
+  (308424 B); ptop_decode_test 42/42 PASS; bash -n OK; synthetic v3 post/pre ioregs
+  (tmp/test114_fake_{post,pre}_ioreg.txt) decode and §3b/§4 Python blocks behave
+  (post rc=0, pre rc=1). Diag: tmp/test114_diag/DEVINIT_RACE.md. Docs: TODO §0 + §63,
+  NVCODEC_REPORT top + §4, NVIDIA_CAPABILITIES, roadmap s10, AGENT_NOTES.
+  New auto/jobs/test114.job: JOB_MODE=kext, JOB_BUILD='bash scripts/build_nvaccel_auto.sh',
+  JOB_KEXT=NVAccel, JOB_REBUILD_AUXKC=1, JOB_REBOOT=1, JOB_MAX_BOOTS=2, custom test
+  ptop_dump_test.sh + core_regression_test.sh + status_docs_test.sh. Next round reads the
+  real post-devinit PTOPExtra: if devinit_done=YES and PGRAPH/SEC/CE enabled while NVDEC
+  bit15 is clear (and PTOP still lacks NVDEC), the SKU/fuse conclusion is finally
+  supported; if NVDEC bit15 is set, investigate the PTOP presence path (snapshot timing
+  pGpu+0x1f78 / 0x151b17); if bit1 stays 0/PRI errors persist, inspect RM devinit with the
+  NV_RMNvLog ring. No BSP/BIND forcing.
+
+- test114 result + test115 round (2026-12-25, inline test/docs/scripts only, no kext/RM/IOConnect/
+  register writes, no reboot):
+  test114 PASS (auto/results/test114/): post-devinit PTOPDumpVersion=3, PTOPRefreshCount=125,
+  reg 0x2004=0x00000004, sweep [1,1,0x26,0x58], PTOP 18 non-zero words (byte-identical to
+  test113 pre-devinit) -> GRAPHICS/CE0/CE1/CE2/SEC2/CE3 + synthetic SOFTWARE (no dtype 0x10
+  NVDEC / 0x0e NVENC); PTOPExtra: PMC_ENABLE=0x1c6cf1e1 (PGRAPH/SEC/NVDEC bit15/NVENC0-1
+  bit18-19/CE0-3 set, CE4-5 clear), 0x2240c=0x2 (bit1 devinit_done=1), fuse 0x21c04=0x1
+  (display fused off), 0x22410/0x224fc=0xbadf5040 PRI error (unimplemented GP108 regs).
+  Timeline: RM init 02:09:45.741 (Override 'NV_RMNvLog'), Override 'NV_RmDisableBspLoad' active
+  02:09:45.747, PTOP #1 02:09:46.072. ptop_dump_test.sh, ptop_decode_test.sh, core_regression_test.sh,
+  status_docs_test.sh all PASS. Key insight: PMC_ENABLE NVENC bits are set on GP108 despite provably
+  no NVENC hardware, and NVDEC bit15 is set while PTOP lacks NVDEC -> clock-gate bits are not
+  presence evidence.
+  Final hardware determination (test115): NVIDIA official Video Encode/Decode Support Matrix
+  (https://developer.nvidia.com/video-encode-decode-support-matrix, fetched 2026-12-25; raw HTML
+  tmp/test115_diag/web/nv_matrix.html, extracted rows tmp/test115_diag/nv_matrix_mx250_rows.txt):
+  NVDEC table row 'GeForce MX150 > MX330' (mobile GP108M MX150/MX230/MX250/MX330; MX250=10de:1d52)
+  = Pascal/3rd Gen/M/1 chip/Total # of NVDEC = 0 with 0/23 codec cells YES; NVENC table row
+  'GeForce MX150 > MX 330' = Total # of NVENC = 0, max sessions 0, 0/12 cells YES. Reference desktop
+  GP108 'GeForce GT 1030': Total # of NVDEC = 1 (11/23 YES), Total # of NVENC = 0. External
+  corroboration: nvidia-vaapi-driver issue #400 (MX250 "lack NVDEC capabilities altogether",
+  vainfo empty codec list with NVIDIA 580.95.05; tmp/test115_diag/nvidia_vaapi_issue400.txt);
+  Arch Wiki NVENC footnote 'Except GM108 and GP108 (not supported)'. Conclusion: generic GP108
+  silicon has NVDEC (GT 1030) and GP100HAL tables c2b0/0x8f99e1 + nouveau nv138 .nvdec describe
+  that silicon, but the MX250 GP108M SKU has NVDEC fused off at manufacture and no NVENC block.
+  387 RM presence=0 -> BSP 0x1e -> classDB removes c2b0 is correct behavior; test47's local BIND
+  bypass still got 0x22 from classDB; no RM/driver patch can enable absent hardware; do NOT force
+  BSP/BIND/class/snapshot and do NOT run nv_force_devinit=1 (devinit_done=1, PTOP unchanged).
+  Alternatives: Apple VideoToolbox on Intel UHD 620 (Quick Sync) is viable and already active:
+  H.264/HEVC 720p/1080p/4K decode 82-267 fps hw=1 bit-identical (test91, test115 refresh);
+  H.264 NV12 720p encode ~224-239 fps (BGRA+NVMTL-only pays VideoToolbox BGRA->NV12 conversion
+  through NVK: first frame ~1.35 s, steady ~86-91 fps -> feed NV12 or keep Intel device visible;
+  HEVC KBL HW encode ~6.4 fps is an Intel/Apple limit). NVK/Vulkan Video not viable: upstream
+  nvk_video_enabled requires NVK_EXPERIMENTAL_VIDEO && info->has_video && H264DEC (H.264 decode
+  only, no H.265/encode), and nvk-macos.patch sets cls_vdec=0/has_video=false with comment
+  'needs an NVDEC channel class from RM'. Direct NVDEC register programming not viable (PTOP has
+  no NVDEC device). Decision: keep NVMTL NVDEC default off forever (NVMTL_NVDEC=1 diagnostic
+  opt-in only), use Apple VT/Intel iGPU hardware codecs.
+  Changes (scripts/tests/docs only; backups tmp/test115_diag/pre/): scripts/ptop_decode.py adds
+  build_verdict/print_verdict and JSON verdict; scripts/ptop_decode_test.py section 7 (+6
+  assertions, 42->48: test114 PTOPExtra/PTOP/verdict/pre-init boundary/synthetic NVDEC flip);
+  scripts/ptop_dump_test.sh prints VERDICT (INFO only) and updates header; scripts/nvcodec_survey.py
+  section 17 (+8 assertions, 216->224: NVIDIA matrix rows, test114 PTOP/flags, test113/114 same
+  PTOP, verdict, GP108 static vs MX250 SKU fusion reconciliation, NVK Vulkan Video not viable)
+  and infos['mx250_verdict']. Docs: auto/NVCODEC_REPORT.md (test115 top update + section 1 rewrite
+  + section 4 counts), auto/TODO.md (section 0 verdict + test114/115 progress + 2b/3 + new section 64),
+  NVIDIA_CAPABILITIES.md (header/test114-115 + NVDEC/NVENC rows + overview), auto/roadmap.json
+  (s10 detail 1257 / evidence 1045 chars), auto/state/AGENT_NOTES.md; diag
+  tmp/test115_diag/HARDWARE_VERDICT.md (+ nv_matrix_mx250_rows.txt, nvidia_vaapi_issue400.txt,
+  web/ raw fetches). Local verification: python3 scripts/ptop_decode_test.py -> 48/48 PASS RESULT OK;
+  RES=tmp/test115_diag/survey bash scripts/nvcodec_survey_test.sh -> 224/224 PASS RESULT OK;
+  python3 scripts/ptop_decode.py --json auto/results/test114/ptop_dump.json -> VERDICT
+  state=hardware_video_engines_absent ... NVDEC_ENGINE=ABSENT NVENC_ENGINE=ABSENT devinit_done=YES;
+  bash -n scripts/ptop_dump_test.sh OK. New auto/jobs/test115.job: inline custom test-only job
+  (JOB_REBOOT=0, JOB_MAX_BOOTS=1, no build/install) running ptop_decode_test.sh +
+  nvcodec_survey_test.sh + ptop_dump_test.sh + nvcodec_bench_test.sh + core_regression_test.sh +
+  status_docs_test.sh, JOB_PASS_REGEX='RESULT OK', JOB_ACTION=agent.
+
+
+- test115 result + test116 round (2026-12-25, inline test/docs/scripts only; no kext/NVK/plugin/EFI change,
+  no reboot, no RM/IOConnect/register writes):
+  test115 RESULT FAIL (auto/results/test115/): ptop_decode_test 48/48, nvcodec_survey_test 224/224,
+  ptop_dump_test (VERDICT hardware_video_engines_absent), 6 decode A/B cases, NVMTL_NVDEC=1 opt-in fallback,
+  H.264 NV12/BGRA encode (hw=1), core_regression_test, status_docs_test all PASS; only the two HEVC encode lines
+  failed the strict hw=1 regex because both modes produced Apple HEVC (SW) fallback hw=-1 (4525 B, ~4 fps,
+  create_ms 23797/5784). Root cause (diag tmp/test116_diag/HEVC_ENCODE_HOST_ISSUE.md): every HEVC HW encode
+  session spawns VTEncoderXPCService which aborts in AppleGVAHEVCEncoder with
+  "[AppleGVAHEVC] Error: metalId for IG" (AVDDriver.cpp:252) 3x, then VT falls back to hevc.vcp. Disassembly of
+  /System/Library/Video/Plug-Ins/AppleGVAHEVCEncoder.bundle (v93, dis in tmp/test116_diag/gvahevc.dis):
+  session property "MetalRegistryID" (CFString 0x34300; stored at session+0x4cc0, flag +0x4cc8 set in the VT
+  property setter 0x5228) makes 0x5630/0xb350/0xbad8 call AVDDispatch::Create(0x88c6) with vendorId=1,
+  metalId=<registryID>, hasMetalId=1; Create enumerates IOService accelerators via 0x94e6 (IntelAccelerator +
+  AMD list; reads IOGVACodec/IOGVAHEVCEncode/IOVARendererID), matches MTLCopyAllDevices devices by
+  acceleratorPort in 0x27334 (stores MTLDevice.registryID at entry+0x440, metalIdIsValid +0x448), selects the
+  matching Intel entry, 0x988c maps IOGVACodec "Gen95" -> 0x1080020, and the mask check 0x100010117 (bits
+  {0,1,2,4,8,16,32}) / 0x1080080 jumps to 0x936a -> 0x28642 syslog + __assert_rtn. Flag=0 instead uses the
+  0x5659 Info.plist+board-id path (0x5bdf/0x5c5c) and succeeds with the entry's own metalId (test91 18:23 log
+  "allocated plugin: vendorId:2, isIntegrated:1, metalIdIsValid:1"). Crash report
+  ~/Library/Logs/DiagnosticReports/VTEncoderXPCService-2026-12-24-181400.ips matches frames
+  0x28676/0x9370/0xbc8a/0xb3d8/0x5635; same assert reports exist from Dec 20/21/24 14:01 (test83 note) and
+  test91 had one failed XPC attempt (pid 4267) then a successful retry (pid 4274 hw=1 6.42 fps 32726 B) ->
+  timing/boot-dependent host Apple VideoToolbox/AppleGVA issue, not a driver regression. HEVC session probes
+  (tmp/test116_diag/vt_enc_probe.swift): enable/default/pref_gpu/nil_attrs/bgra all rc=0 create 20-28 s hw=-1;
+  require/id_gva rc=-12903 (~7-18 s); req_gpu rc=-12903 1.5 s; id_suffixed rc=-12908 77 ms; no_hw rc=0 1.8 s
+  SW. Client-side MTLCopyAllDevices hiding of NVMTL (tmp/test116_diag/hide_nvmtl.m / libhide_nvmtl.dylib) did
+  not change the result (hw=-1). Also captured vt_codec_bench-2026-12-25-022627.ips: SIGSEGV in VideoToolbox
+  vtencoder-callback-queue thread (figXPCMessageCopyCFDictionary / __NSDictionaryM_new) while main thread in
+  VTCompressionSessionCreate when the XPC encoder aborts mid-create. Observed that the failing
+  VTEncoderXPCService loads NVMTL/NVRMLegacy (kernel register pid=<xpc pid>, sandbox deny
+  ~/.cache/mesa_shader_cache/.probe-<pid>; fresh MTLCopyAllDevices ~6.4 s with NVMTL), but the assert predates
+  test115 and is not proven caused by NVMTL. H.264 HW encode and H.264/HEVC HW decode unaffected (hw=1).
+  Changes (test/docs only; backups tmp/test116_diag/pre/): scripts/nvcodec_bench_test.sh HEVC section now uses
+  run_hevc_case (retries once on vt_codec_bench rc=139 XPC-abort race) + check_hevc_line (accepts hw=1 with
+  steady>=2 fps, or completed Apple HEVC SW fallback hw=-1/0 with frames=10 and bytes>0 recorded as
+  host metalId-for-IG note); requires identical output bytes when both modes use the same encoder; still
+  requires NVENC fallback log marker and forbids "nvenc: HEVC encoder REGISTERED"; H.264 and all decode/opt-in/
+  plugin checks unchanged. Docs: auto/TODO.md §0 progress + new §65; auto/NVCODEC_REPORT.md top test115/116 note
+  + §3 HEVC + §4 bench description; NVIDIA_CAPABILITIES.md NVENC row + §3 item 2 + docs index;
+  auto/roadmap.json s10 detail/evidence; auto/state/AGENT_NOTES.md. Local verification: bash -n OK;
+  RES=tmp/test116_diag/bench_dryrun bash scripts/nvcodec_bench_test.sh -> RESULT OK EXIT=0 (H.264 NV12 240.19/238.35 fps, BGRA 191.91/82.49 fps, HEVC both hw=-1 4525 B create 23.3s/5.8s, identical bytes PASS note, 6/6 decode + opt-in PASS); synthetic HEVC section unit tests tmp/test116_diag/hevc_section_test.sh cover sw_both/hw_both/mixed/crash_once/crash_twice;
+  python3 scripts/status_docs_test.sh passes (docs/roadmap checks). New auto/jobs/test116.job: inline test-only
+  (JOB_REBOOT=0, JOB_MAX_BOOTS=1, JOB_ACTION=agent), JOB_TEST_CMD='rc=0; bash scripts/nvcodec_bench_test.sh ||
+  rc=1; bash scripts/core_regression_test.sh || rc=1; bash scripts/status_docs_test.sh || rc=1; exit $rc',
+  JOB_PASS_REGEX="RESULT OK".
+
+- test117 round (2026-12-25, inline visible-path regression; test/docs only, no kext/NVK/plugin/EFI change,
+  no reboot, no RM/IOConnect/register-write probes):
+  after test116 PASS the NVDEC/NVENC hardware re-verification is closed (MX250 GP108M has no NVDEC/NVENC;
+  test106-115 evidence + test116 fixed HEVC bench host-flake check) and the installed known-good stack is
+  NVRMLegacy b59392c4 / NVAccel a5126eb5 / NVK 3a663315 / NVMTLDriver f4563686. The driver hot path has not
+  changed since test102 (test104 BIND whitelist hardening only; test114 NVAccel read-only PTOP diagnostics),
+  but the visible PowerPoint paths had not been re-run on the final stack. This round runs the reviewed
+  visible regressions inline on the same boot: scripts/msaa_sysmem_fault_test.sh (no system-memory spill,
+  MSAA pool placed-images assertion), scripts/deck45_regression_test.sh (VA-cache probes + full 45-slide
+  PowerPoint autoplay with marker capture, 0 NVMTL errors, no new .ips, video census + fused readback), and
+  scripts/status_docs_test.sh (roadmap/TODO/CAPABILITIES/status-panel/manifest consistency); JOB_REBOOT=0,
+  JOB_KEXT="", JOB_NVK=0, JOB_PLUGIN=0, JOB_REBUILD_AUXKC=0, JOB_ACTION="agent", JOB_PASS_REGEX="RESULT OK".
+  Docs updated with the plan/anchors (backups tmp/test117_diag/pre/): auto/TODO.md (section 0 + new section 66),
+  auto/roadmap.json s10, NVIDIA_CAPABILITIES.md docs index, auto/NVCODEC_REPORT.md section 4, this notes file.
+  Next round: read auto/results/test117 (custom-test.txt, deck45/summary.json, msaa logs). On PASS record the
+  result in TODO section 66/roadmap/CAPABILITIES/NOTES and END the automated loop cleanly (submit no further
+  job; optionally touch auto/state/PAUSE), keeping the driver and automation installed pending new user goals
+  (remaining items are external/manual: HDMI 45-slide dual-screen, Geekbench deferred, S3 unsupported,
+  Word/Photoshop in the separate settings-app direction). On FAIL triage from the logs first (lock/TCC vs
+  real regression) before touching any driver path. New auto/jobs/test117.job:
+  JOB_TEST_CMD='rc=0; bash scripts/msaa_sysmem_fault_test.sh || rc=1; bash scripts/deck45_regression_test.sh || rc=1;
+  bash scripts/status_docs_test.sh || rc=1; exit $rc'.
+
+- test117 result + test118 round (2026-12-25, inline visible-path regression; test/scripts/docs only, no
+  kext/NVK/plugin/EFI change, no reboot, no RM/IOConnect/register-write probes):
+  test117 RESULT FAIL (auto/results/test117/) — NOT a driver regression: msaa_sysmem_fault_test PASS (crash2 no
+  image spill, MSAA placed-images marker); deck45 NVK/plugin sha/codesign/markers, hostmem/mtlprobe, VA-cache
+  probes + concurrent stress, 45-slide ppsx build + source sha all PASS; 45-slide show 45/45 in order, dwell
+  median 2051.3 ms / max 3461.9 ms (test102 baseline 2007/3594 ms), alive=True, no new .ips, no device lost/fault,
+  video census 38 windows, fused readback 6, optimal image pool ON (4 cap fallbacks); status_docs_test PASS.
+  Only FAIL: deck_slideshow_probe rc=5 with nvmtl errors=3, all three lines
+  `vk: private buffer of {1777664,1703936,24064000} bytes REFUSED VRAM (our soft gate) -> system memory under a
+  stable address (res3): ... heapUsage 1693 of budget 1694 MB` (kernel `alloc class 0x0040 ... -> status 0x51`).
+  Root cause: over-broad test classification, not a fault — a linear private buffer >=1 MiB is designed to fall
+  back to system memory under a stable GPU address via res3 sparse-bind when VRAM is full (safe; crash2 concerns
+  only tiled/optimal images). parse_nvmtl_log()'s errors regex counted every REFUSED and deck45 asserted
+  `"REFUSED VRAM" not in log`; VRAM naturally reaches ~1.66-1.69 GB of 2 GB by the end of the 45-slide deck
+  (test90/93/94 saw 1.47-1.59 GB), so the safe fallback tripped; playback pacing was unaffected.
+  test118 changes (scripts/tests/docs only; backups tmp/test118_diag/pre/):
+  - scripts/video_pace_bench.py: NVMTL_RES3_SYSMEM_RE (exact res3 safe-fallback line) + nvmtl_spill_or_refusal_lines();
+    parse_nvmtl_log() adds private_buf_sysmem_res3 and excludes that line from errors; errors regex adds SPILLED;
+    non-res3 private buffer refusals, placement-heap refusals, image SPILLED/spill REFUSED/soft-gate SYSTEM
+    MEMORY, failed res3 old-path fallback, newTextureWithDescriptor FAILED and DEVICE_LOST all still count as errors.
+  - scripts/deck45_regression_test.sh: PYCHK imports video_pace_bench, prints res3_buf_sysmem, replaces the crude
+    `"REFUSED VRAM" not in log` check with nvmtl_spill_or_refusal_lines(log) (still forbids image spills/refusals,
+    placement-heap/non-res3 buffer refusals, newTexture FAILED, Unmap/MapMemoryDma errors, device lost/fault);
+    header item 6 documents the benign res3 fallback.
+  - scripts/deck_slideshow_probe.py: attempt line prints `nvmtl errors N (benign res3 buffer fallbacks M)`.
+  - new scripts/nvmtl_log_parse_test.py (offline, no RM/GPU): 17 synthetic + real-log assertions (clean, res3 safe
+    fallbacks, host-import benign, non-res3 buffer refusal, placement heap refusal, image SPILLED, spill REFUSED,
+    soft-gate SYSTEM MEMORY, failed res3 old path, newTexture FAILED + DEVICE_LOST, mixed log, real test117 log
+    = 3 benign res3 / 0 real errors / no refusal-spill lines).
+  Local verification: python3 scripts/nvmtl_log_parse_test.py -> 17/17 PASS RESULT OK; py_compile OK;
+  bash -n scripts/deck45_regression_test.sh OK; reparsed test117 log + replayed deck45 PYCHK -> 18/18 PASS
+  (res3_buf_sysmem 3, errors 0, no refusal/spill lines); status_docs_test.sh local PASS.
+  Docs updated: auto/TODO.md section 0 + new section 67, auto/roadmap.json s10 (detail 1841 / evidence 1518 chars),
+  NVIDIA_CAPABILITIES.md (Metal row + docs index), auto/NVCODEC_REPORT.md section 4, this notes file.
+  New auto/jobs/test118.job: inline test-only (JOB_REBOOT=0, JOB_KEXT="", JOB_NVK=0, JOB_PLUGIN=0,
+  JOB_REBUILD_AUXKC=0, JOB_ACTION=agent, JOB_MAX_BOOTS=1, JOB_PASS_REGEX="RESULT OK"),
+  JOB_TEST_CMD='rc=0; python3 scripts/nvmtl_log_parse_test.py || rc=1; bash scripts/msaa_sysmem_fault_test.sh || rc=1;
+  bash scripts/deck45_regression_test.sh || rc=1; bash scripts/status_docs_test.sh || rc=1; exit $rc'.
+  Expected: all PASS -> RESULT OK. Next round: read auto/results/test118/; on PASS record the final result in TODO
+  section 67/roadmap/CAPABILITIES/NOTES and END the automated loop cleanly (submit no further job; optionally
+  touch auto/state/PAUSE), keeping the driver and automation installed pending new user goals (remaining items
+  are external/manual: HDMI 45-slide dual-screen, Geekbench deferred, S3 unsupported, Word/Photoshop in the
+  separate settings-app direction). On FAIL triage from logs first (lock/TCC vs real regression).
+
+- test118 result (2026-12-25 03:07, PASS) + loop end:
+  auto/results/test118/ summary.json pass=true (custom exit 0, RESULT OK). nvmtl_log_parse_test 17/17 PASS;
+  msaa_sysmem_fault_test PASS (baseline MSAA VRAM OK; single-sample pressure no spill; 8x MSAA pressure clean
+  nil; plugin markers); deck45_regression_test all PASS (NVK/plugin sha+codesign, hostmem/mtlprobe, VA-cache
+  probes + concurrent stress, 45-slide ppsx source sha unchanged, 45/45 slides in order, dwell median 2015.1 ms /
+  max 3484.7 ms, alive=True, no new .ips, nvmtl errors 0 with 0 benign res3 fallbacks, no refusal/spill lines,
+  video census 40 windows, fused readback 6, optimal image pool ON + 4 cap fallbacks, no device lost/fault);
+  status_docs_test PASS (33 checks, installed manifest NVRMLegacy b59392c4 / NVAccel a5126eb5 / NVK 3a663315 /
+  NVMTLDriver f4563686 all match known-good).
+  Docs updated with the final result: auto/TODO.md section 67, auto/roadmap.json s10 (detail/evidence still <=2000),
+  NVIDIA_CAPABILITIES.md (Metal row + docs index), auto/NVCODEC_REPORT.md section 4, this notes file.
+  Automated iteration loop ended cleanly per plan: no further job submitted; auto/state/PAUSE created to keep
+  automatic actions disabled (manual run-next with FORCE=1 or nvauto resume can restart for a new user goal).
+  Driver and automation remain installed; remaining items are external/manual only (HDMI 45-slide dual-screen,
+  Geekbench deferred per user, S3 unsupported on legacy 387 RM, Word/Photoshop in the separate settings-app
+  direction). No driver/kext/NVK/plugin/EFI changes were made this round.

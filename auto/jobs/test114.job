@@ -1,0 +1,19 @@
+JOB_ID="test114"
+JOB_MODE="kext"
+JOB_BUILD='bash scripts/build_nvaccel_auto.sh'
+JOB_KEXT="NVAccel"
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=1
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0; bash scripts/ptop_dump_test.sh || rc=1; bash scripts/ptop_decode_test.sh || rc=1; bash scripts/core_regression_test.sh || rc=1; bash scripts/status_docs_test.sh || rc=1; exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="test114 (NVAccel + AuxKC + reboot; read-only diagnostic refresh + PRI-error awareness): test113's 5 s PTOP dump at 01:57:12.778 raced 0.263 s AHEAD of NVDAResmanWeb's 387 RM GPU init (NVRM: Override 'NV_RMNvLog' at 01:57:13.041; NVRMLegacy.cpp:658 notes NVAccel/NVRMLegacy start ~5 s before RM GPU init; test110's dump was 0.73 s after RM init so its reg2004=4/sweep=[1,1,0x26,0x58] is valid). test113's devinit_done=NO, PMC_ENABLE=0x40002020 (PWR+PDISP only), reg2004=0xbad0da00, 0x22410/0x224fc=0xbadf5040 were a pre-devinit snapshot: 0xbadxxxxx is the 610 GPU PRI error (GPU_READ_PRI_ERROR_MASK=0xfff00000 / CODE=0xbad00000), not a SKU/fuse verdict. Changes: kexts/NVRM/accel/nvrm-accel.cpp (backup tmp/nvrm-accel.cpp.pre-test114) dumpPtopRegisters() -> refreshPtopRegisters(): first read at 5 s then every 4 temperature ticks (~1 s), up to 600 publishes, republish only when ptop/meta/sweep/extra changed; PTOPDumpVersion=3, PTOPRefreshCount, logs 'ptop dump: #N' / 'ptop extra: #N'; read-only BAR0, no RM/escape/register writes. scripts/ptop_decode.py: PRI_ERROR_MASK/CODE + is_pri_error, reg2004_pri_error, extra.pri_errors/pmc_pri_error/env2240c_pri_error, refresh_count, PRI report line. scripts/ptop_decode_test.py: +8 assertions 34 -> 42 (real test113 pre-init 0xbad0da00/0xbadf5040, clean/bad PMC, v3+PTOPRefreshCount ioreg/json). scripts/ptop_dump_test.sh: marker PTOPRefreshCount; new section 3b waits <=20 s for post-devinit snapshot (PTOPDumpVersion>=3, PTOPRefreshCount, 0x2004/PMC/0x2240c not PRI error, PGRAPH bit12 or 0x2240c bit1 set); section 4 fails on PRI errors in 0x2004/PMC/0x2240c, prints version/refresh/PRI; decoded JSON fails on those PRI errors. Local build: 0 warnings, codesign ok, staged NVAccel sha256 a5126eb5234932f1f2e0f18f5333ee28b36263529bbdcc72f79ed3d47bce1c5a (308424 B). ptop_decode_test 42/42 PASS; bash -n OK; synthetic v3 post/pre ioregs (tmp/test114_fake_{post,pre}_ioreg.txt) decode and 3b/4 Python blocks behave (post rc=0, pre rc=1). Backups: tmp/ptop_dump_test.sh.pre-test114, tmp/ptop_decode.py.pre-test114, tmp/ptop_decode_test.py.pre-test114. Docs: TODO section 0+63, NVCODEC_REPORT top+section 4, NVIDIA_CAPABILITIES, roadmap s10, AGENT_NOTES; diag tmp/test114_diag/DEVINIT_RACE.md. Test cmd: ptop_dump_test.sh + ptop_decode_test.sh + core_regression_test.sh + status_docs_test.sh. Expected RESULT OK with real post-devinit PTOPExtra (devinit_done / PMC_ENABLE PGRAPH,SEC,CE,NVDEC bits) and PTOP table; next round decides SKU/fuse vs PTOP presence path or guarded reversible nv_force_devinit=1 experiment. No forced BSP/BIND."

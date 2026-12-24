@@ -1,0 +1,19 @@
+JOB_ID="test118"
+JOB_MODE="custom"
+JOB_BUILD=''
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0; python3 scripts/nvmtl_log_parse_test.py || rc=1; bash scripts/msaa_sysmem_fault_test.sh || rc=1; bash scripts/deck45_regression_test.sh || rc=1; bash scripts/status_docs_test.sh || rc=1; exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test118 (inline final visible-path regression rerun; test/scripts/docs only: no kext/NVK/plugin/EFI change, no reboot, no RM/IOConnect/register-write probes): test117 triage (auto/results/test117/) showed msaa, VA-cache, hostmem/mtlprobe, 45-slide deck 45/45 in order (dwell median 2051.3 ms max 3461.9 ms), no new .ips/fault, video census+fused readback and status_docs all OK; the only FAIL was the NVMTL log classifier counting 3 designed res3 private-buffer sysmem fallbacks (linear buffers >=1 MiB under a stable GPU address when VRAM is nearly full: heapUsage 1693/1694 MB; kernel alloc class 0x0040 status 0x51) as errors and deck45's crude REFUSED VRAM assertion. Fix (backups tmp/test118_diag/pre/): scripts/video_pace_bench.py adds NVMTL_RES3_SYSMEM_RE + private_buf_sysmem_res3 counter (excluded from errors) + nvmtl_spill_or_refusal_lines(), and adds SPILLED to errors; image SPILLED/spill REFUSED/soft-gate SYSTEM MEMORY, placement-heap and non-res3 buffer refusals, failed res3 old-path fallback, newTexture FAILED and DEVICE_LOST still fail. scripts/deck45_regression_test.sh PYCHK uses vpb.nvmtl_spill_or_refusal_lines(), prints res3_buf_sysmem, keeps the crash2 image-spill checks; scripts/deck_slideshow_probe.py prints benign res3 fallback count; new scripts/nvmtl_log_parse_test.py has 17 offline assertions including the real test117 log (3 benign res3, 0 real errors). Local verification: nvmtl_log_parse_test 17/17 PASS RESULT OK; py_compile OK; bash -n deck45 OK; reparsed test117 log + replayed deck45 PYCHK 18/18 PASS; status_docs local PASS. Docs updated: auto/TODO.md section 0 + new section 67, auto/roadmap.json s10 (detail/evidence <=2000), NVIDIA_CAPABILITIES.md, auto/NVCODEC_REPORT.md section 4, auto/state/AGENT_NOTES.md. Job runs nvmtl_log_parse_test.py + msaa_sysmem_fault_test.sh + deck45_regression_test.sh + status_docs_test.sh inline on the same boot. Expected all PASS -> RESULT OK. Next round: read auto/results/test118/; on PASS record the final result in TODO section 67/roadmap/CAPABILITIES/NOTES and END the automated loop cleanly (submit no further job; optionally touch auto/state/PAUSE), keeping the driver and automation installed pending new user goals. On FAIL triage from logs first (lock/TCC vs real regression) before touching any driver path."

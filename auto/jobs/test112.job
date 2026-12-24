@@ -1,0 +1,19 @@
+JOB_ID="test112"
+JOB_MODE="custom"
+JOB_BUILD=''
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0; bash scripts/nvcodec_survey_test.sh || rc=1; bash scripts/ptop_decode_test.sh || rc=1; bash scripts/status_docs_test.sh || rc=1; exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=0
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test112 (inline, no reboot, test/scripts/docs only, resumes auto agent): continue read-only static analysis after test111's runtime PTOP result (PTOP has no NVDEC/NVENC row while GP108 static table D/engine-count lists NVDEC). No kext/NVK/plugin/EFI change, no RM/IOConnect/GPU access. Findings (tmp/test112_diag/PTOP_FALLBACK.md): (1) HAL GPU iface embedded base is pGpu+0x628 (resman 0x14dfe9 lea 1576(%r15) + entry[27] GPU setup 0x18f76; helper 0x128e4 copies blob 0x1899e0 size 0x4d8). iface+0x430=pGpu+0xa58 -> blob getter 0x10fce4 -> 52-row mask table 0x19ad60 {classId,mask} (masks {0xf,0xe,0x8,0x1,0x6,0x3,0xc}, NVDEC 0x8f99e1 mask 0xf once); +0x438=pGpu+0xa60 -> GP108-overridden 0x10e041 -> 37-row count table 0x19a3a0; +0x440=pGpu+0xa68 -> 0x10e08d class table D; +0x448=pGpu+0xa70=0x10ebda. (2) resman 0x14f58c (OBJGPU slot +0x2d8) builds snapshot at pGpu+0x1f78: 16-byte header + 264-byte HalModule template copy (archId=pGpu+0xc08; null template -> error 86), zeroes +0xc8/+0xd8/+0xe0/+0xe8/+0xf0, then for targets 0x2f9820[0..3]={1,2,4,8} calls 0x14f9c9 over mask table 0x19ad60 and count table 0x19a3a0 (mask&target==target, classId match, enumerate instances -> classId<<8|inst); exact emulation = 41 descriptors per target (same set, includes NVDEC 0x8f99e100, GR, CE0..5, SEC2, SOFTWARE; excludes MSENC since count table has no MSENC row), stored at +0xd8/+0xe8/+0xf0/+0xe0 with count +0xf8; copies class table D 67 rows to +0xc8/+0xd0 via pGpu+0xa68. (3) fallback 0x151b17: pGpu->0x530 (0x14fdfb) returns *(pGpu+0x1f78)+8 when snapshot exists, else ODB slot +0x190 (0x2edd5) arch lookup -> zero-initialized 264-byte HalModule template (0x270879; +0x98 getter 0x163ac7 -> +0xf8 count; +0x78 getter 0x163a93 -> +0xd8 array); 0x151b17 scans (classId<<8|inst). So if snapshot exists fallback reports NVDEC present=1; if pGpu+0x1f78 is absent at preinit template count is 0 -> presence 0. Historical runtime (classlist 51, c2b0->0x22, BSP 0x1e, BIND 0x13->0x1f) implies snapshot is not built at engine-presence time; next static target: find class/phase invoking OBJBIF-style 0x68b53 (-> pGpu+0x2d8=0x14f58c) and compare with 0x151c0b/0x228f8 ordering, then assess class 0xc2b0 re-add (BIND engine 0x13 still needs channel engDesc path). (4) 0x14cd47 is installed at iface+0x10 by GP108 arch entry[49] setup 0x19405 (with 0x14ccc1/+0, 0x14cdb3/+8; resman ctor 0x275a09 calls entry[49] with obj+0x258; entry[48] 0x193b2 called by 0x275456 with obj+0x428); reads PTOP 0x22700 x64 + sweep 0x2390 x4. 0x14d7b8 is in HAL internal ops table 0x18c560 (not in 85 setup entries), parses PTOP 0x22700..0x227ff stride 12 / dtype mask 0x00fff000 / type 0x12, returns 0x56 if none. Changes (test/docs only): scripts/nvcodec_survey.py section 15 (16 assertions, 190 -> 206; includes exact 0x14f9c9 emulation); auto/TODO.md section 0 + 61; auto/NVCODEC_REPORT.md section 0 + 4; NVIDIA_CAPABILITIES.md; auto/roadmap.json s10 (1902/861 chars); auto/state/AGENT_NOTES.md; tmp/test112_diag/PTOP_FALLBACK.md. Local dry-runs: survey 206/206 PASS RESULT OK; ptop_decode_test 26/26 PASS; status_docs RESULT OK. Expected: all three scripts RESULT OK; PASS relaunches iterate for static follow-up (0x68b53 caller/timing, BSP/class 0xc2b0 re-add feasibility, VBIOS devinit/strap/fuse)."

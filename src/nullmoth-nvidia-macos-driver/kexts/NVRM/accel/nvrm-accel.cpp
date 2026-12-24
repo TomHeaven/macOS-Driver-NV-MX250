@@ -125,6 +125,44 @@ static constexpr unsigned kNvTempIntervalMs  = 250;
 // Nothing touches BAR0 until the GPU has settled: bring-up still runs for a while after start().
 static constexpr unsigned kNvTempFirstMs     = 5000;
 static constexpr unsigned kNvUtilIntervalMs  = 1000;
+// ---- PTOP device-info diagnostic (test110) ---------------------------------
+// The 387 GP100HAL FIFO engine-table builder (0xf7a37) reads the PTOP device-info
+// words 0x22700+4*i (i<64); the optional floor-sweep array at 0x2390 has its count
+// in the low byte of register 0x2004 (<17, RM error 46 above that). They are plain
+// read-only MMIO registers, read once here through the same BAR0 map NVAccel
+// already holds for TSENS, and published in the IORegistry so the runtime engine
+// presence (NVDEC/NVENC/GR/CE) can be compared with the static class/engine tables
+// without issuing any RM call or escape.
+static constexpr UInt32   kNvPmcBoot0Offset     = 0x00000;
+static constexpr UInt32   kNvPtopCountOffset    = 0x02004;   // low byte = sweep count (< 17)
+static constexpr UInt32   kNvPtopBaseOffset     = 0x22700;   // 64 device-info words
+static constexpr UInt32   kNvPtopWords          = 64;
+static constexpr UInt32   kNvPtopSweepOffset    = 0x02390;   // count words, count = low byte of 0x2004
+static constexpr UInt32   kNvPtopSweepMax       = 16;
+// ---- PTOP / devinit companion diagnostic (test113) -------------------------
+// Same one-shot read-only BAR0 pass; these words are the engine-clock and
+// devinit-status registers referenced by the 387 GP100HAL/resman disassembly:
+//   0x00200 NV_PMC_ENABLE (GP100/GP102 dev_boot.h: PFIFO 8, PGRAPH 12, SEC 14,
+//           NVDEC 15, CE0/1 6/7, CE2..5 21..24, NVENC0/1 18/19, NVENC2 4, PDISP 30)
+//   0x21c04 GP100HAL fuse option 0xff000077 display-fuse status (bit0 fused off)
+//   0x22400 PTOP/strap env word: HAL 0x109c8a reads bit16
+//   0x22408 PTOP env word: HAL GPU iface slot 0x300 (0x10b733) selector 0 reads bit0
+//   0x2240c PTOP env word: selector 1 reads bit0, selector 2 reads bit1 (resman
+//           0x621ce devinit gate / DevinitInitializeDevice 0x9f8ac); bit2 is the
+//           VBIOS environment flag (resman 0xca780 / 0xca7b1)
+//   0x22404/0x22410/0x224fc: adjacent PTOP words dumped for completeness
+static constexpr UInt32   kNvPtopExtraOffsets[] = {
+    0x00200, 0x21C04, 0x22400, 0x22404, 0x22408, 0x2240C, 0x22410, 0x224FC
+};
+static constexpr UInt32   kNvPtopExtraWords = sizeof(kNvPtopExtraOffsets) / sizeof(kNvPtopExtraOffsets[0]);
+// ---- test114: PTOP snapshot refresh cadence ---------------------------------
+// test113 showed the one-shot 5 s dump can race ahead of NVDAResmanWeb's GPU init
+// (NVRMLegacy starts ~5 s before the 387 RM init): that read returned 0x2004 with
+// a GPU PRI error (0xbad0da00) and bit1 of 0x2240c still 0. Re-read the same
+// read-only registers once per second (every 4 temperature ticks, 250 ms each)
+// and republish only when something changed, for the first 10 minutes.
+static constexpr unsigned kPtopRefreshTicks    = 4;
+static constexpr UInt32   kPtopRefreshMax      = 600;
 #ifndef NMX_ACCEL   // read only by the NVIDIA build's utilisation publisher
 static constexpr uint64_t kNvUtilMaxAgeNs    = 5000000000ULL;
 #endif
@@ -367,6 +405,13 @@ public:
     int                 fTempC      = 0;
     UInt32              fTempFails  = 0;
     bool                fTempLogged = false;
+    bool                fPtopSkip   = false;   // BAR0 map too small/unavailable (test110)
+    unsigned            fPtopTick   = 0;       // refresh cadence counter (test114)
+    UInt32              fPtopRefresh = 0;      // snapshots published (test114)
+    UInt32              fPtopWordsLast[kNvPtopWords] = {};
+    UInt32              fPtopMetaLast[4] = {};
+    UInt32              fPtopSweepLast[kNvPtopSweepMax] = {};
+    UInt32              fPtopExtraLast[kNvPtopExtraWords] = {};
     // RM queries can sleep waiting for firmware. Keep them off the graphics work loop;
     // the temperature timer only copies the most recent result into the registry.
     IOWorkLoop         *fUtilLoop = nullptr;
@@ -1044,6 +1089,67 @@ public:
         if (me->fTempTimer) me->fTempTimer->setTimeoutMS(kNvTempIntervalMs);
     }
 
+    // Read-only snapshot of the PTOP registers the 387 GP100HAL FIFO uses to
+    // enumerate engines (see kNvPtopBaseOffset) plus the devinit/env registers in
+    // PTOPExtra. Runs on the temperature timer's work loop through the already-mapped
+    // BAR0, exactly like the TSENS read. Refreshed once per second and republished
+    // when it changes so the post-devinit values are captured (test114). No
+    // register is written and no RM call/escape is involved.
+    void refreshPtopRegisters() {
+        if (fPtopSkip || !fTempRegs || !fTempMap) return;
+        if (fPtopRefresh >= kPtopRefreshMax) return;
+        if (fPtopRefresh > 0 && (fPtopTick++ % kPtopRefreshTicks) != 0) return;
+        const IOByteCount need = (IOByteCount)(kNvPtopBaseOffset + kNvPtopWords * 4);
+        if (fTempMap->getLength() < need) {
+            fPtopSkip = true;
+            ALOG("ptop dump: BAR0 map is %llu bytes, need %llu -- skipping", (unsigned long long)fTempMap->getLength(),
+                 (unsigned long long)need);
+            return;
+        }
+        UInt32 ptop[kNvPtopWords];
+        for (UInt32 i = 0; i < kNvPtopWords; i++) ptop[i] = fTempRegs[(kNvPtopBaseOffset / 4) + i];
+        const UInt32 boot0 = fTempRegs[kNvPmcBoot0Offset / 4];
+        const UInt32 countWord = fTempRegs[kNvPtopCountOffset / 4];
+        const UInt32 tsens = fTempRegs[kNvTsensOffset / 4];
+        const UInt32 rawCount = countWord & 0xffu;
+        const UInt32 sweepN = rawCount <= kNvPtopSweepMax ? rawCount : kNvPtopSweepMax;
+        UInt32 sweep[kNvPtopSweepMax];
+        for (UInt32 i = 0; i < kNvPtopSweepMax; i++)
+            sweep[i] = i < sweepN ? fTempRegs[(kNvPtopSweepOffset / 4) + i] : 0;
+        const UInt32 meta[4] = { boot0, countWord, tsens, sweepN };
+        UInt32 extra[kNvPtopExtraWords];
+        for (UInt32 i = 0; i < kNvPtopExtraWords; i++) extra[i] = fTempRegs[kNvPtopExtraOffsets[i] / 4];
+        if (fPtopRefresh > 0 &&
+            memcmp(ptop, fPtopWordsLast, sizeof ptop) == 0 &&
+            memcmp(meta, fPtopMetaLast, sizeof meta) == 0 &&
+            memcmp(sweep, fPtopSweepLast, sizeof sweep) == 0 &&
+            memcmp(extra, fPtopExtraLast, sizeof extra) == 0)
+            return;
+        fPtopRefresh++;
+        memcpy(fPtopWordsLast, ptop, sizeof ptop);
+        memcpy(fPtopMetaLast, meta, sizeof meta);
+        memcpy(fPtopSweepLast, sweep, sizeof sweep);
+        memcpy(fPtopExtraLast, extra, sizeof extra);
+        OSData *d = OSData::withBytes(ptop, sizeof ptop);
+        if (d) { setProperty("PTOPDump", d); d->release(); }
+        OSData *m = OSData::withBytes(meta, sizeof meta);
+        if (m) { setProperty("PTOPDumpMeta", m); m->release(); }
+        OSData *s = OSData::withBytes(sweep, sizeof sweep);
+        if (s) { setProperty("PTOPSweep", s); s->release(); }
+        OSData *e = OSData::withBytes(extra, sizeof extra);
+        if (e) { setProperty("PTOPExtra", e); e->release(); }
+        setProperty("PTOPDumpVersion", 3ULL, 32);
+        setProperty("PTOPRefreshCount", (UInt64)fPtopRefresh, 32);
+        unsigned nz = 0;
+        for (UInt32 i = 0; i < kNvPtopWords; i++)
+            if (ptop[i] != 0 && ptop[i] != 0xffffffffu) nz++;
+        ALOG("ptop dump: #%u boot0=0x%08x reg2004=0x%08x rawcount=%u sweepN=%u tsens=0x%08x nonzero=%u",
+             fPtopRefresh, boot0, countWord, rawCount, sweepN, tsens, nz);
+        ALOG("ptop extra: #%u pmc_enable=0x%08x fuse21c04=0x%08x env22400=0x%08x env22404=0x%08x "
+             "env22408=0x%08x env2240c=0x%08x env22410=0x%08x ptop224fc=0x%08x",
+             fPtopRefresh, extra[0], extra[1], extra[2], extra[3], extra[4], extra[5], extra[6], extra[7]);
+    }
+
     void sampleTemperature() {
         if (!fTempRegs) {
             fTempMap = fPCI->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0, 0);
@@ -1051,6 +1157,7 @@ public:
             fTempRegs = (volatile UInt32 *)fTempMap->getVirtualAddress();
             if (!fTempRegs) { ALOG("temperature: BAR0 has no virtual address -- giving up"); return; }
         }
+        refreshPtopRegisters();
         UInt32 raw = fTempRegs[kNvTsensOffset / 4];
         unsigned val = (raw & kNvTsensValueMask) >> 8;
         // A GPU in a low power state can answer 0xffffffff, and 0 means the sensor has not been

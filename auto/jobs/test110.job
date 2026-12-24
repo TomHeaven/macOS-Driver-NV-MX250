@@ -1,0 +1,19 @@
+JOB_ID="test110"
+JOB_MODE="kext"
+JOB_BUILD='bash scripts/build_nvaccel_auto.sh'
+JOB_KEXT="NVAccel"
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=1
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0; bash scripts/ptop_dump_test.sh || rc=1; bash scripts/core_regression_test.sh || rc=1; bash scripts/status_docs_test.sh || rc=1; exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="test110 (NVAccel + AuxKC + reboot; only driver change is a read-only diagnostic): read the real PTOP registers that decide 387 GP100HAL FIFO engine presence (test109: NVDEC presence=1 iff 0xf7a37 builds engine table entry from PTOP 0x22700+4*i matching T3[11] type 0x10/0x8f99e100; historical test46/47 imply presence=0). Change (kexts/NVRM/accel/nvrm-accel.cpp, backup tmp/nvrm-accel.cpp.pre-test110): dumpPtopRegisters() called once on the existing 5 s temperature timer tick through the existing BAR0 map (same map as TSENS): reads 0x22700..0x227fc (64 u32), 0x2004 (count register, low byte <=16 precondition), 0x2390..0x23cc (floor-sweep count=min(lowbyte(0x2004),16)), PMC_BOOT_0 0x00000, TSENS 0x20460; publishes ioreg OSData PTOPDump/PTOPDumpMeta/PTOPSweep + PTOPDumpVersion=1 and logs 'ptop dump: ...'; skips if BAR0 map < 0x22800. No RM call/escape/IOConnect, no object graph, no register writes. Local build PASS 0 warnings: staged NVAccel sha256 5233207808633a89053a813df593c6f83156f40531a91abe61890be591d0827a. New scripts/ptop_dump_test.sh (inflight marker auto/state/ptop_dump_inflight): staged/known-good NVAccel sha, codesign, markers, no new panic, wait for PTOPDump in ioreg, validate lengths/meta/foo regs/TSENS/PTOP, emulate 0xf7a37+0xfcebc over the 64 words against GP108 T3 0x197d10 (15 entries), print all raw words + T3-matched engineIds + 'ANSWER: ... NVDEC present=YES/NO, NVENC present=YES/NO' (INFO), write RES/ptop_dump.json; PASS gates dump validity + NVAccel live health (headless=1, Temperature(C) published). core_regression_test.sh + status_docs_test.sh accept auto/staging/kexts/NVAccel.sha256 when present (known-good manifest still has pre-install NVAccel). Docs: TODO §0+§59, NVCODEC_REPORT §0+§4, NVIDIA_CAPABILITIES, roadmap s10, AGENT_NOTES; local fixture tmp/test110_diag/fake_ioreg.txt verified decode. Test cmd: ptop_dump_test.sh + core_regression_test.sh + status_docs_test.sh. Expected: PTOPDump present, ptop_dump_test RESULT OK with real PTOP values/answer, core_regression PASS, status_docs PASS; PASS relaunches iterate to decide NVDEC enablement or alternative path (and re-confirm NVENC absence at PTOP level)."

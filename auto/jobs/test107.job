@@ -1,0 +1,19 @@
+JOB_ID="test107"
+JOB_MODE="custom"
+JOB_BUILD=''
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0; bash scripts/nvcodec_survey_test.sh || rc=1; bash scripts/status_docs_test.sh || rc=1; exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=0
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test107 (inline, no reboot, test/doc-only, resumes auto agent): read-only static analysis of the 387 engine-presence gate / OBJGPU child map / classDB removal chain (no RM client/IOConnect/GPU access; honors test103/test104 panic red lines). Extended scripts/nvcodec_survey.py with section 11 (33 new byte-level assertions; 86 -> 119 total). Verified findings (all encoded as checks; details tmp/test107_diag/PRESENCE_PATH.md): (1) pGpu+0x2030 = OBJBUS child (class 0xcc4c31, size 0xa40, class_def 0x611f20) via OBJGPU child table 0x629598 (stride 0x18; 0x2088=OBJBSP 0x8f99e1, 0x2050=OBJGR 0xb0940a, 0x2020=OBJDISP 0xd1755e, 0x20e8=OBJCE 0x793ceb, 0x2138=OBJMSENC 0xe97b6c, 0x21a0=OBJSEC2 0x28c408, 0x2078=0x718b3d; 610 g_eng_desc_nvoc.h class-id cross-check; OBJGPU class_def 0x612fc8 size 0x2cb8 class 0x7ef3cb). (2) engstateIsPresent = resman 0x226ace (OBJENGSTATE metadata slot +0x128 via 0x29326a): calls OBJBUS+0x5e0(pGpu, bus, pEngstate+0x134 engDesc), caches missing at +0x130=1; GP108 gated by 0x2610b7 (rmcfg comparator *0x150 field 0x20 = GF117-or-better), disabling unconditional presence of classes 0x718b3d/0x8f99e1/0xa93b67; rmcfg_IsGP100/IsGP108 = field 0x37/0x3d via *0x148; RmDisableBspLoad=1 only short-circuits bspStatePreInit, not this gate. (3) Delete path: OBJGPU slot +0x1b0 = 0x151c0b calls +0x1c8 (0x762fe delete-by-engineId), scrubs 4 engine tables to sentinel 0xb33b1500, calls +0x200 (0x1545b4). (4) GP100HAL BUS iface setup: builder 0xc67e -> 11-record table 0x18b730; record[8]={cond 0x17ceb8=0xffffffff02080000, 1, 0xcf06}; 0xcf06 default branch on GP108 stores +0x5d8=0xb5301/+0x5e0=0xb52db/+0x5e8=0xb5378; GP100HAL 0x1565bc queries GR/0x7efdd00/NVENC/NVDEC via OBJBUS+0x5e0. (5) Open tension: 0xb52db forces edx=1 (drops engDesc) and 0xb5301 only does readReg/writeReg RMW on 0x616124+(bus+0x620<<11) bit0 — cannot be per-engine presence; next round resolves cond/consumer of 0xc67e and true OBJBUS+0x5e0 writer (static only). Changed files (test/docs only, release-safe): scripts/nvcodec_survey.py (new §11/helpers), docs auto/TODO.md (§0 progress + §56), auto/NVCODEC_REPORT.md (§0 + §4), NVIDIA_CAPABILITIES.md, auto/roadmap.json (s10 detail/evidence, updated 2026-12-25), auto/state/AGENT_NOTES.md; new tmp/test107_diag/PRESENCE_PATH.md; auto/jobs/test107.job. No driver/plugin/kext/EFI changes. Local dry-run: RES=tmp/test107_diag/dryrun bash scripts/nvcodec_survey_test.sh -> 119/119 PASS, 0 FAIL, RESULT OK; status_docs_test.sh dry-run RESULT OK. Test cmd runs nvcodec_survey_test.sh then status_docs_test.sh. Expected: 119/119 survey PASS + status_docs PASS, RESULT OK; PASS relaunches iterate loop to resolve the BUS iface setup condition/consumer and OBJBUS+0x5e0 real implementation."

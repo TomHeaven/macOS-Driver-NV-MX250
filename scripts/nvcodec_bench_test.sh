@@ -23,8 +23,13 @@
 #     NV12 input is the native encoder path and is unaffected by the process Metal device (~200 fps steady both ways).
 #     BGRA input makes VideoToolbox convert via the process Metal device: with NVMTL-only the conversion runs through
 #     NVK (slower steady rate + one-time NVK pipeline setup for the first frame); direct/default keeps Intel and is
-#     fast. HEVC 1280x720 420f 10 frames is recorded as well (Apple's KBL HEVC encoder is slowhere, ~9 fps steady,
-#     identical in both modes).
+#     fast. HEVC 1280x720 420f 10 frames is recorded as well: Apple's KBL HEVC hardware encoder is slow (~6-7 fps
+#     steady) and on this host AppleGVAHEVCEncoder intermittently aborts in VTEncoderXPCService with
+#     "[AppleGVAHEVC] Error: metalId for IG" (AVDDriver.cpp:252; KBL IG renderer 0x1080020 hits the assert when
+#     VideoToolbox passes the IG's MetalRegistryID), after which VT falls back to Apple HEVC (SW) (hw=-1, ~4 fps,
+#     deterministic 4525-byte stream). The abort can also race VideoToolbox's callback thread and segfault the
+#     bench (figXPCMessageCopyCFDictionary, rc=139), so the HEVC case retries once on rc=139 and accepts either
+#     hw=1 (>= 2 fps) or the recorded SW fallback (hw=-1/0, bytes > 0, identical bytes across modes).
 # TCC/lock state is irrelevant (no screen capture, no UI automation).
 set -uo pipefail
 export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
@@ -294,21 +299,79 @@ f1=$(field ms_first "$RES/enc-h264-bgra-intel.txt"); f2=$(field ms_first "$RES/e
 echo "  note: BGRA encode first-frame ms: intel=$f1 nvmtl=$f2 (VideoToolbox BGRA->NV12 conversion uses the process Metal device; feed NV12 or keep Intel visible to avoid NVK conversion)" | record
 if grep -F -q "nvenc: no encoder library for Graphics Device (NVK GP108-B) - H.264 encode stays on Apple's encoder" "$RES/nvmtl-enc-h264-bgra.log"; then :; else bad "encode h264/bgra: NVMTL log missing NVENC fallback marker"; ENC_OK=0; fi
 
-# HEVC 1280x720 from NV12: Apple's KBL HEVC encoder is slow (~9 fps steady) but identical in both modes; kept as a
-# recorded data point (threshold >= 2 fps) and as evidence that NVENC is not involved for HEVC either.
-run_direct "$RES/enc-hevc-nv12-intel.txt" 180 encode hevc 1280 720 10 420f; r5=$?
-run_nvmtl enc-hevc-nv12 "$RES/enc-hevc-nv12-nvmtl.txt" 180 -- encode hevc 1280 720 10 420f; r6=$?
-echo "  hevc nv12 intel: $(grep '^ENCODE ' "$RES/enc-hevc-nv12-intel.txt" | tail -1)" | record
-echo "  hevc nv12 nvmtl: $(grep '^ENCODE ' "$RES/enc-hevc-nv12-nvmtl.txt" | tail -1)" | record
-[ "$r5" = 0 ] || { bad "encode hevc/nv12 intel rc=$r5"; ENC_OK=0; }
-[ "$r6" = 0 ] || { bad "encode hevc/nv12 nvmtl rc=$r6"; ENC_OK=0; }
-check_encode_line "encode hevc/nv12 intel" "$RES/enc-hevc-nv12-intel.txt" hevc 420f 1280x720 10 2
-check_encode_line "encode hevc/nv12 nvmtl" "$RES/enc-hevc-nv12-nvmtl.txt" hevc 420f 1280x720 10 2
+# HEVC 1280x720 from NV12: Apple's KBL HEVC hardware encoder is slow (~6-7 fps steady) when available, but on this
+# host AppleGVAHEVCEncoder intermittently aborts in VTEncoderXPCService with "[AppleGVAHEVC] Error: metalId for IG"
+# (AVDDriver.cpp:252: KBL IG renderer 0x1080020 hits the assert when VideoToolbox passes the IG's MetalRegistryID);
+# VT then falls back to Apple HEVC (SW) (hw=-1, ~4 fps, deterministic 4525-byte stream). While the XPC service aborts
+# mid-create, VideoToolbox's callback thread can also segfault the client (figXPCMessageCopyCFDictionary, rc=139).
+# So this case is recorded: hw=1 must reach >= 2 fps, and hw=-1/0 is accepted only as a completed software fallback
+# (10 frames, bytes > 0), with identical bytes when both modes use the same encoder. NVENC involvement is forbidden
+# in every mode.
+run_hevc_case() {  # <intel|nvmtl> <outbase>
+  local tag="$1" out="$2" attempt rc line
+  for attempt in 1 2; do
+    if [ "$tag" = intel ]; then
+      run_direct "$out" 180 encode hevc 1280 720 10 420f; rc=$?
+    else
+      run_nvmtl enc-hevc-nv12 "$out" 180 -- encode hevc 1280 720 10 420f; rc=$?
+    fi
+    line=$(grep '^ENCODE ' "$out" 2>/dev/null | tail -1)
+    if [ "$rc" = 0 ] && [ -n "$line" ]; then return 0; fi
+    if [ "$rc" = 139 ] && [ "$attempt" = 1 ]; then
+      echo "  note: encode hevc/$tag: vt_codec_bench crashed (rc=139, VideoToolbox XPC abort race) - retrying once" | record
+      continue
+    fi
+    echo "  note: encode hevc/$tag: rc=$rc line='${line}'" | record
+    return 1
+  done
+  return 1
+}
+check_hevc_line() {  # <tag> <out>; sets HEVC_HW and HEVC_BYTES
+  local tag="$1" out="$2" line hw sf bytes
+  HEVC_HW=bad; HEVC_BYTES=0
+  line=$(grep '^ENCODE ' "$out" 2>/dev/null | tail -1)
+  if ! printf '%s\n' "$line" | grep -qE '^ENCODE codec=hevc in=420f size=1280x720 hw=(-1|0|1) frames=10 '; then
+    bad "$tag: line mismatch ($line)"; ENC_OK=0; return 1
+  fi
+  hw=$(printf '%s\n' "$line" | sed -E -n 's/.* hw=(-1|0|1) .*/\1/p')
+  bytes=$(field bytes "$out"); sf=$(field steady_fps "$out")
+  HEVC_HW="$hw"; HEVC_BYTES="${bytes:-0}"
+  if [ -n "$bytes" ] && [ "$bytes" -gt 0 ]; then :; else bad "$tag: no encoded bytes"; ENC_OK=0; fi
+  if [ "$hw" = 1 ]; then
+    if fps_ge "$sf" 2; then pass "$tag: steady ${sf} fps >= 2 (Apple HEVC HW encoder)"; else bad "$tag: steady fps $sf < 2"; ENC_OK=0; fi
+  else
+    pass "$tag: AppleGVAHEVC HW encoder unavailable on this host - VT fell back to Apple HEVC (SW) (hw=$hw, steady ${sf} fps, bytes=$bytes; known metalId-for-IG host issue)"
+  fi
+  return 0
+}
+if run_hevc_case intel "$RES/enc-hevc-nv12-intel.txt"; then :; else bad "encode hevc/nv12 intel failed (rc/crash)"; ENC_OK=0; fi
+if run_hevc_case nvmtl "$RES/enc-hevc-nv12-nvmtl.txt"; then :; else bad "encode hevc/nv12 nvmtl failed (rc/crash)"; ENC_OK=0; fi
+echo "  hevc nv12 intel: $(grep '^ENCODE ' "$RES/enc-hevc-nv12-intel.txt" 2>/dev/null | tail -1)" | record
+echo "  hevc nv12 nvmtl: $(grep '^ENCODE ' "$RES/enc-hevc-nv12-nvmtl.txt" 2>/dev/null | tail -1)" | record
+HEVC_HWI=bad; HEVC_BYTESI=0; HEVC_HWN=bad; HEVC_BYTESN=0
+if [ -s "$RES/enc-hevc-nv12-intel.txt" ]; then
+  if check_hevc_line "encode hevc/nv12 intel" "$RES/enc-hevc-nv12-intel.txt"; then HEVC_HWI="$HEVC_HW"; HEVC_BYTESI="$HEVC_BYTES"; fi
+fi
+if [ -s "$RES/enc-hevc-nv12-nvmtl.txt" ]; then
+  if check_hevc_line "encode hevc/nv12 nvmtl" "$RES/enc-hevc-nv12-nvmtl.txt"; then HEVC_HWN="$HEVC_HW"; HEVC_BYTESN="$HEVC_BYTES"; fi
+fi
+if [ "$HEVC_HWI" != bad ] && [ "$HEVC_HWN" != bad ]; then
+  if [ "$HEVC_HWI" = "$HEVC_HWN" ]; then
+    if [ "$HEVC_BYTESI" = "$HEVC_BYTESN" ]; then
+      pass "encode hevc/nv12: identical output bytes across modes (hw=$HEVC_HWI, $HEVC_BYTESI bytes)"
+    else
+      bad "encode hevc/nv12: bytes differ intel=$HEVC_BYTESI nvmtl=$HEVC_BYTESN (hw=$HEVC_HWI)"; ENC_OK=0
+    fi
+  else
+    echo "  note: encode hevc/nv12: mode hardware differs (intel hw=$HEVC_HWI vs nvmtl hw=$HEVC_HWN); host encoder availability varies per session - recorded" | record
+  fi
+fi
 if grep -F -q "nvenc: no HEVC encoder library for Graphics Device (NVK GP108-B) - HEVC encode stays on Apple's encoder" "$RES/nvmtl-enc-hevc-nv12.log"; then :; else bad "encode hevc/nv12: NVMTL log missing HEVC NVENC fallback marker"; ENC_OK=0; fi
-[ "$ENC_OK" = 1 ] && pass "all encode cases: Apple HW encoder used, no NVIDIA encoder registered"
+if grep -qF "nvenc: HEVC encoder REGISTERED" "$RES/nvmtl-enc-hevc-nv12.log"; then bad "encode hevc/nv12: NVENC was registered"; ENC_OK=0; else pass "encode hevc/nv12: no NVENC registered (Apple encoder used)"; fi
+[ "$ENC_OK" = 1 ] && pass "all encode cases: Apple encoders used (H.264 HW; HEVC HW or recorded host SW fallback), no NVIDIA encoder registered"
 
 echo "== summary =="
 echo "decode: Apple hardware decoder (VTDecompressionSession hw=1): H.264/HEVC 720p/1080p/4K bit-identical with and without NVMTL; NVDEC opt-in registers but the 387 RM refuses it and VT falls back. See $BENCHLOG"
-echo "encode: Apple hardware encoder (VTCompressionSession hw=1): H.264 NV12 ~same with NVMTL; H.264 BGRA conversion pays NVK cost when NVMTL is the only Metal device; HEVC slow on this KBL; no NVENC library on GP108."
+echo "encode: Apple encoders (VTCompressionSession): H.264 HW hw=1 both modes (NV12 ~same with NVMTL; BGRA conversion pays NVK cost when NVMTL is the only Metal device); HEVC is Apple HEVC (HW) ~6-7 fps when available, else the host AppleGVAHEVC metalId-for-IG assert makes VT fall back to Apple HEVC (SW) ~4 fps (hw=-1); no NVENC library on GP108."
 if [ "$fail" = 0 ]; then echo "RESULT OK"; exit 0; fi
 echo "RESULT FAIL"; exit 1

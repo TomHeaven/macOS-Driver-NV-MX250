@@ -280,10 +280,10 @@ def main():
         if "slides_seen" not in r:
             print("attempt %d failed rc=%s %s" % (n, r.get("rc"), r.get("stderr", "")), flush=True)
             continue
-        print("attempt %d: seen %d/%d slides (in_order=%s missing=%s dupes=%s) dwell median %s max %s ms, nvmtl errors %s, new_ips %s, alive %s" % (
+        print("attempt %d: seen %d/%d slides (in_order=%s missing=%s dupes=%s) dwell median %s max %s ms, nvmtl errors %s (benign res3 buffer fallbacks %s), new_ips %s, alive %s" % (
             n, len(set(r["slides_seen"])), r["slides_expected"], r["in_order"], r["missing_slides"],
             r["duplicate_slides"], r["dwell_median_ms"], r["dwell_max_ms"], r["nvmtl"].get("errors"),
-            r["new_ips"], r["alive_after_capture"]), flush=True)
+            r["nvmtl"].get("private_buf_sysmem_res3", 0), r["new_ips"], r["alive_after_capture"]), flush=True)
         final = r
         if r["in_order"] and r["nvmtl"].get("errors", 1) == 0 and not r["new_ips"] and \
            r["stderr_stats"]["nvd264"] == 0 and r["stderr_stats"]["start_session_fail"] == 0:

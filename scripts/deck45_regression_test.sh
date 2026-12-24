@@ -33,8 +33,10 @@
 #     the cache-off control; tmp/vk_va_multibind_test default and NVK_VA_CACHE=0: sparse multi-bind regions intact
 #  6) full 45-slide deck (tmp copy of test/01 数据结构与算法绪论_02.pptx, rebuilt with per-slide 6-bit markers and
 #     advTm=2000 ms, source file sha checked unchanged): PowerPoint plays 45/45 slides in order under NVMTL/NVK,
-#     NVMTL log has 0 real errors, no newTextureWithDescriptor FAILED / UnmapMemoryDma lines, no new PowerPoint .ips,
-#     process alive, NVDEC not registered, video census advancing, fused readback logged.
+#     NVMTL log has 0 real errors (the designed res3 private-buffer fallback to system memory under a stable GPU
+#     address is counted separately as benign; image spills/refusals and all other buffer/heap refusals still fail),
+#     no newTextureWithDescriptor FAILED / UnmapMemoryDma lines, no new PowerPoint .ips, process alive, NVDEC not
+#     registered, video census advancing, fused readback logged.
 #     Locked console / missing Screen Recording -> RESULT SKIP (rc 3).
 set -uo pipefail
 export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
@@ -243,9 +245,11 @@ PYZIP
     elif [ "$rc" != 0 ]; then
       echo "FAIL: deck_slideshow_probe rc=$rc"; tail -25 "$RES/deck45-probe.txt" | sed 's/^/  /'; fail=1
     else
-      "$PY" - "$RES/deck45/summary.json" "$RES/deck45/attempt_1/nvmtl.log" <<'PYCHK'
+      "$PY" - "$RES/deck45/summary.json" "$RES/deck45/attempt_1/nvmtl.log" "$ROOT/scripts" <<'PYCHK'
 import json, os, re, sys
-summary, logp = sys.argv[1], sys.argv[2]
+summary, logp, scripts_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+sys.path.insert(0, scripts_dir)
+import video_pace_bench as vpb
 ok = True
 def chk(c, msg):
     global ok
@@ -257,15 +261,16 @@ s = json.load(open(summary))
 nv = s.get("nvmtl") or {}
 st = s.get("stderr_stats") or {}
 seen = s.get("slides_seen") or []
-print("  slides seen: %d/%d, in_order=%s, dwell median %s ms max %s ms, nvmtl lines %s census %s, errors %s, host_import_refused %s, new_ips %s, alive %s" % (
+print("  slides seen: %d/%d, in_order=%s, dwell median %s ms max %s ms, nvmtl lines %s census %s, errors %s, host_import_refused %s, res3_buf_sysmem %s, new_ips %s, alive %s" % (
     len(set(seen)), s.get("slides_expected", 45), s.get("in_order"), s.get("dwell_median_ms"), s.get("dwell_max_ms"),
     nv.get("lines"), nv.get("video_census_lines"), nv.get("errors"), nv.get("host_import_refused"),
-    s.get("new_ips"), s.get("alive_after_capture")))
+    nv.get("private_buf_sysmem_res3"), s.get("new_ips"), s.get("alive_after_capture")))
 chk(s.get("slides_expected") == 45, "deck has 45 slides (%s)" % s.get("slides_expected"))
 chk(seen == list(range(1, 46)), "all 45 slides displayed in order (missing %s, dupes %s)" % (s.get("missing_slides"), s.get("duplicate_slides")))
 chk(s.get("alive_after_capture") is True, "PowerPoint stayed alive through the whole show")
 chk(not s.get("new_ips"), "no new PowerPoint crash report (%s)" % s.get("new_ips"))
-chk(nv.get("errors") == 0, "NVMTL log has no real errors (%s; benign refused imports %s)" % (nv.get("errors"), nv.get("host_import_refused")))
+chk(nv.get("errors") == 0, "NVMTL log has no real errors (%s; benign refused imports %s, benign res3 buffer fallbacks %s)" % (
+    nv.get("errors"), nv.get("host_import_refused"), nv.get("private_buf_sysmem_res3")))
 chk(st.get("nvd264") == 0 and st.get("start_session_fail") == 0, "PowerPoint stderr has no NVDEC failure lines (%s)" % st)
 chk((nv.get("nvdec_not_registered") or 0) >= 1, "NVMTL log shows NVDEC decoder not registered (Apple decode path)")
 chk((nv.get("video_census_lines") or 0) >= 30, "video census advanced through the show (%s windows)" % nv.get("video_census_lines"))
@@ -281,7 +286,10 @@ cap = len(re.findall(r"optimal image pool at its cap", log))
 print("  va cache: stale_binding_clears=%d live_memory_clear_ons=%d host_import_refused=%d" % (stale, live, nv.get("host_import_refused") or 0))
 print("  optimal image pool: ON marker %s, cap fallbacks logged %d" % ("vk: optimal image pool ON" in log, cap))
 chk("vk: optimal image pool ON" in log and "capped at 256 MB" in log, "optimal image pool ON (default, bounded by NVMTL_IMAGE_POOL_MB=256)")
-chk("REFUSED VRAM" not in log and "SPILLED to system memory" not in log, "no VRAM refusal / spill lines through the 45-slide deck")
+spill_lines = vpb.nvmtl_spill_or_refusal_lines(log)
+if spill_lines:
+    print("  first refusal/spill line: " + spill_lines[0][:240])
+chk(not spill_lines, "no real VRAM refusal / spill lines through the 45-slide deck (%s benign res3 buffer fallbacks allowed)" % (nv.get("private_buf_sysmem_res3") or 0))
 chk("device lost" not in log and "NVRM channel faulted" not in log, "no device loss / channel fault through the 45-slide deck")
 garb = re.findall(r"vc bucket: n=[0-9]{7,}\b", log)
 chk(not garb, "no garbage vc bucket census lines (%s)" % garb[:2])

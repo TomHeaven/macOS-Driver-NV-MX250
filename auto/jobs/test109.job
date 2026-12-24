@@ -1,0 +1,19 @@
+JOB_ID="test109"
+JOB_MODE="custom"
+JOB_BUILD=''
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0; bash scripts/nvcodec_survey_test.sh || rc=1; bash scripts/status_docs_test.sh || rc=1; exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=0
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test109 (inline, no reboot, test/doc-only, resumes auto agent): read-only static analysis resolving the 387 engine-presence chain (no RM client/IOConnect/GPU access; honors test103/test104 panic red lines). Extended scripts/nvcodec_survey.py with section 13 (40 new byte-level assertions; total 141 -> 181; local dry-run 181/181 PASS RESULT OK). Verified findings (details tmp/test109_diag/PRESENCE_CHAIN.md): (1) OBJBUS embeds HAL BUS iface at obj+0x2d8 (ctor 0x26460b lea 0x2646f1/call *32@0x2646fb), so resman engstateIsPresent 0x226ace *(pGpu+0x2030)+0x5e0 = BUS iface slot 0x308 = blob 0x184b80+0x308 = HAL 0x306fe; test108 high-slot mystery resolved. (2) 0x306fe -> pGpu->0x528=0x14fdaa *(pGpu+0x2168)=OBJFIFO (cid 0xb02365, class_def 0x612ad0) -> FIFO iface 0x498 (arch idx19 GP108 setup 0x18e1e -> 0x12624 copies blob 0x188658 0x9d8) slot 0xcb0 = blob+0x818 = 0xfcb6a; 0xfcb6a scans desc table (stride 24, engineId@+4) from obj+0x828 then calls obj+0xa20=0xf69a2 scanning 48-byte engine table built by obj+0x820=0xf7a37; found => present=1; else 0x56 -> default branch pGpu->0x218=0x151b17 HalModule scan. (3) FIFO statePreInit 0x137e8c (slot 0x428) reads ipVersion getter 0xfceb1 (blob+0x7c8=obj+0xc60) = 0x04000000 and calls resman override runner 0x163cdc with builder 0x84c1 (blob+0x998=obj+0xe30); table 0x189030 = 11 records {cond_ptr, nrange=1, fn}, inclusive u32 range [lo,0xffffffff], cumulative fn application, validator 0xa3e0. GP108 applies records 0..8: final obj+0x820=0xf7a37 (0x9c56), obj+0x828=0xfce9b (0xa3ae -> T3 0x197d10 count 15; T3[11]=NVDEC type 0x10/0x8f99e100), obj+0xa20=0xf69a2 (0x853c), obj+0x760=0xfe782, obj+0x940=0xfc08c, obj+0x7f8=GOT _fifoEnablePBDMA_STUB. (4) 0xf7a37 reads PTOP regs 0x22700+4*i (i<64) via pGpu->0x378 and matches to T3 via 0xfcebc; 0xfe597 caches PTOP count from reg 0x2004 low byte; NVDEC presence depends on runtime PTOP enumeration; historical test46/47 imply presence=0. Next: reviewed read-only PTOP dump design (tmp/test109_diag/PRESENCE_CHAIN.md). Changed files (test/docs only): scripts/nvcodec_survey.py, auto/TODO.md (§0+§58), auto/NVCODEC_REPORT.md (§0+§4), NVIDIA_CAPABILITIES.md, auto/roadmap.json (s10), auto/state/AGENT_NOTES.md; new tmp/test109_diag/PRESENCE_CHAIN.md, tmp/test109_diag/sim_override.py, auto/jobs/test109.job. No driver/plugin/kext/EFI changes. Local dry-run: RES=tmp/test109_diag/dryrun bash scripts/nvcodec_survey_test.sh -> 181/181 PASS RESULT OK; status_docs_test.sh PASS. Test cmd runs nvcodec_survey_test.sh then status_docs_test.sh. Expected: 181/181 survey PASS + status_docs PASS, RESULT OK; PASS relaunches iterate loop to design a reviewed read-only PTOP 0x22700..0x227ff dump."

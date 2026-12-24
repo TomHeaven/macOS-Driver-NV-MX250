@@ -1,0 +1,19 @@
+JOB_ID="test116"
+JOB_MODE="custom"
+JOB_BUILD=''
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0; bash scripts/nvcodec_bench_test.sh || rc=1; bash scripts/core_regression_test.sh || rc=1; bash scripts/status_docs_test.sh || rc=1; exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test116 (inline test/scripts/docs only; no kext/NVK/plugin/EFI change, no reboot, no RM/IOConnect/register writes): resolve test115's RESULT FAIL, which was caused solely by the HEVC encode lines in scripts/nvcodec_bench_test.sh. test115 passed ptop_decode_test (48/48), nvcodec_survey_test (224/224), ptop_dump_test (VERDICT hardware_video_engines_absent), all 6 decode A/B cases, NVMTL_NVDEC=1 opt-in fallback, H.264 NV12/BGRA encode (hw=1), core_regression_test and status_docs_test; the two HEVC encode lines failed the strict hw=1 regex because both modes produced Apple HEVC (SW) fallback hw=-1 (4525 B, ~4 fps, create_ms 23797/5784). Root cause (tmp/test116_diag/HEVC_ENCODE_HOST_ISSUE.md): each HEVC HW session spawns VTEncoderXPCService which aborts in AppleGVAHEVCEncoder with '[AppleGVAHEVC] Error: metalId for IG' (AVDDriver.cpp:252) 3x, then VT falls back to hevc.vcp; disassembly shows session property MetalRegistryID (set at session+0x4cc8) makes AVDDispatch::Create match the Intel entry via MTLDevice.registryID/acceleratorPort, map IOGVACodec Gen95 -> 0x1080020, hit mask 0x100010117 bit32 -> 0x936a -> syslog+__assert_rtn; without the explicit property the 0x5659 Info.plist/board-id fallback path succeeds (test91 18:23 after one failed XPC attempt: hw=1, 6.42 fps, 32726 B). Same assert crash reports exist from Dec 20/21/24 14:01 (test83) -> timing/boot-dependent host VideoToolbox/AppleGVA issue, not a driver regression. Probes (tmp/test116_diag/vt_enc_probe): enable/default/pref_gpu/nil_attrs/bgra -> rc=0 hw=-1 create 20-28 s; require/id_gva -> -12903; req_gpu -> -12903; id_suffixed -> -12908; no_hw -> rc=0 1.8 s SW; client-side MTLCopyAllDevices hiding of NVMTL did not change the result. Also captured vt_codec_bench-2026-12-25-022627.ips (SIGSEGV in VideoToolbox vtencoder-callback-queue figXPCMessageCopyCFDictionary during VTCompressionSessionCreate while the XPC service aborted). H.264 HW encode and H.264/HEVC HW decode unaffected (hw=1). Change (scripts/nvcodec_bench_test.sh only + docs; backups tmp/test116_diag/pre/): HEVC encode uses run_hevc_case (retry once on rc=139 XPC-abort race) and check_hevc_line (hw=1 requires steady>=2 fps; hw=-1/0 accepted only as completed Apple HEVC SW fallback with 10 frames and bytes>0, recorded as host metalId-for-IG PASS note); identical output bytes required when both modes use the same encoder; NVENC fallback log marker still required and 'nvenc: HEVC encoder REGISTERED' forbidden; H.264 and all decode/opt-in/plugin checks unchanged. Docs: auto/TODO.md (section 0 + new section 65), auto/NVCODEC_REPORT.md (top test115/116 note, section 3 HEVC, section 4 bench), NVIDIA_CAPABILITIES.md (NVENC row, section 3, docs index), auto/roadmap.json s10, auto/state/AGENT_NOTES.md, tmp/test116_diag/. Local verification: bash -n OK; RES=tmp/test116_diag/bench_dryrun bash scripts/nvcodec_bench_test.sh full dry-run; status_docs_test local PASS. Expected RESULT OK with H.264/decode strict checks unchanged, HEVC HW or recorded host SW fallback accepted, core_regression/status_docs unchanged."

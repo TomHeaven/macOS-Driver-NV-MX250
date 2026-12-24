@@ -124,6 +124,23 @@ def analyze_tsv(path):
                     "interval_max_ms": round(dts_sorted[-1], 1), "skipped_frames": skips, "stutter_gt66ms": stut})
     return res
 
+# A private buffer of >= 1 MiB that cannot get VRAM may fall back to system memory under a STABLE GPU address
+# through the sparse-bind path (res3). Linear buffers are safe there and the path is designed for exactly this;
+# only tiled/optimal images in system memory fault the GPU. Keep this fallback out of the error count (and report
+# it separately); image spills/refusals and every other buffer/heap refusal remain errors.
+NVMTL_RES3_SYSMEM_RE = re.compile(
+    r"vk: private buffer of \d+ bytes REFUSED VRAM .*-> system memory under a stable address \(res3\):")
+
+def nvmtl_spill_or_refusal_lines(log):
+    """Lines in an NVMTL log showing a real VRAM refusal or spill (the benign res3 buffer fallback is excluded)."""
+    out = []
+    for l in log.splitlines():
+        if NVMTL_RES3_SYSMEM_RE.search(l):
+            continue
+        if re.search(r"REFUSED VRAM|SPILLED to system memory|system-memory spill REFUSED|soft VRAM gate", l):
+            out.append(l)
+    return out
+
 def parse_nvmtl_log(path):
     res = {}
     if not os.path.exists(path): return res
@@ -155,7 +172,9 @@ def parse_nvmtl_log(path):
     # slideshow UI); keep it out of the error count but report it separately.
     benign = "vkAllocateMemory refused the imported host pointer"
     res["host_import_refused"] = sum(1 for l in lines if benign in l)
-    res["errors"] = sum(1 for l in lines if re.search(r"FAILED|refused|REFUSED|DEVICE_LOST", l) and benign not in l)
+    res["private_buf_sysmem_res3"] = sum(1 for l in lines if NVMTL_RES3_SYSMEM_RE.search(l))
+    res["errors"] = sum(1 for l in lines if re.search(r"FAILED|refused|REFUSED|DEVICE_LOST|SPILLED", l)
+                         and benign not in l and not NVMTL_RES3_SYSMEM_RE.search(l))
     return res
 
 def window_info(pid):

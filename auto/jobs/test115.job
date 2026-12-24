@@ -1,0 +1,19 @@
+JOB_ID="test115"
+JOB_MODE="custom"
+JOB_BUILD=''
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0; bash scripts/ptop_decode_test.sh || rc=1; bash scripts/nvcodec_survey_test.sh || rc=1; bash scripts/ptop_dump_test.sh || rc=1; bash scripts/nvcodec_bench_test.sh || rc=1; bash scripts/core_regression_test.sh || rc=1; bash scripts/status_docs_test.sh || rc=1; exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test115 (inline test/docs/scripts only; no kext/NVK/plugin/EFI change, no reboot, no RM/IOConnect/register writes): finalize the re-verification of NVDEC/NVENC hardware availability on the MX250 GP108M (10de:1d52). test114 PASS post-devinit PTOP snapshot (PTOPDumpVersion=3, PTOPRefreshCount=125, reg 0x2004=4, sweep [1,1,0x26,0x58], PTOPExtra: PMC_ENABLE=0x1c6cf1e1, 0x2240c bit1 devinit_done=1, fuse 0x21c04 bit0=1, 0x22410/0x224fc PRI error) decodes to GRAPHICS/CE0-3/SEC2 + SOFTWARE only, identical PTOP words to test113 pre-devinit; no dtype 0x10 NVDEC / 0x0e NVENC. PMC_ENABLE NVDEC/NVENC clock bits are clock gates, not presence (NVENC bits set with no NVENC hardware). Official NVIDIA Video Encode/Decode Support Matrix (fetched 2026-12-25; raw HTML in tmp/test115_diag/web/nv_matrix.html, rows in tmp/test115_diag/nv_matrix_mx250_rows.txt): NVDEC table 'GeForce MX150 > MX330' (MX150/MX230/MX250/MX330, contains MX250) Total # of NVDEC = 0 (0/23 codec cells YES), NVENC table same family Total # of NVENC = 0 (0/12 YES); desktop GP108 GT 1030 Total # of NVDEC = 1 (11/23 YES), NVENC = 0. External corroboration: nvidia-vaapi-driver issue #400 (MX250 lacks NVDEC capabilities altogether; vainfo empty codec list with NVIDIA 580.95.05). Conclusion: MX250 GP108M SKU has NVDEC fused off and no NVENC; GP100HAL static c2b0/0x8f99e1 (shared GT 1030 silicon) vs runtime PTOP absence is SKU fuse; 387 RM presence=0 -> BSP 0x1e -> classDB removes c2b0 is correct behavior; no forced BSP/BIND/class/snapshot; no nv_force_devinit=1; keep NVMTL NVDEC default off. Alternatives: Apple VideoToolbox on Intel UHD 620 (Quick Sync) already active (decode 82-267 fps hw=1; H.264 NV12 encode ~224-239 fps; HEVC KBL HW ~6.4 fps); NVK/Vulkan Video not viable (macOS legacy NVK has_video=false and needs RM NVDEC class; upstream experimental H.264 decode only); direct NVDEC registers not viable. Changes: scripts/ptop_decode.py build_verdict/print_verdict + JSON verdict; scripts/ptop_decode_test.py +6 assertions (42->48); scripts/ptop_dump_test.sh VERDICT info line; scripts/nvcodec_survey.py section 17 +8 assertions (216->224) + infos mx250_verdict; docs auto/NVCODEC_REPORT.md, auto/TODO.md, NVIDIA_CAPABILITIES.md, auto/roadmap.json s10, auto/state/AGENT_NOTES.md; diag tmp/test115_diag/HARDWARE_VERDICT.md; backups tmp/test115_diag/pre/. Local verification: ptop_decode_test 48/48 PASS; survey 224/224 PASS; ptop_decode.py --json auto/results/test114/ptop_dump.json prints VERDICT state=hardware_video_engines_absent NVDEC_ENGINE=ABSENT NVENC_ENGINE=ABSENT devinit_done=YES; bash -n OK. Job test cmd: ptop_decode_test.sh + nvcodec_survey_test.sh + ptop_dump_test.sh + nvcodec_bench_test.sh + core_regression_test.sh + status_docs_test.sh. Expected RESULT OK with refreshed Apple VT decode/encode benchmark and no regression (NVDEC default-off / opt-in fallback / 45-page known-good stack unchanged)."

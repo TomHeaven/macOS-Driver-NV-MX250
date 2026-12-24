@@ -1,0 +1,19 @@
+JOB_ID="test113"
+JOB_MODE="kext"
+JOB_BUILD='bash scripts/build_nvaccel_auto.sh'
+JOB_KEXT="NVAccel"
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=1
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0; bash scripts/ptop_dump_test.sh || rc=1; bash scripts/core_regression_test.sh || rc=1; bash scripts/status_docs_test.sh || rc=1; exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_NOTES="test113 (NVAccel + AuxKC + reboot; read-only diagnostic extension only): settle whether GP108 NVDEC is SKU-fused or missing because devinit/PTOP was not populated, by reading PTOP env + PMC_ENABLE through the existing NVAccel BAR0 map. Static findings (tmp/test113_diag/DEVINIT_GATE.md; survey section 16, 206 -> 216 assertions): resman GPU init 0x61d89 reads boot-arg nv_force_devinit (PE_parse_boot_argn reloc 0x621c2) and calls *(pGpu+0x928)(pGpu,2); pGpu+0x928 is HAL GPU iface (base pGpu+0x628) slot 0x300 = blob 0x1899e0+0x300 = 0x10b733 (not overridden by GP108 setup 0x18f76/base helper 0x128e4), selector 2 reads reg 0x2240c bit1 (sel0 0x22408 bit0, sel1 0x2240c bit0). bit1==0 -> unconditional DevinitInitializeDevice 0x9f3ba; bit1==1 -> only if boot-arg nv_force_devinit != 0. Inside 0x9f3ba PMU branch (pGpu+0xbb5 && *(u32*)(pGpu+0x2878)==4 && *0x6b8) re-reads bit1 at 0x9f8ac and early-outs when 1; other branch 0x9f907 clears bit1 via *(pGpu+0x930)(pGpu,2,0) = iface slot 0x308 = 0x10b7a0 (writeReg slot 0x340) then runs VBIOS-script devinit. VBIOS env helpers 0xca767/0xca7b1 read/write reg 0x2240c bit2; HAL 0x109c8a reads 0x22400 bit16. 610 swref pascal/gp100/dev_boot.h: NV_PMC_ENABLE 0x200 (PFIFO 8, PGRAPH 12, SEC 14, NVDEC 15, CE0/1 6/7, CE2..5 21..24, NVENC0/1 18/19, NVENC2/PDISP 4/30); ga100/dev_top.h marks PTOP DEVICE_INFO2 read-only hardware (R--4A), so the 0x22700 table is not driver-written. Change (kexts/NVRM/accel/nvrm-accel.cpp, backup tmp/nvrm-accel.cpp.pre-test113): dumpPtopRegisters() also reads 8 words PTOPExtra = {0x00200 PMC_ENABLE, 0x21c04 display fuse, 0x22400, 0x22404, 0x22408, 0x2240c, 0x22410, 0x224fc}, publishes PTOPExtra + PTOPDumpVersion=2 and logs 'ptop extra: ...'; no RM/escape/register writes, same one-shot 5 s timer BAR0 read. Local build PASS 0 warnings, codesign ok: staged NVAccel sha256 a79c1a64e4d0993e1f4a78e2f63fdbffef0e12db531f6a210ca71cd7f7a470a4 (308360 B). Scripts: scripts/ptop_decode.py parses/decodes PTOPExtra (devinit_done bit1, vbios_env bit2, env22400 bit16, env22408 bit0, display fuse bit0, PMC bits NVDEC bit15/NVENC bits 18/19 with NVENC2=PMEDIA bit4 alias; JSON extra/extra_words/devinit_done/vbios_env/pmc_enable_nvdec/pmc_enable_nvenc); ptop_decode_test.py 26 -> 34 assertions; ptop_dump_test.sh waits/validates PTOPExtra 8 words and prints ANSWER devinit_done/vbios_env/NVDEC_PMC_ENABLE/NVENC_PMC_ENABLE, PASS requires extra v2 present; scripts/nvcodec_survey.py section 16 (10 byte/file checks, total 216, 216/216 PASS). Docs: TODO section 0+62, NVCODEC_REPORT top+section 4, NVIDIA_CAPABILITIES, roadmap s10, AGENT_NOTES. Test cmd: ptop_dump_test.sh + core_regression_test.sh + status_docs_test.sh. Expected: RESULT OK with real PTOPExtra values + ANSWER; next round interprets devinit_done/NVDEC_PMC_ENABLE to decide guarded reversible USB EFI boot-arg nv_force_devinit=1 experiment or SKU-fused conclusion/alternative path (no forced BSP/BIND)."

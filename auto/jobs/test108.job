@@ -1,0 +1,19 @@
+JOB_ID="test108"
+JOB_MODE="custom"
+JOB_BUILD=''
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0; bash scripts/nvcodec_survey_test.sh || rc=1; bash scripts/status_docs_test.sh || rc=1; exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=0
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test108 (inline, no reboot, test/doc-only, resumes auto agent): read-only static analysis of the 387 HAL arch-iface setup tables, OBJBUS iface identity, and ODB HAL-module registry (no RM client/IOConnect/GPU access; honors test103/test104 panic red lines). Extended scripts/nvcodec_survey.py with section 12 (22 new assertions + otool relocation-symbol checks; total 119 -> 141; local dry-run 141/141 PASS RESULT OK). Verified findings (details tmp/test108_diag/IFACE_MAP.md): (1) GP100HAL registers 7 arch setup tables via registerHalModule (thunks edi 55..61; tables 0x1830f0,0x183398,0x183640,0x1838e8,0x183b90,0x183e38,0x1840e0; 85 x u64 each, alphabetically ordered iface names: bus=4, gpu=27, gr=29, msenc=48, vp=82; mapped via *_HalIfacesSetup_VGPUSTUB fallback calls). (2) OBJBUS iface = arch-index-4: GP108 entry 0x18ac3 -> helper 0x178cd copies blob 0x184b80 (0x490 bytes = 137 method slots 0..0x488, no 0xc67e), calls busHalIfacesSetup_VGPUSTUB on vGPU (pGpu+0xb5c), fills optional slots 0x2a8..0x338 from resman BUS STUB GOTs (0x182100 busCreateP2PMapping_STUB .. 0x182138 busRemoveWmbox_STUB), slot 0x18=0x2fa30; helper max slot 0x338 and never writes +0x5e0. (3) Corrects test107: 0xc67e/0x18b730/0xd635/0xcf06 (+0x5d8=0xb5301, +0x5e0=0xb52db, +0x5e8=0xb5378) belong to arch-index-36 iface (blob 0x18b3a8, GP108 0x19195 clears 8 slots to _iGrp_ipVersions_UNASSIGNED GOT 0x182440; GP100 0x12d8 only copies), NOT OBJBUS; so 0xb52db is not the engstateIsPresent presence query and the test107 tension is resolved. (4) resman ODB HAL-module registry: root init 0x27f31f slots +0x90=0x2e8b0/+0x188=0x2eda1/+0x190=0x2edd5; registerHalModule 0x163ad3 key 0xE803B6; 0x2e8b0 scans 91-entry arch array at +0x1e30 stride 0x10; 0x2edd5 returns the 85-entry table pointer by archId. (5) OBJBUS high slots (>=0x490, incl real +0x5e0) are populated by a second-stage/extension mechanism not yet located (OBJBUS class size 0xa40, ctor 0x26460b calls *(this+0x738), resman calls pGpu+0x2030 slots 0x490..0x6f8); next round traces ODB table-lookup callers / second-stage iface setup (static only). Changed files (test/docs only, release-safe): scripts/nvcodec_survey.py, auto/TODO.md (§0 + §57), auto/NVCODEC_REPORT.md (§0 + §4), NVIDIA_CAPABILITIES.md, auto/roadmap.json (s10, updated 2026-12-25), auto/state/AGENT_NOTES.md; new tmp/test108_diag/IFACE_MAP.md; auto/jobs/test108.job. No driver/plugin/kext/EFI changes. Local dry-run: RES=tmp/test108_diag/dryrun bash scripts/nvcodec_survey_test.sh -> 141/141 PASS RESULT OK; status_docs_test.sh PASS. Test cmd runs nvcodec_survey_test.sh then status_docs_test.sh. Expected: 141/141 survey PASS + status_docs PASS, RESULT OK; PASS relaunches iterate loop to locate the OBJBUS slots >=0x490 writer and the real +0x5e0 engine-presence implementation."
