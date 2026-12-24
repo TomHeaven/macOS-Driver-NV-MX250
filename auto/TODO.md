@@ -2,6 +2,16 @@
 
 > 已解决功能、NVIDIA 能力利用矩阵与遗留问题总览见 [NVIDIA_CAPABILITIES.md](../NVIDIA_CAPABILITIES.md)；视频效率两条线方案见 [VIDEO_EFFICIENCY_PLAN.md](VIDEO_EFFICIENCY_PLAN.md)。
 
+## 0. 下一步主要目标（2026-12-24 用户指定）：NVDEC 硬解 / NVENC 硬编（重新立项）
+> 当前自动化开发的首要目标，优先级高于其他遗留项。历史 test43–47 / test51 / test91 的“不可行/无硬件”结论全部作为**待重新验证的假设**，不得直接据此结案。
+- **目标**：让 NVIDIA MX250（GP108, 10de:1d52）尽可能通过 NVIDIA 硬件完成 H.264/HEVC 解码与编码，并接入 PowerPoint / VideoToolbox / NVMTL；若某项硬件确实不具备或 387 RM 无法加载，必须给出可复现的确定性证据（VBIOS/straps/class DB/RM 日志/寄存器/固件加载/引擎表）并探索替代实现路径。
+- **工作包（按轮推进，每轮最小可验证改动）**：
+  1. **硬件能力与引擎普查**：解析 MX250 VBIOS/straps、387 RM GP100HAL class 表与运行态 classlist、`scripts/nvrml_classprobe`、内核/用户态日志；确认 GP108 实际 NVDEC/NVENC 引擎、class ID、engine ID、固件/BSP 需求（历史记录：GP100HAL 表含 `0xc2b0`，BSP preinit 返回 NOT_SUPPORTED 后 RM 从 classlist 移除该 class/engine；需核实具体 class、engine 与是否可补回）。
+  2. **NVDEC 硬解启用**：定位 BSP preinit 拒绝、engine/class 过滤与 `NVA06F BIND engine 0x13` 失败的具体代码/条件（NVRMLegacy/NVAccel/RM/HAL），研究补 class/engine 注册、BSP/firmware 加载、class 兼容映射或合理绕过；打通插件 `nvdec-vt` / `nvd264` 与 VideoToolbox 桥接（`NVMTL_NVDEC=1`）；若 387 RM 路线的 Pascal NVDEC 确实无法拉起，调研其他可行路径（不同 class 兼容、NVK/Vulkan Video、固件/引擎替代）并做量化对比。
+  3. **NVENC 硬编启用**：核实 GP108 是否有编码硬件/class/固件（历史结论称无 `c2b7` 与 encoder library，需用 VBIOS/class DB/引擎表再次确认）；若存在则暴露 class、补 `nvencvt`/编码库并接入 VideoToolbox；若确实无硬件则保留可复现证明并评估最接近的硬件/软件编码方案。
+  4. **基准、集成与回归**：H.264/HEVC 720p/1080p/4K 解码/编码基准、帧校验、PowerPoint 播放与稳定性回归；每轮更新 `auto/NVCODEC_REPORT.md`、`NVIDIA_CAPABILITIES.md`、`auto/TODO.md`、`auto/roadmap.json`、`auto/state/AGENT_NOTES.md`。
+- **约束**：临时文件放 `tmp/`；不得改内部 EFI；不得改 `scripts/rebuild_auxkc.sh` 绕过 AuxKC；安装/重启走 `auto` + `nvauto-root`；不泄露 `auto/wifi.env`；kext/NVK/插件改动按需 `JOB_REBOOT=1`，纯测试/文档内联；每轮最多提交 1 个 job，`JOB_ACTION="agent"` 保持自动迭代。
+
 ## 1. NVRMLegacy 对象表动态化（test38 后续）— 已完成（test40 验证 PASS；test75 服务级表动态化+诊断，test76 回归断言修正验证 PASS）
 - 现状：test40 源码已实现动态表（test39 轮次）：每连接 `Obj*` 堆表初始 1024，按需倍增至 `kMaxObjs=65536`（24 B/条，最坏 ~1.5 MB），表保持紧凑、循环以 `fObjCount` 为上界；扩容失败返回 `NV_ERR_INSUFFICIENT_RESOURCES` 并记录 `objGrowFails`；`dropObjs` 临时句柄数组小容量用栈 `[64]`、大容量按 `fObjCount` 堆分配，结束后原地压缩；`free()` 释放表。新增 ioreg 聚合诊断 `objCount/objCap/objHighWater/objGrowFails`。`fVirts`/`fDmas` test75 起也改为动态紧凑堆表（256→65536，growFails 计数，`stop()` 释放，无环形淘汰；见 NVIDIA_CAPABILITIES §3#3），`kMaxMaps=4096`、`kMaxHostMem=1024` 维持服务级上限。
 - 验证：test40（kext 安装 + 重启）运行 `scripts/objtable_regression.sh` PASS：vacount 1500/9000 均分配成功（first failure i=0 status=0x0）、ioreg objCap=16384 objHighWater=9002、mtlprobe RESULT OK。test40 记录的遗留 WARN 已在 test75/76 澄清并关闭（详见 §30/§31）：`objCount=134` 是跨所有存活连接的聚合值（基线为其他进程连接对象，`objConns` 可见连接数），回归断言改为 `objCount < objHighWater` + `objConns` 回落并 PASS；`after free all status=0x1f` 是探针 0x50a0 flags 缺 `0x20000` 位（387 RM：`0xa0300` 成功、`0x80100` 返回 0x1f），`scripts/nvrml_vacount.c` 已改用正确 flags 并检查 free 状态。
@@ -79,11 +89,11 @@
   - `plugin/nvmtl_vk.c`（`nvmtl_vk_image_read_host`）：先校验图像落在逻辑分配内，再把导入长度向上取整到 host 对齐（4096）——`IOSurfaceGetAllocSize(3000×2000 BGRA)=24,000,000` 非整页，旧的下取整丢 1536 B 导致该 surface 永远回退 CPU staging；内核 IOSurface 分配拥有最后一页尾部（基址页对齐），与 `image_write_host` 一致。
   - 新测试：`scripts/hostimport_probe.m`（编译为 `tmp/nvmtltest`：newBufferWithBytesNoCopy 零拷贝 compute 读回 + 256²/1024²/3000×2000 IOSurface clear 从自身页读回）、`scripts/hostimport_test.sh`（hostmem_test 回归、nvmtltest + panic-loop 标记、ioreg 计数、12 s PowerPoint telemetry 断言 video census `host==readbacks` 且 `copy<=1 ms`、NVDEC 默认关闭、无 FAILED/REFUSED、16 s barcode pacing 无回退；TCC_SKIP 容忍）。已提交 test53（NVRMLegacy+NVMTLDriver 插件安装+AuxKC+重启，JOB_MAX_BOOTS=2）。
 
-## 3. NVCODEC（视频编码/解码）
-- [x] 结论（test43–47）：387 RM 无 Pascal NVDEC 引擎（GP100HAL class 表有 0xc2b0，但 BSP preinit 拒绝使 RM 移除该 class/engine；alloc 0xc2b0 → 0x22 NV_ERR_INVALID_CLASS，0xc06f BIND engine 0x13 → 0x1f）。nvmtl 仍保留 NVDEC 实现供新 RM；test51 起默认不注册（`NVMTL_NVDEC=1` opt-in，`NVMTL_NO_NVDEC` 强制关闭）。
-- [x] 验证 NVDEC H.264/HEVC 解码链路（387 RM 不可行；test91 对照：`NVMTL_NVDEC=1` 注册成功但 `nvd264: no NVDEC class in classlist` → VideoToolbox 回退 Apple 硬件解码器，60 帧 checksum 与默认一致；基准见 [`NVCODEC_REPORT.md`](NVCODEC_REPORT.md)）。
-- [x] 接入/实现 NVENC 编码（GP108 无 NVENC class，插件无 Pascal encoder library；test91 验证 direct/NVMTL-only 均无 NVIDIA 编码器注册，编码走 Apple H.264/HEVC (HW)；H.264 NV12 ~224–239 fps 稳态，HEVC KBL ~6.4 fps；BGRA 输入在 NVMTL-only 下 VideoToolbox 转换走 NVK 变慢，建议 NV12 或 `--mode default`；保持 Apple 编码器，不计划实现 NVENC）。
-- [x] nvcodec 基准与文档（`auto/NVCODEC_REPORT.md`；工具 `scripts/vt_codec_bench.swift` + 回归 `scripts/nvcodec_bench_test.sh`，test91 inline 验证）。
+## 3. NVCODEC（视频编码/解码）— **重新立项进行中（2026-12-24 用户指定为下一步主要目标，见 §0）**
+- [ ] **重新验证/实现 NVDEC 硬解**：历史 test43–47 结论（387 RM 无 Pascal NVDEC 引擎：GP100HAL class 表有 0xc2b0，但 BSP preinit 拒绝使 RM 移除该 class/engine；alloc 0xc2b0 → 0x22 NV_ERR_INVALID_CLASS，0xc06f BIND engine 0x13 → 0x1f）作为起点重新核查；test51 起默认不注册（`NVMTL_NVDEC=1` opt-in，`NVMTL_NO_NVDEC` 强制关闭）待新方案完成后重新评估默认策略。
+- [ ] **重新验证/实现 NVENC 硬编**：历史 test91 结论 GP108 无 NVENC class、插件无 Pascal encoder library；需用 VBIOS/class DB/引擎表再次确认，若硬件存在则暴露 class 并补 `nvencvt`/编码库，若确实无硬件则给出确定性证明与替代方案。
+- [ ] 历史基准保留：test91（`NVMTL_NVDEC=1` 注册成功但 `nvd264: no NVDEC class in classlist` → VideoToolbox 回退 Apple 硬件解码器，60 帧 checksum 与默认一致；H.264 NV12 ~224–239 fps 稳态，HEVC KBL ~6.4 fps）见 [`NVCODEC_REPORT.md`](NVCODEC_REPORT.md)；工具 `scripts/vt_codec_bench.swift` + 回归 `scripts/nvcodec_bench_test.sh`。
+- [ ] 新方案完成后更新 `auto/NVCODEC_REPORT.md`、`NVIDIA_CAPABILITIES.md`、`auto/TODO.md`、`auto/roadmap.json`。
 
 ## 4. PowerPoint 多屏投影 / 稳定性
 - 45 页 PPTX 已可经 NVMTL/NVK 打开并全屏自动放映（test38；单屏 45/45 页回归 test90/93/94，dwell median ~2.0 s、0 NVMTL 错误、无纹理创建失败）；双屏 HDMI 已在 test37 用演示文稿验证通过（HDMI 全屏第 3 页 + 内屏演示者视图）；45 页文件在 HDMI 重连后的双屏放映仍待外接屏在线（环境限制，不阻塞自动化）。

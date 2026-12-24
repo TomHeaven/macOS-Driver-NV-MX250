@@ -1,5 +1,8 @@
 # NVCODEC 结论与基准报告（GP108 MX250 + 387 legacy RM）
 
+> **2026-12-24 更新（用户指定）**：NVDEC 硬解 / NVENC 硬编已重新列为下一步主要目标（见 `auto/TODO.md` §0）。下面 §1 的“不可用/无硬件”是历史 test43–47/test91 的阶段性结论，现作为待验证假设重新检查；在给出确定性证据或新方案前不要据此结案。
+
+
 > 关联：`auto/TODO.md` §3、`NVIDIA_CAPABILITIES.md` §2（NVDEC/NVENC 行）、`scripts/vt_codec_bench.swift`、`scripts/nvcodec_bench_test.sh`
 > 日期：2026-12-24（test91 轮次）；实测环境：MateBook X Pro 2020 / macOS 15.7.5 / Intel UHD 620 显示 + NVIDIA MX250（GP108，`10de:1d52`，displayless）
 

@@ -4,6 +4,8 @@
 > 系统：macOS 15.7.5（Darwin 24.6.0），Intel iGPU + WindowServer 负责内屏与 HDMI 显示。
 > 驱动栈：NVIDIA 387.10.10.10.40.140 legacy RM → NVRMLegacy → NVAccel（headless IOAccelerator）→ NVMTLDriver.bundle → legacy NVK（`libvulkan_nouveau.dylib`）。
 > 更新时间：2026-12-24。关联文档：[README.md](README.md)、[auto/TODO.md](auto/TODO.md)、[auto/VIDEO_EFFICIENCY_PLAN.md](auto/VIDEO_EFFICIENCY_PLAN.md)。
+>
+> **下一步主要目标（2026-12-24 用户指定）**：NVDEC 硬解 / NVENC 硬编重新立项并作为自动化开发首要目标（`auto/TODO.md` §0）；下文历史“不可行/无硬件”结论需重新验证，若硬件确实不支持则给出确定性证据与替代路径。
 
 ---
 
