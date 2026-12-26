@@ -2323,3 +2323,150 @@
   Driver and automation remain installed; remaining items are external/manual only (HDMI 45-slide dual-screen,
   Geekbench deferred per user, S3 unsupported on legacy 387 RM, Word/Photoshop in the separate settings-app
   direction). No driver/kext/NVK/plugin/EFI changes were made this round.
+
+- test119 (2026-12-26) Geekbench 4 Metal Face Detection fix:
+  Root cause: sum_horizontal/sum_vertical swap threadgroup pointers temp_a/temp_b through cyclic pointer phis.
+  Opaque AIR ptr addrspace(3) params: temp_a had a direct i32 GEP -> Workgroup i32; temp_b had no direct GEP -> default
+  Workgroup i8; resolve_result also parsed `phi ptr addrspace(3)` as Ptr(0) (shortest token run). Nested construction
+  declined `owned OpPhi incoming type does not match`; relooper then bailed `non-spillable-demote` because cyclic pointer
+  phis could not be rematerialized, so sum_horizontal/sum_vertical had no SPIR-V/pipeline and workload 309 scored 0.
+  Changes: (1) native/ir/pointer_pointees.rs recovers real phi/select addrspace from the instruction's parsed type and
+  adds threadgroup_pointer_network_pointees (union-find over phi/select/bitcast/GEP edges) to give every param in a
+  threadgroup pointer network the network's unique access element type (temp_a/temp_b both Workgroup i32);
+  (2) native/relooper.rs cyclic pointer-phi selector lowering: i32 function selector var per phi, swap-safe prelude
+  load of source selectors, static leaf index / selector copy stores, OpSelect over leaf pointers at use;
+  (3) plugin/nvmtl_vk.c enables Vulkan 1.1 variablePointersStorageBuffer + variablePointers (NVK reports both 1);
+  (4) new scripts/build_xlate_auto.sh builds wrapper libnvmtl_translate.dylib offline (CARGO_INCREMENTAL=1 reuses
+  cache), overlays/strips/install_name/codesigns staged bundle, refreshes NVMTLDriver.sha256 + libnvmtl_translate.sha256;
+  (5) new scripts/face_detection_test.sh runs Geekbench CLI workload 309 on NVMTL device 1 and requires score>0,
+  valid=1, all four kernel pipelines, no translate failure/no valid pipeline/device lost/fault.
+  Local translator CLI: sum_horizontal 3868 B + sum_vertical 4468 B now PASS spirv-val vulkan1.2 (previously failed).
+  test119 (plugin install inline job, PASS 2026-12-26 09:54): installed plugin NVMTLDriver bfd81e3a46e2...,
+  translator libnvmtl_translate.dylib ac5583a22a2c...; face_detection_test PASS score=10384 valid=1
+  3.03 Msubwindows/sec; NVMTL log shows variable pointers enabled (storageBuffer=1, other=1), sum_horizontal/
+  sum_vertical/detect/upload_uint_buffer/square_image pipelines, no failures/device lost/fault;
+  msaa_sysmem_fault_test PASS; core_regression_test all PASS. Docs updated: auto/TODO.md §4 + §68, roadmap s10
+  (updated 2026-12-26, detail 1945 / evidence 1830), NVIDIA_CAPABILITIES.md, auto/prompts/iterate.md,
+  scripts/status_docs_test.sh expectations.
+  test120 (test-only inline, PASS 2026-12-26 09:56): preboot backup-known-good refreshed auto/known-good/latest to the
+  test119 stack (NVMTLDriver bfd81e3a46e2..., libnvmtl_translate ac5583a22a2c..., unchanged NVRMLegacy b59392c4 /
+  NVAccel a5126eb5 / NVK 3a663315); face_detection_test PASS score=10317 valid=1 3.01 Msubwindows/sec;
+  status_docs_test PASS; core_regression_test all PASS (installed vs refreshed known-good manifest, probes,
+  leak baseline, no new .ips/panic). automation remains paused (auto/state/PAUSE); optional follow-up: full
+  Geekbench compute suite.
+
+- 2026-12-26 10:2x: user asked to start automated development + reboot testing again, new primary goal =
+  Metal compute performance optimization (see auto/TODO.md §0, auto/prompts/iterate.md rewritten).
+  Baseline from user's full Geekbench 4 Metal results (~/Documents/{Intel跑分,MX250 benchmark}.gb4):
+  MX250 geomean 18405 vs Intel 22107; Sobel 13788/25425 (0.54x), Histogram 9988/22780 (0.44x),
+  SFFT 2339/3063 (0.76x), Gaussian 23892/28274 (0.85x), Face 10301/13742 (0.75x), RAW 140815/106944 (1.32x),
+  DOF 54206/41216 (1.32x), Particle 21766/18777 (1.16x). Local diagnostics (tmp/perf_diag/): NVMTL_DISPATCH_TIME
+  shows Sobel = grayscale 10.3ms + sobel 6.3ms = 16.6ms (matches runtime; gaps ~0.02ms); A/B of TG_RESHAPE=0,
+  NO_ORDER_BARRIER=1, NO_SPARSE_BUF=1, NVRM_610_BOOST=0/hold all no significant change; NAK_DEBUG=print shows
+  per-thread ld.global...constant.b32 of width/height/stride split by bounds-check branches into serial LDG chains,
+  Sobel 8x ld.u8 + u2u64/64-bit address math; NAK uniform-address opts are SM73+ only (MX250 SM61) and compute
+  peephole does not flatten ifs containing loads; same-source FMA microbench MX250 ~317 vs Intel ~371 GFLOPS.
+  Added scripts/metal_perf_bench.sh (full/subset Geekbench CLI benchmark on devices 0/1, parses per-workload
+  scores/runtimes, MX250/Intel ratio, summary JSON) and self-tested on Sobel (Intel 24389 vs MX250 13767).
+  Updated auto/prompts/iterate.md, auto/TODO.md §0 (+0A NVDEC concluded), auto/roadmap.json goal/updated.
+  New auto/jobs/test121.job: JOB_REBOOT=1 kickoff (no build/install; preboot backup-known-good then reboot;
+  postboot runs metal_perf_bench.sh --devices 1,0 --tag test121 + face_detection_test.sh + status_docs_test.sh +
+  core_regression_test.sh, then JOB_ACTION=agent launches headless Claude for next optimization iteration).
+  Removed auto/state/PAUSE and reset agent_iterations to 0; submitted test121 with --run.
+
+- 2026-12-26 11:3x (test122 round, Metal compute optimization): root-caused Sobel/Histogram slowness to
+  Pascal SM61 32-bit integer multiply-add. GPU-timestamp ALU microbenchmarks (tmp/t122_diag/{alubench,mulbench,
+  gpubench4,membench}.m) show IMAD/IMUL throughput ~10 G lane-ops/s regardless of encoding (86-cycle
+  variable-latency NAK path) vs FP32 FMA ~600-770 GFLOPS / IADD-LOP-PRMT ~250 G/s; VRAM bandwidth ~42-44 GB/s
+  (Intel iGPU ~25 GB/s). NAK sm<70 emitted OpIMul/OpIMad and has_imad32 was dev.sm>=70 only.
+  Fix: new nvk/nvk-nak-pascal-xmad.patch (applied last; 6 NAK files): ir.rs adds OpXmad; sm50.rs encodes XMAD
+  register form (opcode 0x5b00, psl bit36, mrg bit37, cmode bits50..52, h1[0] bit53, h1[1] bit35, CBCC=4) per
+  nv50_ir_emit_gm107.cpp; builder.rs xmad_mul_to() emits nv50_ir LateAlgebraicOpt::handleMULMAD's 3-XMAD
+  sequence (tmp0=XMAD(x,y,z); tmp1=XMAD(x,y,0) mrg+h1(1); dst=XMAD(x,tmp1,tmp0) psl+CBCC+h1(0)+h1(1)) for
+  imul and imul_2x32_64 low word on sm50-69 (high word keeps OpIMul high); from_nir.rs nir_op_imad uses
+  xmad_mul on sm50-69; api.rs has_imad32 = dev.sm>=50; opt_instr_sched_common.rs treats OpXmad as fixed-latency
+  side-effect-free ALU.
+  Local vkbench (tmp/t122_diag/vkbench, dlopen local dylib + glslang SPIR-V, VRAM buffers, 9,974,272 elements):
+  mul32 full random 32-bit mul+add/mulcheck 0 mismatches min 2.063 ms (4.84 Gpix/s); gray.comp 0 mismatches
+  6.3-9.9 ms -> 2.13-2.28 ms (4.37 Gpix/s, now VRAM-bandwidth-bound); mul_indep 6.3 -> 2.07 ms; alu_imad
+  268M imad 27-31 ms -> 3.23 ms. Patch dry-runs cleanly on fresh Mesa 90a959eb + 3.1 + legacy chain
+  (tmp/test122_diag/mesa-base) and produces byte-identical files; clean build via
+  NVK_EXTRA_PATCHES="nvk-nak-pascal-xmad" bash scripts/build_legacy_nvk.sh tmp/nvk-xmad-out.
+  Script changes: scripts/build_legacy_nvk.sh now appends caller NVK_EXTRA_PATCHES instead of overwriting;
+  scripts/status_docs_test.sh + scripts/core_regression_test.sh accept staged NVK (hash staged
+  auto/staging/nvmtl/libvulkan_nouveau.dylib after install-nvk re-signs it) so NVK install jobs do not fail
+  manifest checks (pre backups in tmp/test122_diag/pre/). No raw RM probes run; no NVDEC/NVENC work.
+  test121 baseline local CLI: NVMTL 18083 vs Intel 20349; Sobel 13486/23845 (0.566x), Histogram 9725/20162
+  (0.482x), SFFT 2315/2620, Gaussian 23502/29371, Face 9982/11786, RAW 138629/98355, DOF 53020/37175,
+  Particle 21848/18442. New auto/jobs/test122.job (JOB_MODE=nvk, JOB_NVK=1, JOB_REBOOT=1; JOB_BUILD verifies
+  sha of tmp/nvk-xmad-out/libvulkan_nouveau.dylib and stages to $STAGE/nvmtl; postboot metal_perf_bench
+  --devices 1,0 --tag test122 + face_detection + msaa_sysmem_fault + core_regression + status_docs).
+
+- 2026-12-26 12:3x (test123 round, Metal compute optimization — Gaussian Blur):
+  test122 PASS (auto/results/test122): NVK XMAD patch installed; metal_perf_bench --devices 1,0 --tag test122
+  MX250 27038 vs Intel 21610 (1.251x): Sobel 35806/24689=1.45x, Histogram 30120/22295=1.351x, SFFT 4957/3041=1.63x,
+  Gaussian 23438/27458=0.854x (only <1.0), Face 14825/13588=1.091x, RAW 136338/105612=1.291x,
+  DOF 54734/40283=1.359x, Particle 20610/17906=1.151x; face_detection_test score 15307 valid=1; msaa/core/status PASS.
+  Gaussian 307 = convolve_1d_horizontal (~11.4 ms, 2576x4096) + convolve_1d_vertical (~12.1 ms, 2576x3872), d=9,
+  kernel buffer 36 B, air.sample_texture_2d nearest/clamp + k[i] global load per iteration. NAK dump (tmp/test123_diag/
+  w307_nak.err): SM61 structured loop emits pcnt/ssy/bra/sync/cont per iteration (control ops carry 13-cycle latency +
+  delay=2 nop in NAK), and nak_cg_punroll's block_cost rejected nir_instr_type_tex so image loops never unrolled; the loop
+  exit condition is NIR-uniform (con). Local Metal microbench gaussbench3 (interleaved): unroll 2/3/4/9 = 0.88/0.80/
+  0.88/0.84x of rolled. Fix = new nvk/nvk-nak-pascal-crs-punroll.patch (applied after xmad): (1) nak_nir.c
+  nak_cg_punroll_block_cost accepts nir_instr_type_tex and counts it in loads (tex+load -> F=4, then F/2=2 cascade);
+  (2) nak/from_nir.rs crs_elide() for SM<70 compute/kernel only (NVMTL_NAK_NO_CRS_ELIDE=1 kill switch): uniform if
+  (nir_src_is_divergent false) emits no SSY/SYNC; uniform loop (!nir_loop_is_divergent) emits no PCNT/PBK/CONT/BRK;
+  jumps fall back to plain BRA via peek_crs; divergent control keeps full CRS (loop_div dump still 35 pcnt/35 cont/105 brk).
+  Local vklooptest (tmp/test123_diag/vklooptest, Vulkan harness for local NVK dylib, save/ref bit-exact compare):
+  loop_tex 0/4194304 mismatches 4.014->3.062 ms (~24%), loop_tex_brk (Geekbench shape) 0/4194304 4.098->3.186 ms,
+  loop_alu 0/262144 0.140->0.113 ms (~19%), loop_div/loop_divbreak/loop_nested 0 mismatch, loop_tex{, _brk} d=1..17
+  all 0 mismatch; NAK dump loop_alu 50->44 instr (pcnt/cont/brk=0), loop_tex 115->242, loop_tex_brk 115->248.
+  Patch applies cleanly on tmp/test122_diag/mesa-base + xmad and matches tmp/nvk-xmad-out/mesa byte-identically;
+  pre backups tmp/test123_diag/pre/{nak_nir.c.pre,from_nir.rs.pre}. Clean build running in background:
+  NVK_EXTRA_PATCHES="nvk-nak-pascal-xmad nvk-nak-pascal-crs-punroll" bash scripts/build_legacy_nvk.sh tmp/nvk-crs-out
+  (log tmp/test123_diag/build_crs.log). Note: an early vklooptest build had a VkCommandBufferAllocateInfo initializer bug
+  (missing NULL pNext) that crashed NVK after a submit and led to ~10 min of some processes stuck in kernel exit (U);
+  fixed in the harness, no kernel panic, GPU recovered. New auto/jobs/test123.job: JOB_MODE=nvk, JOB_NVK=1, JOB_REBOOT=1,
+  JOB_BUILD verifies sha of tmp/nvk-crs-out/libvulkan_nouveau.dylib and stages to $STAGE/nvmtl; postboot runs
+  metal_perf_bench --devices 1 --workloads 307 --tag test123_target, metal_perf_bench --devices 1,0 --tag test123,
+  face_detection_test, msaa_sysmem_fault_test, status_docs_test, core_regression_test. Docs updated: auto/TODO.md
+  §0 + §70, auto/roadmap.json s10, NVIDIA_CAPABILITIES.md, auto/state/agent_progress.json.
+  Clean build finished 12:51: tmp/nvk-crs-out/libvulkan_nouveau.dylib sha256 a00fb2af4d227b2f300c10f6ccc4a4754570b37bb53604edb4f6b486855a8cd4,
+  LC_UUID EFCD92A4-3944-3868-B39D-85C435D8CBAF, 2328 exports identical to xmad build, 0 warnings, legacy marker present,
+  byte-identical to the incremental build; build log tmp/test123_diag/build_crs.log (notes: meson setup downloaded
+  crate tarballs slowly over IPv6; copied the 3 missing tarballs from tmp/nvk-xmad-out/mesa/subprojects/packagecache to
+  tmp/nvk-crs-out/mesa/subprojects/packagecache while setup ran). Clean dylib verified with vklooptest on all 9 shaders
+  (0 mismatches) and forced recompile (MESA_SHADER_CACHE_DISABLE=1 NAK_DEBUG=print) shows loop_alu 44 instr
+  (pcnt/cont/brk=0), loop_tex 242 instr; NVMTL_NAK_NO_CRS_ELIDE=1 restores old codegen. JOB_BUILD staging dry-run OK;
+  auto/jobs/test123.job submitted.
+
+- 2026-12-26 13:1x (test123 result + test124 closeout round):
+  test123 PASS (auto/results/test123, pass=true, exit 0): clean NVK CRS+tex-punroll (staged sha
+  a00fb2af..., installed re-signed a19cbf3618f9..., matches auto/staging) installed; metal_perf_bench
+  --devices 1 --workloads 307 --tag test123_target -> Gaussian 29284 valid=1 (1.18x); full
+  --devices 1,0 --tag test123 (tmp/metal_perf_bench/test123_summary.json): NVMTL total 29265 vs
+  Intel 18360 = 1.594x; per workload MX250/Intel: Sobel 37030/17759=2.085x, Histogram
+  29732/15793=1.883x, SFFT 4987/2711=1.840x, Gaussian 29242/24790=1.180x, Face 15371/13554=1.134x,
+  RAW 137207/86968=1.578x, DOF 63526/39837=1.595x, Particle 25016/14588=1.715x (all 8 > 1.0x,
+  all valid=1). face_detection_test score 15445 valid=1 (4.51 Msubwindows/sec); msaa_sysmem_fault_test,
+  status_docs_test (33 passes), core_regression_test all PASS. User performance goal (Sobel/Histogram
+  >=0.9-1.0x, total beat Intel 22107) exceeded.
+  test124 closeout job (auto/jobs/test124.job): JOB_MODE=custom, no build/install/reboot,
+  JOB_ACTION=stop, JOB_TEST_TIMEOUT=420; preboot backup-known-good promotes the installed test123
+  stack (NVRMLegacy b59392c4, NVAccel a5126eb5, NVK a19cbf3618f9, NVMTLDriver bfd81e3a +
+  translator ac5583a2) into auto/known-good/latest; postboot runs full metal_perf_bench
+  --devices 1,0 --tag test124 + face_detection_test + msaa_sysmem_fault_test + status_docs_test +
+  core_regression_test. auto/state/PAUSE touched; automation stops after test124 verification.
+  Docs updated: auto/TODO.md §0 + §70 result + §71, auto/roadmap.json s10 (lengths 1962/1827),
+  NVIDIA_CAPABILITIES.md Metal compute row, auto/state/agent_progress.json.
+
+- 2026-12-26 13:10 (test124 closeout result): test124 PASS (auto/results/test124, pass=true, exit 0,
+  action=stop). preboot backup-known-good promoted the installed test123 stack into
+  auto/known-good/latest (NVK manifest entry a19cbf3618f9..., matches /Library/GPUBundles/nvmtl/
+  libvulkan_nouveau.dylib). Full metal_perf_bench --devices 1,0 --tag test124: NVMTL 28121 vs
+  Intel 21749 = 1.293x (Sobel 1.441x, Histogram 1.279x, SFFT 1.613x, Gaussian 1.113x, Face 0.982x
+  ~parity [test123 was 1.134x], RAW 1.308x, DOF 1.566x, Particle 1.175x; all valid=1);
+  face_detection_test score 15271 valid=1; msaa_sysmem_fault_test, status_docs_test (33 passes),
+  core_regression_test all PASS. auto/state/PAUSE set, no pending jobs; auto loop stopped per rules
+  (goal exceeded: Sobel/Histogram 0.54x/0.44x -> 1.44-2.09x/1.28-1.88x; total 1.29-1.59x Intel).
+  Docs synced: TODO §0/§70/§71, roadmap s10 (1962/1885 chars), CAPABILITIES Metal row, AGENT_NOTES.

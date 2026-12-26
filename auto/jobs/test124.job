@@ -1,0 +1,20 @@
+JOB_ID="test124"
+JOB_MODE="custom"
+JOB_BUILD=''
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0; bash scripts/metal_perf_bench.sh --devices 1,0 --tag test124 || rc=1; bash scripts/face_detection_test.sh || rc=1; bash scripts/msaa_sysmem_fault_test.sh || rc=1; bash scripts/status_docs_test.sh || rc=1; bash scripts/core_regression_test.sh || rc=1; if [ "$rc" = 0 ]; then echo "RESULT OK"; else echo "RESULT FAIL"; fi; exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_TEST_TIMEOUT=420
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="stop"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test124 closeout verification (inline, no build/install/reboot): performance goal achieved in test123 (NVK CRS+tex-punroll, staged sha a00fb2af..., installed a19cbf3618f9...; full metal_perf_bench: NVMTL 29265 vs Intel 18360 = 1.594x; Sobel 2.085x, Histogram 1.883x, SFFT 1.840x, Gaussian 1.180x, Face 1.134x, RAW 1.578x, DOF 1.595x, Particle 1.715x, all valid=1; face_detection score 15445 valid=1; msaa/status_docs/core_regression PASS). preboot backup-known-good refreshes auto/known-good/latest to the installed test123 stack; postboot repeats full metal_perf_bench --devices 1,0 --tag test124 plus face_detection_test, msaa_sysmem_fault_test, status_docs_test, core_regression_test. JOB_ACTION=stop; auto/state/PAUSE set so the loop stops after this verification. Expected RESULT OK."

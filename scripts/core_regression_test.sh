@@ -7,9 +7,9 @@
 # (deck45_regression_test.sh, image_pool_test.sh, video/*) remain the end-to-end user-path regressions.
 #
 #   1) installed NVRMLegacy / NVAccel / NVK / NVMTLDriver match auto/known-good/latest/manifest.sha256
-#      (when the current job staged a new NVRMLegacy or plugin build, the installed binary is matched
-#      against auto/staging/kexts/NVRMLegacy.sha256 or auto/staging/plugin/NVMTLDriver.sha256 instead -
-#      the manifest still holds the pre-install binary);
+#      (when the current job staged a new NVRMLegacy, NVK or plugin build, the installed binary is
+#      matched against auto/staging/kexts/NVRMLegacy.sha256, auto/staging/nvmtl/libvulkan_nouveau.dylib
+#      or auto/staging/plugin/NVMTLDriver.sha256 instead - the manifest still holds the pre-install binary);
 #      NVRMLegacy + NVAccel + plugin bundle verify with codesign; NVMTLDriver carries the release flavor,
 #      the PowerPoint schedule-policy rule and the image-pool / fusion / async-upload markers.
 #   2) live driver state: debug.nvaccel_headless=1; the NVRMLegacy ioreg node publishes its table diagnostics;
@@ -69,6 +69,11 @@ except (OSError, IndexError):
     staged_accel = ""
 if not re.match(r"^[0-9a-f]{64}$", staged_accel or ""):
     staged_accel = ""
+staged_nvk = ""
+try:
+    staged_nvk = hashlib.sha256(open(os.path.join(root, "auto/staging/nvmtl/libvulkan_nouveau.dylib"), "rb").read()).hexdigest()
+except OSError:
+    staged_nvk = ""
 items = [
     ("Extensions/NVRMLegacy.kext/Contents/MacOS/NVRMLegacy", "/Library/Extensions/NVRMLegacy.kext/Contents/MacOS/NVRMLegacy"),
     ("Extensions/NVAccel.kext/Contents/MacOS/NVAccel", "/Library/Extensions/NVAccel.kext/Contents/MacOS/NVAccel"),
@@ -83,6 +88,8 @@ for rel, path in items:
         exp = staged; src = "staged build"
     elif rel == "Extensions/NVAccel.kext/Contents/MacOS/NVAccel" and staged_accel:
         exp = staged_accel; src = "staged build"
+    elif rel == "GPUBundles/nvmtl/libvulkan_nouveau.dylib" and staged_nvk:
+        exp = staged_nvk; src = "staged NVK build"
     elif rel == "GPUBundles/NVMTLDriver.bundle/Contents/MacOS/NVMTLDriver" and staged_plugin:
         exp = staged_plugin; src = "staged plugin build"
     if not exp:

@@ -13,9 +13,9 @@
 #   5) status_snapshot.py --js tmp/status-data-check.js produces window.STATUS_DATA whose roadmap
 #      matches auto/roadmap.json (same stages/statuses/details/updated; counts done >= 9, percent >= 90).
 #   6) Installed NVRMLegacy / NVAccel / NVK / NVMTLDriver binaries match auto/known-good/latest manifest
-#      (when the current job staged a new NVRMLegacy or plugin build, the installed binary is matched
-#      against auto/staging/kexts/NVRMLegacy.sha256 or auto/staging/plugin/NVMTLDriver.sha256 instead -
-#      the manifest still holds the pre-install binary).
+#      (when the current job staged a new NVRMLegacy, NVK or plugin build, the installed binary is
+#      matched against auto/staging/kexts/NVRMLegacy.sha256, auto/staging/nvmtl/libvulkan_nouveau.dylib
+#      or auto/staging/plugin/NVMTLDriver.sha256 instead - the manifest still holds the pre-install binary).
 set -uo pipefail
 ROOT="${ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 RES="${RES:-$ROOT/auto/results/current}"
@@ -121,7 +121,7 @@ else:
     bad("TODO §2c header not marked resolved/closed")
 checks_todo = [
     ("TODO test97 section present", "## 50. test97" in todo),
-    ("TODO §4 Geekbench deferred per user", "Geekbench 4 Face Detection=0 与退出挂起：按用户要求暂缓" in todo),
+    ("TODO §4 Geekbench Face Detection fixed (test119)", "Geekbench 4 Face Detection：0 分问题已修复（test119" in todo),
     ("TODO §4 sleep/wake unsupported disposition", "legacy 387 RM 路径无 PM 实现" in todo),
     ("TODO §4 display guard closed", "test79/80 显示防呆已关闭" in todo),
     ("TODO §4 status panel/docs sync noted", "状态面板/文档同步" in todo),
@@ -145,7 +145,7 @@ ok("NVIDIA_CAPABILITIES.md has no stale test94/inline markers")
 cap_checks = [
     ("capabilities reference test91/93/96/97", all(x in cap for x in ("test91", "test93", "test96", "test97"))),
     ("capabilities reference NVCODEC_REPORT.md", "NVCODEC_REPORT.md" in cap),
-    ("capabilities Geekbench deferred noted", "Geekbench 4 Face Detection 仍为 0" in cap and "按用户要求暂缓" in cap),
+    ("capabilities Geekbench Face Detection fixed noted", "Geekbench 4 Metal Face Detection（workload 309）已修复" in cap and "test119" in cap),
     ("capabilities sleep limitation noted", "S3 睡眠/唤醒不支持" in cap and "PM 符号 0" in cap),
     ("capabilities display guard closed", "显示防呆" in cap and "已关闭" in cap),
     ("capabilities image pools/read-only import documented", "kIODirectionOut" in cap and "test92–96" in cap),
@@ -247,6 +247,11 @@ except (OSError, IndexError):
     staged_accel = ""
 if not re.match(r"^[0-9a-f]{64}$", staged_accel or ""):
     staged_accel = ""
+staged_nvk = ""
+try:
+    staged_nvk = hashlib.sha256(open(os.path.join(root, "auto/staging/nvmtl/libvulkan_nouveau.dylib"), "rb").read()).hexdigest()
+except OSError:
+    staged_nvk = ""
 for rel, path in items:
     exp = want.get(rel)
     src = "known-good manifest"
@@ -254,6 +259,8 @@ for rel, path in items:
         exp = staged; src = "staged kext build"
     elif rel == "Extensions/NVAccel.kext/Contents/MacOS/NVAccel" and staged_accel:
         exp = staged_accel; src = "staged kext build"
+    elif rel == "GPUBundles/nvmtl/libvulkan_nouveau.dylib" and staged_nvk:
+        exp = staged_nvk; src = "staged NVK build"
     elif rel == "GPUBundles/NVMTLDriver.bundle/Contents/MacOS/NVMTLDriver" and staged_plugin:
         exp = staged_plugin; src = "staged plugin build"
     if not exp:

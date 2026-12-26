@@ -1,0 +1,241 @@
+--- a/src/nouveau/compiler/nak/api.rs
++++ b/src/nouveau/compiler/nak/api.rs
+@@ -173,7 +173,7 @@
+         has_rotate32: dev.sm >= 32,
+         has_shfr32: dev.sm >= 32,
+         has_iadd3: dev.sm >= 70,
+-        has_imad32: dev.sm >= 70,
++        has_imad32: dev.sm >= 50,
+         has_sdot_4x8: dev.sm >= 70,
+         has_udot_4x8: dev.sm >= 70,
+         has_sudot_4x8: dev.sm >= 70,
+--- a/src/nouveau/compiler/nak/builder.rs
++++ b/src/nouveau/compiler/nak/builder.rs
+@@ -462,7 +462,48 @@
+         dst
+     }
+ 
++    /// 32-bit multiply-add on Maxwell/Pascal (SM50-SM69): three XMADs, the
++    /// same sequence nv50_ir uses (LateAlgebraicOpt::handleMULMAD). The native
++    /// IMAD/IMUL on these SMs is a slow variable-latency path (~86 cycles).
++    fn xmad_mul_to(&mut self, dst: Dst, x: Src, y: Src, z: Src) {
++        let tmp0 = self.alloc_ssa(RegFile::GPR);
++        self.push_op(OpXmad {
++            dst: tmp0.into(),
++            srcs: [x.clone(), y.clone(), z],
++            psl: false,
++            mrg: false,
++            cmode: 0,
++            h1: [false, false],
++        });
++        let tmp1 = self.alloc_ssa(RegFile::GPR);
++        self.push_op(OpXmad {
++            dst: tmp1.into(),
++            srcs: [x.clone(), y.clone(), 0.into()],
++            psl: false,
++            mrg: true,
++            cmode: 0,
++            h1: [false, true],
++        });
++        self.push_op(OpXmad {
++            dst,
++            srcs: [x, tmp1.into(), tmp0.into()],
++            psl: true,
++            mrg: false,
++            cmode: 4,
++            h1: [true, true],
++        });
++    }
++
++    fn xmad_mul(&mut self, x: Src, y: Src, z: Src) -> SSAValue {
++        let dst = self.alloc_ssa(RegFile::GPR);
++        self.xmad_mul_to(dst.into(), x, y, z);
++        dst
++    }
++
+     fn imul(&mut self, x: Src, y: Src) -> SSAValue {
++        if self.sm() >= 50 && self.sm() < 70 {
++            return self.xmad_mul(x, y, 0.into());
++        }
+         let dst = self.alloc_ssa(RegFile::GPR);
+         if self.sm() >= 70 {
+             self.push_op(OpIMad {
+@@ -488,6 +529,16 @@
+                 dst: dst.clone().into(),
+                 srcs: [x, y, 0.into()],
+                 signed,
++            });
++        } else if self.sm() >= 50 {
++            // The low word is the same modulo 2^32 for signed and unsigned;
++            // get it from XMAD and keep the high word on IMUL.
++            self.xmad_mul_to(dst[0].into(), x.clone(), y.clone(), 0.into());
++            self.push_op(OpIMul {
++                dst: dst[1].into(),
++                srcs: [x, y],
++                signed: [signed; 2],
++                high: true,
+             });
+         } else {
+             self.push_op(OpIMul {
+--- a/src/nouveau/compiler/nak/from_nir.rs
++++ b/src/nouveau/compiler/nak/from_nir.rs
+@@ -1545,13 +1545,17 @@
+             }
+             nir_op_imad => {
+                 assert!(alu.def.bit_size() == 32);
+-                let dst = b.alloc_ssa(RegFile::GPR);
+-                b.push_op(OpIMad {
+-                    dst: dst.into(),
+-                    srcs: [srcs(0), srcs(1), srcs(2)],
+-                    signed: false,
+-                });
+-                dst.into()
++                if self.sm.sm() >= 50 && self.sm.sm() < 70 {
++                    b.xmad_mul(srcs(0), srcs(1), srcs(2)).into()
++                } else {
++                    let dst = b.alloc_ssa(RegFile::GPR);
++                    b.push_op(OpIMad {
++                        dst: dst.into(),
++                        srcs: [srcs(0), srcs(1), srcs(2)],
++                        signed: false,
++                    });
++                    dst.into()
++                }
+             }
+             nir_op_imax | nir_op_imin | nir_op_umax | nir_op_umin => {
+                 let (tp, min) = match alu.op {
+--- a/src/nouveau/compiler/nak/ir.rs
++++ b/src/nouveau/compiler/nak/ir.rs
+@@ -4022,7 +4022,48 @@
+     }
+ }
+ impl_display_for_op!(OpIMad);
++
++/// Maxwell/Pascal extended multiply-add (XMAD): 16-bit half-selected multiply
++/// plus a 32-bit addend with PSL/MRG/CBCC result modes. A full 32-bit integer
++/// multiply is three XMADs on SM50-SM69; native IMAD/IMUL there are very slow.
++#[repr(C)]
++#[derive(SrcsAsSlice, DstsAsSlice)]
++pub struct OpXmad {
++    #[dst_type(GPR)]
++    pub dst: Dst,
++
++    #[src_type(ALU)]
++    pub srcs: [Src; 3],
+ 
++    pub psl: bool,
++    pub mrg: bool,
++    pub cmode: u8,
++    pub h1: [bool; 2],
++}
++
++impl DisplayOp for OpXmad {
++    fn fmt_op(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        write!(f, "xmad")?;
++        if self.psl {
++            write!(f, ".psl")?;
++        }
++        if self.mrg {
++            write!(f, ".mrg")?;
++        }
++        if self.cmode != 0 {
++            write!(f, ".cm{}", self.cmode)?;
++        }
++        if self.h1[0] {
++            write!(f, ".h0")?;
++        }
++        if self.h1[1] {
++            write!(f, ".h1")?;
++        }
++        write!(f, " {} {} {}", self.srcs[0], self.srcs[1], self.srcs[2])
++    }
++}
++impl_display_for_op!(OpXmad);
++
+ /// Only used on SM50
+ #[repr(C)]
+ #[derive(SrcsAsSlice, DstsAsSlice)]
+@@ -8159,6 +8200,7 @@
+     IMad(Box<OpIMad>),
+     IMad64(Box<OpIMad64>),
+     IMul(Box<OpIMul>),
++    Xmad(Box<OpXmad>),
+     IMnMx(Box<OpIMnMx>),
+     ISetP(Box<OpISetP>),
+     Lea(Box<OpLea>),
+@@ -8325,6 +8367,7 @@
+             // Integer ALU
+             Op::BRev(_) | Op::Flo(_) | Op::PopC(_) => false,
+             Op::IMad(_) | Op::IMul(_) => sm >= 70,
++            Op::Xmad(_) => true,
+             Op::BMsk(_)
+             | Op::IAbs(_)
+             | Op::IAdd2(_)
+@@ -8508,6 +8551,7 @@
+             | Op::PopC(_)
+             | Op::IMad(_)
+             | Op::IMul(_)
++            | Op::Xmad(_)
+             | Op::BMsk(_)
+             | Op::IAbs(_)
+             | Op::IAdd2(_)
+@@ -9082,6 +9126,7 @@
+             | Op::IMad(_)
+             | Op::IMad64(_)
+             | Op::IMul(_)
++            | Op::Xmad(_)
+             | Op::IMnMx(_)
+             | Op::ISetP(_)
+             | Op::Lea(_)
+--- a/src/nouveau/compiler/nak/opt_instr_sched_common.rs
++++ b/src/nouveau/compiler/nak/opt_instr_sched_common.rs
+@@ -118,6 +118,7 @@
+         | Op::PopC(_)
+         | Op::IMad(_)
+         | Op::IMul(_)
++        | Op::Xmad(_)
+         | Op::BMsk(_)
+         | Op::IAbs(_)
+         | Op::IAdd2(_)
+--- a/src/nouveau/compiler/nak/sm50.rs
++++ b/src/nouveau/compiler/nak/sm50.rs
+@@ -1399,6 +1399,31 @@
+         e.set_bit(51, ineg_imul);
+         e.set_bit(52, ineg_src2);
+         e.set_bit(53, self.signed); // src1 signed
++    }
++}
++
++impl SM50Op for OpXmad {
++    fn legalize(&mut self, b: &mut LegalizeBuilder) {
++        use RegFile::GPR;
++        for src in &mut self.srcs {
++            b.copy_alu_src_if_not_reg(src, GPR, SrcType::ALU);
++        }
++    }
++
++    fn encode(&self, e: &mut SM50Encoder<'_>) {
++        assert!(self.srcs.iter().all(|src| src.is_unmodified()));
++        assert!(self.cmode < 8);
++        // Register operand form only; legalize copies immediates/CBufs.
++        e.set_opcode(0x5b00);
++        e.set_bit(36, self.psl);
++        e.set_bit(37, self.mrg);
++        e.set_field(50..53, self.cmode);
++        e.set_bit(53, self.h1[0]);
++        e.set_bit(35, self.h1[1]);
++        e.set_dst(&self.dst);
++        e.set_reg_src(8..16, &self.srcs[0]);
++        e.set_reg_src(20..28, &self.srcs[1]);
++        e.set_reg_src(39..47, &self.srcs[2]);
+     }
+ }
+ 
+@@ -3327,6 +3352,7 @@
+             Op::I2I($x) => $y,
+             Op::IMad($x) => $y,
+             Op::IMul($x) => $y,
++            Op::Xmad($x) => $y,
+             Op::IMnMx($x) => $y,
+             Op::ISetP($x) => $y,
+             Op::Tex($x) => $y,

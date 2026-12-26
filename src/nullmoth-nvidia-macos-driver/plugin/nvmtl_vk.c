@@ -1537,6 +1537,12 @@ static int nvmtl_vk_initialize(void)
         v11.storageBuffer16BitAccess = q11.storageBuffer16BitAccess;
         v11.uniformAndStorageBuffer16BitAccess = q11.uniformAndStorageBuffer16BitAccess;
         v11.shaderDrawParameters = q11.shaderDrawParameters;  /* [[base_vertex]] / [[base_instance]] (Blender 4.2) */
+        /* Translator pointer-phi/select lowering emits OpSelect/OpPhi on StorageBuffer or Workgroup pointers;
+           SPIR-V requires these Vulkan 1.1 variable-pointer features to be enabled on the device (NVK supports both). */
+        v11.variablePointersStorageBuffer = q11.variablePointersStorageBuffer;
+        v11.variablePointers = q11.variablePointers;
+        if (q11.variablePointers || q11.variablePointersStorageBuffer)
+            nvlog("vk: variable pointers enabled (storageBuffer=%d, other=%d)", q11.variablePointersStorageBuffer, q11.variablePointers);
         g_float16 = q12.shaderFloat16 == VK_TRUE;
         g_vulkan_memory_model = q12.vulkanMemoryModel == VK_TRUE;
         g_vulkan_memory_device_scope = q12.vulkanMemoryModelDeviceScope == VK_TRUE;

@@ -933,6 +933,165 @@ fn rewrite_function(
         demote.remove(pid);
     }
 
+    // Pointer phis whose incoming edges form a cycle (for example a loop that swaps two pointer
+    // SSA values) cannot be rematerialised from their arm tags alone: the tags would recurse
+    // forever. Give every connected group that contains a cycle a scalar selector variable per
+    // phi. On each edge the selector is copied from the incoming phi's selector (read before any
+    // store) or set to the leaf's static index; at use it selects over the group's leaf pointers.
+    // This keeps pointer values out of spills while supporting cyclic pointer-phi networks.
+    let mut remat_phi_sel: HashMap<Word, RematSel> = HashMap::default();
+    {
+        let mut cand: HashMap<Word, (Word, Vec<(Word, Word)>)> = HashMap::default();
+        for (&pid, (pty, incoming)) in &phis {
+            if demote.contains(&pid)
+                && !remat_phi.contains_key(&pid)
+                && tc.type_opcode(*pty) == Some(Op::TypePointer)
+            {
+                cand.insert(pid, (*pty, incoming.clone()));
+            }
+        }
+        loop {
+            let mut drop: Vec<Word> = Vec::new();
+            for (&pid, (_, incoming)) in &cand {
+                let ok = incoming.iter().all(|(v, _)| {
+                    dominates_all_cases(v)
+                        || remat.contains_key(v)
+                        || remat_phi.contains_key(v)
+                        || cand.contains_key(v)
+                });
+                if !ok {
+                    drop.push(pid);
+                }
+            }
+            if drop.is_empty() {
+                break;
+            }
+            for pid in drop {
+                cand.remove(&pid);
+            }
+        }
+        if !cand.is_empty() {
+            let mut adj: HashMap<Word, Vec<Word>> = HashMap::default();
+            for (&pid, (_, incoming)) in &cand {
+                adj.entry(pid).or_default();
+                for (v, _) in incoming {
+                    if cand.contains_key(v) {
+                        adj.entry(pid).or_default().push(*v);
+                        adj.entry(*v).or_default().push(pid);
+                    }
+                }
+            }
+            let mut nodes: Vec<Word> = cand.keys().copied().collect();
+            nodes.sort_unstable();
+            let mut visited: HashSet<Word> = HashSet::default();
+            for &start in &nodes {
+                if visited.contains(&start) {
+                    continue;
+                }
+                let mut comp: Vec<Word> = Vec::new();
+                let mut stack = vec![start];
+                visited.insert(start);
+                while let Some(u) = stack.pop() {
+                    comp.push(u);
+                    if let Some(ns) = adj.get(&u) {
+                        for &v in ns {
+                            if visited.insert(v) {
+                                stack.push(v);
+                            }
+                        }
+                    }
+                }
+                comp.sort_unstable();
+                let comp_set: HashSet<Word> = comp.iter().copied().collect();
+                fn has_cycle(
+                    u: Word,
+                    cand: &HashMap<Word, (Word, Vec<(Word, Word)>)>,
+                    comp_set: &HashSet<Word>,
+                    state: &mut HashMap<Word, u8>,
+                ) -> bool {
+                    state.insert(u, 1);
+                    if let Some((_, incoming)) = cand.get(&u) {
+                        for (v, _) in incoming {
+                            if !comp_set.contains(v) {
+                                continue;
+                            }
+                            match state.get(v).copied().unwrap_or(0) {
+                                1 => return true,
+                                0 => {
+                                    if has_cycle(*v, cand, comp_set, state) {
+                                        return true;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    state.insert(u, 2);
+                    false
+                }
+                let mut state: HashMap<Word, u8> = HashMap::default();
+                let mut cyclic = false;
+                for &u in &comp {
+                    if state.get(&u).copied().unwrap_or(0) == 0
+                        && has_cycle(u, &cand, &comp_set, &mut state)
+                    {
+                        cyclic = true;
+                        break;
+                    }
+                }
+                if !cyclic {
+                    for &pid in &comp {
+                        if let Some((pty, incoming)) = cand.get(&pid) {
+                            let ok = incoming.iter().all(|(v, _)| {
+                                dominates_all_cases(v)
+                                    || remat.contains_key(v)
+                                    || remat_phi.contains_key(v)
+                                    || cand.contains_key(v)
+                            });
+                            if ok {
+                                remat_phi.insert(pid, (*pty, incoming.clone()));
+                            }
+                        }
+                    }
+                } else {
+                    let mut leaves_vec: Vec<Word> = Vec::new();
+                    for &pid in &comp {
+                        if let Some((_, incoming)) = cand.get(&pid) {
+                            for (v, _) in incoming {
+                                if !comp_set.contains(v) && !leaves_vec.contains(v) {
+                                    leaves_vec.push(*v);
+                                }
+                            }
+                        }
+                    }
+                    leaves_vec.sort_unstable();
+                    let leaves_ok = !leaves_vec.is_empty()
+                        && leaves_vec.iter().all(|v| {
+                            dominates_all_cases(v)
+                                || remat.contains_key(v)
+                                || remat_phi.contains_key(v)
+                        });
+                    if leaves_ok {
+                        for &pid in &comp {
+                            if let Some((pty, _)) = cand.get(&pid) {
+                                remat_phi_sel.insert(
+                                    pid,
+                                    RematSel { ptr_ty: *pty, leaves: leaves_vec.clone(), var: 0 },
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for pid in remat_phi.keys() {
+            demote.remove(pid);
+        }
+        for pid in remat_phi_sel.keys() {
+            demote.remove(pid);
+        }
+    }
+
     let mut remat_phi_invariant: HashSet<Word> = HashSet::default();
     for (&pid, (_, incoming)) in &remat_phi {
         let key_of = |v: Word| -> (u32, Vec<Operand>) {
@@ -1068,6 +1227,20 @@ fn rewrite_function(
         ));
         phi_tag.insert(pid, var);
     }
+    let mut remat_sel_order: Vec<Word> = remat_phi_sel.keys().copied().collect();
+    remat_sel_order.sort_unstable();
+    for &pid in &remat_sel_order {
+        let var = tc.fresh();
+        spill_vars.push(Instruction::new(
+            Op::Variable,
+            Some(ptr_i32),
+            Some(var),
+            vec![Operand::StorageClass(StorageClass::Function)],
+        ));
+        if let Some(sel) = remat_phi_sel.get_mut(&pid) {
+            sel.var = var;
+        }
+    }
 
     let state_var = tc.fresh();
     spill_vars.push(Instruction::new(
@@ -1119,7 +1292,7 @@ fn rewrite_function(
     let phi_ids: HashSet<Word> = phis
         .keys()
         .copied()
-        .filter(|p| !remat_phi.contains_key(p))
+        .filter(|p| !remat_phi.contains_key(p) && !remat_phi_sel.contains_key(p))
         .collect();
 
     let demo = Demo {
@@ -1130,6 +1303,7 @@ fn rewrite_function(
         phi: &phi_ids,
         remat: &remat,
         remat_phi: &remat_phi,
+        remat_phi_sel: &remat_phi_sel,
         phi_tag: &phi_tag,
         remat_phi_invariant: &remat_phi_invariant,
     };
@@ -1164,6 +1338,7 @@ fn rewrite_function(
             for op in &mut inst.operands {
                 if let Operand::IdRef(id) = op {
                     if remat_phi.contains_key(id)
+                        || remat_phi_sel.contains_key(id)
                         || (remat.contains_key(id) && def_block.get(id) != Some(&bi))
                     {
                         let r = rematerialize(
@@ -1836,6 +2011,13 @@ fn convergent_functions(module: &Module) -> HashSet<Word> {
     }
 }
 
+#[derive(Clone)]
+struct RematSel {
+    ptr_ty: Word,
+    leaves: Vec<Word>,
+    var: Word,
+}
+
 struct Demo<'a> {
     spill: &'a HashMap<Word, Spill>,
     demote: &'a HashSet<Word>,
@@ -1844,6 +2026,7 @@ struct Demo<'a> {
     phi: &'a HashSet<Word>,
     remat: &'a HashMap<Word, Instruction>,
     remat_phi: &'a HashMap<Word, (Word, Vec<(Word, Word)>)>,
+    remat_phi_sel: &'a HashMap<Word, RematSel>,
     phi_tag: &'a HashMap<Word, Word>,
     remat_phi_invariant: &'a HashSet<Word>,
 }
@@ -1902,6 +2085,59 @@ fn rematerialize(
 ) -> Word {
     if let Some(&r) = local_remat.get(&v) {
         return r;
+    }
+    if let Some(sel) = demo.remat_phi_sel.get(&v) {
+        let pty = sel.ptr_ty;
+        let leaves = sel.leaves.clone();
+        let var = sel.var;
+        let i32_ty = tc.i32_ty();
+        let bool_ty = tc.bool_ty();
+        let tag = tc.fresh();
+        prelude.push(Instruction::new(
+            Op::Load,
+            Some(i32_ty),
+            Some(tag),
+            vec![Operand::IdRef(var)],
+        ));
+        let arm = |tc: &mut TypeCtx,
+                   prelude: &mut Vec<Instruction>,
+                   local_remat: &mut HashMap<Word, Word>,
+                   local_load: &mut HashMap<Word, Word>,
+                   id: Word|
+         -> Word {
+            if demo.remat.contains_key(&id) || demo.remat_phi.contains_key(&id) {
+                rematerialize(tc, prelude, local_remat, local_load, demo, bi, id)
+            } else {
+                resolve(tc, prelude, local_load, demo, bi, id)
+            }
+        };
+        let last = *leaves.last().expect("selector phi has at least one leaf");
+        let mut acc = arm(tc, prelude, local_remat, local_load, last);
+        for (i, leaf) in leaves.iter().enumerate().rev().skip(1) {
+            let armv = arm(tc, prelude, local_remat, local_load, *leaf);
+            let tagc = tc.int_const(i32_ty, i as u64);
+            let cmp = tc.fresh();
+            prelude.push(Instruction::new(
+                Op::IEqual,
+                Some(bool_ty),
+                Some(cmp),
+                vec![Operand::IdRef(tag), Operand::IdRef(tagc)],
+            ));
+            let sel_id = tc.fresh();
+            prelude.push(Instruction::new(
+                Op::Select,
+                Some(pty),
+                Some(sel_id),
+                vec![
+                    Operand::IdRef(cmp),
+                    Operand::IdRef(armv),
+                    Operand::IdRef(acc),
+                ],
+            ));
+            acc = sel_id;
+        }
+        local_remat.insert(v, acc);
+        return acc;
     }
     if let Some((pty, incoming)) = demo.remat_phi.get(&v) {
         if demo.remat_phi_invariant.contains(&v) {
@@ -2045,6 +2281,40 @@ fn store_phi_edges(
                         None,
                         None,
                         vec![Operand::IdRef(tag_var), Operand::IdRef(tagc)],
+                    ));
+                }
+            }
+            continue;
+        }
+        if let Some(sel) = demo.remat_phi_sel.get(&rid) {
+            let var = sel.var;
+            let leaves = sel.leaves.clone();
+            for (val, pred) in incoming {
+                if *pred == this_label {
+                    let i32_ty = tc.i32_ty();
+                    let new_val = if let Some(src) = demo.remat_phi_sel.get(val) {
+                        // Read the source phi's selector in the block prelude, before any tail
+                        // store for this edge can overwrite a selector (swaps need both old values).
+                        let t = tc.fresh();
+                        prelude.push(Instruction::new(
+                            Op::Load,
+                            Some(i32_ty),
+                            Some(t),
+                            vec![Operand::IdRef(src.var)],
+                        ));
+                        t
+                    } else {
+                        let idx = leaves.iter().position(|x| x == val).unwrap_or_else(|| {
+                            debug_assert!(false, "selector phi incoming %{val} not in leaves");
+                            0
+                        });
+                        tc.int_const(i32_ty, idx as u64)
+                    };
+                    tail.push(Instruction::new(
+                        Op::Store,
+                        None,
+                        None,
+                        vec![Operand::IdRef(var), Operand::IdRef(new_val)],
                     ));
                 }
             }

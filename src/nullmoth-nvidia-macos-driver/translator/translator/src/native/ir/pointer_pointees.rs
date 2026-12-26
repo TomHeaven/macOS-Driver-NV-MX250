@@ -232,6 +232,20 @@ impl LlModule {
                         .or_insert_with(|| pointee.clone());
                 }
             }
+            // Threadgroup pointers are opaque in AIR; two parameters (for example a pair of swap
+            // buffers) can only meet through a cyclic pointer phi and never receive a direct GEP.
+            // Give every parameter in such a network the single access type used by the network,
+            // so the SPIR-V pointer phi and its incoming values share one pointer type.
+            for (param, pointee) in threadgroup_pointer_network_pointees(f) {
+                let key = (f.name.clone(), param);
+                if self.metadata_pointee_params.contains(&key) {
+                    continue;
+                }
+                if self.ptr_pointees.contains_key(&key) {
+                    continue;
+                }
+                self.ptr_pointees.insert(key, pointee);
+            }
         }
 
         let call_edges = self.param_call_edges();
@@ -457,6 +471,168 @@ fn simdgroup_matrix_block_element(
         })
         .collect::<Vec<_>>();
     (!pointers.is_empty()).then_some((*element, pointers))
+}
+
+/// Threadgroup (addrspace 3) pointer parameters whose values are exchanged through pointer phis or
+/// selects form a pointer network. The network's accesses spell one element type; every parameter in
+/// the network must use that pointee type, otherwise SPIR-V pointer phis/selects mix pointer types.
+/// This handles cyclic networks (two swap buffers whose phis feed each other), which the acyclic
+/// root propagation above cannot resolve.
+fn threadgroup_pointer_network_pointees(f: &LlFunction) -> HashMap<String, LlType> {
+    struct Uf {
+        parent: HashMap<String, String>,
+    }
+    impl Uf {
+        fn find(&mut self, name: &str) -> String {
+            let mut root = name.to_string();
+            while let Some(parent) = self.parent.get(&root) {
+                if parent == &root {
+                    break;
+                }
+                root = parent.clone();
+            }
+            let mut cur = name.to_string();
+            while cur != root {
+                let next = self
+                    .parent
+                    .get(&cur)
+                    .cloned()
+                    .unwrap_or_else(|| cur.clone());
+                self.parent.insert(cur.clone(), root.clone());
+                if next == cur {
+                    break;
+                }
+                cur = next;
+            }
+            root
+        }
+        fn union(&mut self, a: &str, b: &str) {
+            let ra = self.find(a);
+            let rb = self.find(b);
+            if ra != rb {
+                self.parent.insert(ra, rb);
+            }
+        }
+    }
+
+    let is_tg = |ty: Option<&LlType>| matches!(ty, Some(LlType::Ptr(3)));
+    let mut types: HashMap<String, LlType> = HashMap::default();
+    for (name, ty) in &f.params {
+        if matches!(ty, LlType::Ptr(3)) {
+            types.insert(name.clone(), ty.clone());
+        }
+    }
+    for inst in f.carrier_insts() {
+        let Some(result) = &inst.result else {
+            continue;
+        };
+        // resolve_result takes the shortest token run that parses, so `phi ptr addrspace(3)`
+        // and `select ... ptr addrspace(3)` record LlType::Ptr(0); recover the real addrspace
+        // from the instruction's own parsed type.
+        let ty = if let Some((ty, _)) = inst.phi_incoming() {
+            Some(ty.clone())
+        } else if let Some((left, _)) = inst.select_arms().as_deref() {
+            Some(left.ty.clone())
+        } else {
+            inst.result_ty.clone()
+        };
+        if matches!(ty, Some(LlType::Ptr(3))) {
+            types.insert(result.clone(), ty.unwrap());
+        }
+    }
+
+    let mut uf = Uf {
+        parent: HashMap::default(),
+    };
+    let mut accesses: Vec<(String, LlType)> = Vec::new();
+    for inst in f.carrier_insts() {
+        if let Some((ty, incoming)) = inst.phi_incoming() {
+            if matches!(ty, LlType::Ptr(3)) {
+                if let Some(result) = &inst.result {
+                    for (value, _) in incoming {
+                        if let LlValue::Local(name) = value {
+                            if is_tg(types.get(name)) {
+                                uf.union(result, name);
+                            }
+                        }
+                    }
+                }
+            }
+        } else if let Some((left, right)) = inst.select_arms().as_deref() {
+            if is_tg(types.get(inst.result.as_deref().unwrap_or(""))) {
+                if let Some(result) = &inst.result {
+                    for arm in [&left.value, &right.value] {
+                        if let LlValue::Local(name) = arm {
+                            if is_tg(types.get(name)) {
+                                uf.union(result, name);
+                            }
+                        }
+                    }
+                }
+            }
+        } else if let Some((result, base)) = inst.identity_ptr_bitcast() {
+            if is_tg(types.get(result)) && is_tg(types.get(base)) {
+                uf.union(result, base);
+            }
+        }
+        if let Some(gep) = inst.gep() {
+            if let LlValue::Local(base) = &gep.base.value {
+                if is_tg(types.get(base)) {
+                    if let Some(result) = &inst.result {
+                        types
+                            .entry(result.clone())
+                            .or_insert(LlType::Ptr(3));
+                        uf.union(result, base);
+                    }
+                    accesses.push((base.clone(), gep.source_ty.clone()));
+                }
+            }
+        }
+        if let Some(load) = &inst.load() {
+            if let LlValue::Local(pointer) = &load.ptr.value {
+                if is_tg(types.get(pointer)) {
+                    accesses.push((pointer.clone(), load.result_ty.clone()));
+                }
+            }
+        }
+        if let Some((object, pointer)) = inst.store().as_deref() {
+            if let LlValue::Local(name) = &pointer.value {
+                if is_tg(types.get(name)) {
+                    accesses.push((name.clone(), object.ty.clone()));
+                }
+            }
+        }
+    }
+
+    let mut by_root: HashMap<String, Vec<LlType>> = HashMap::default();
+    for (name, ty) in accesses {
+        let entry = by_root.entry(uf.find(&name)).or_default();
+        if !entry.contains(&ty) {
+            entry.push(ty);
+        }
+    }
+    let mut params_by_root: HashMap<String, Vec<String>> = HashMap::default();
+    for (name, ty) in &f.params {
+        if matches!(ty, LlType::Ptr(3)) {
+            params_by_root
+                .entry(uf.find(name))
+                .or_default()
+                .push(name.clone());
+        }
+    }
+    let mut result = HashMap::default();
+    for (root, params) in params_by_root {
+        let Some(seen) = by_root.get(&root) else {
+            continue;
+        };
+        let [pointee] = seen.as_slice() else {
+            continue;
+        };
+        for param in params {
+            result.insert(param, pointee.clone());
+        }
+    }
+    result
 }
 
 #[cfg(test)]

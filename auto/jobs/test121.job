@@ -1,0 +1,20 @@
+JOB_ID="test121"
+JOB_MODE="custom"
+JOB_BUILD=''
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0; bash scripts/metal_perf_bench.sh --devices 1,0 --tag test121 || rc=1; bash scripts/face_detection_test.sh || rc=1; bash scripts/status_docs_test.sh || rc=1; bash scripts/core_regression_test.sh || rc=1; if [ "$rc" = 0 ]; then echo "RESULT OK"; else echo "RESULT FAIL"; fi; exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_TEST_TIMEOUT=480
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test121 (kickoff of 2026-12-26 Metal compute performance optimization loop; reboot test, no driver install): preboot backs up known-good and reboots to verify LaunchAgent/postboot/Wi-Fi/auto-agent chain, then postboot measures baseline with new scripts/metal_perf_bench.sh --devices 1,0 --tag test121 (full Geekbench 4 Metal Compute on MX250 NVMTL and Intel, per-workload scores/ratios), face_detection_test.sh, status_docs_test.sh, core_regression_test.sh. Expected RESULT OK; after postboot JOB_ACTION=agent launches headless Claude (auto/prompts/iterate.md) to start the optimization loop. Baseline to beat: MX250 18405 vs Intel 22107; biggest gaps Sobel 0.54x, Histogram 0.44x, SFFT 0.76x, Face 0.75x, Gaussian 0.85x; wins RAW 1.32x/DOF 1.32x/Particle 1.16x. New target/tooling documented in auto/TODO.md §0, auto/prompts/iterate.md, scripts/metal_perf_bench.sh. Next agent must pick a minimal translator/NAK optimization (uniform constant-buffer load hoisting / byte-load widening / SM61 addressing / branch if-conversion), verify locally, submit next JOB_REBOOT=1 job."

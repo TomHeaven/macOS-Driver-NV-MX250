@@ -1,0 +1,20 @@
+JOB_ID="test122"
+JOB_MODE="nvk"
+JOB_BUILD='set -e; SRC="$ROOT/tmp/nvk-xmad-out/libvulkan_nouveau.dylib"; [ -f "$SRC" ] || { echo "missing fresh NVK build $SRC"; exit 1; }; echo "1549e6583d227ec5c1c548f7882d546e4c0f78151b0a1c23914394c568853f32  $SRC" | shasum -a 256 -c -; [ "$(lipo -archs "$SRC")" = "x86_64" ] || { echo "staged NVK is not x86_64"; exit 1; }; [ -f "$ROOT/src/nullmoth-nvidia-macos-driver/nvk/nvk-nak-pascal-xmad.patch" ] || { echo "missing XMAD patch in nvk/"; exit 1; }; mkdir -p "$STAGE/nvmtl"; cp "$SRC" "$STAGE/nvmtl/libvulkan_nouveau.dylib"; strings -a "$STAGE/nvmtl/libvulkan_nouveau.dylib" | grep -F "no NVAccel, NVRM or NVRMLegacy service" >/dev/null; ls -l "$STAGE/nvmtl/libvulkan_nouveau.dylib"; shasum -a 256 "$STAGE/nvmtl/libvulkan_nouveau.dylib"'
+JOB_KEXT=""
+JOB_NVK=1
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0; bash scripts/metal_perf_bench.sh --devices 1 --workloads 203,210 --tag test122_target || rc=1; bash scripts/metal_perf_bench.sh --devices 1,0 --tag test122 || rc=1; bash scripts/face_detection_test.sh || rc=1; bash scripts/msaa_sysmem_fault_test.sh || rc=1; bash scripts/status_docs_test.sh || rc=1; bash scripts/core_regression_test.sh || rc=1; if [ "$rc" = 0 ]; then echo "RESULT OK"; else echo "RESULT FAIL"; fi; exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_TEST_TIMEOUT=600
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test122 Metal compute optimization: lower Pascal SM61 32-bit integer multiply/imad to 3x XMAD in NAK. Root cause: SM61 IMAD/IMUL executes a slow 86-cycle variable-latency path (~10 G lane-ops/s vs ~600-770 GFLOPS FFMA and ~250 G/s IADD), NAK sm<70 only emitted OpIMul/OpIMad and has_imad32 was dev.sm>=70; Sobel and Histogram are multiply-heavy. Patch src/nullmoth-nvidia-macos-driver/nvk/nvk-nak-pascal-xmad.patch (6 NAK files: ir.rs adds OpXmad; sm50.rs encodes XMAD register form opcode 0x5b00 with psl/mrg/CBCC/h1 bits per nv50_ir_emit_gm107; builder.rs xmad_mul_to emits the 3-XMAD sequence nv50_ir LateAlgebraicOpt::handleMULMAD uses, for imul and imul_2x32_64 low word on sm50-69; from_nir.rs nir_op_imad uses xmad_mul on sm50-69; api.rs has_imad32 dev.sm>=50; opt_instr_sched_common.rs marks OpXmad fixed-latency ALU). scripts/build_legacy_nvk.sh now appends caller NVK_EXTRA_PATCHES (backup tmp/test122_diag/pre/build_legacy_nvk.sh.orig); scripts/status_docs_test.sh and scripts/core_regression_test.sh now compare installed NVK against staged auto/staging/nvmtl/libvulkan_nouveau.dylib when present (pre backups in tmp/test122_diag/pre). Local verification: patch dry-run clean on fresh Mesa 90a959eb + 3.1 + legacy chain and applies byte-identically; clean build tmp/nvk-xmad-out completed (0 warnings, 2328 exports, LC_UUID 6821DF98-BBFD-3DC4-9378-6F9AB7D51528, sha256 1549e6583d227ec5c1c548f7882d546e4c0f78151b0a1c23914394c568853f32; logs tmp/test122_diag/build_fresh.log); tmp/t122_diag/vkbench on fresh dylib: mul32 random 32-bit mul+add 0/9974272 mismatches 2.090 ms, gray.comp 0/9974272 mismatches 2.322 ms (old NVK 6.3-9.9 ms), mul_indep 2.137 ms (old 6.3 ms). test121 baseline NVMTL 18083 vs Intel 20349: Sobel 13486/23845=0.566x, Histogram 9725/20162=0.482x, SFFT 2315/2620, Gaussian 23502/29371, Face 9982/11786, RAW 138629/98355, DOF 53020/37175, Particle 21848/18442. JOB_BUILD verifies sha and stages dylib to STAGE/nvmtl; preboot backup-known-good then install-nvk (re-signs staged dylib in place) and reboots. Postboot runs metal_perf_bench target subset 203,210 on device 1, full devices 1,0 --tag test122, face_detection_test, msaa_sysmem_fault_test, status_docs_test, core_regression_test; expected RESULT OK with Sobel/Histogram much faster and total score up; if FAIL keep logs in auto/results/test122 and roll back via known-good."

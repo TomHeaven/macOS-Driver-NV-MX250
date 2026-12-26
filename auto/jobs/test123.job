@@ -1,0 +1,20 @@
+JOB_ID="test123"
+JOB_MODE="nvk"
+JOB_BUILD='set -e; SRC="$ROOT/tmp/nvk-crs-out/libvulkan_nouveau.dylib"; [ -f "$SRC" ] || { echo "missing clean NVK build $SRC"; exit 1; }; echo "a00fb2af4d227b2f300c10f6ccc4a4754570b37bb53604edb4f6b486855a8cd4  $SRC" | shasum -a 256 -c -; [ "$(lipo -archs "$SRC")" = "x86_64" ] || { echo "staged NVK is not x86_64"; exit 1; }; [ -f "$ROOT/src/nullmoth-nvidia-macos-driver/nvk/nvk-nak-pascal-xmad.patch" ] && [ -f "$ROOT/src/nullmoth-nvidia-macos-driver/nvk/nvk-nak-pascal-crs-punroll.patch" ] || { echo "missing XMAD/CRS patches in nvk/"; exit 1; }; mkdir -p "$STAGE/nvmtl"; cp "$SRC" "$STAGE/nvmtl/libvulkan_nouveau.dylib"; strings -a "$STAGE/nvmtl/libvulkan_nouveau.dylib" | grep -F "no NVAccel, NVRM or NVRMLegacy service" >/dev/null; ls -l "$STAGE/nvmtl/libvulkan_nouveau.dylib"; shasum -a 256 "$STAGE/nvmtl/libvulkan_nouveau.dylib"'
+JOB_KEXT=""
+JOB_NVK=1
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0; bash scripts/metal_perf_bench.sh --devices 1 --workloads 307 --tag test123_target || rc=1; bash scripts/metal_perf_bench.sh --devices 1,0 --tag test123 || rc=1; bash scripts/face_detection_test.sh || rc=1; bash scripts/msaa_sysmem_fault_test.sh || rc=1; bash scripts/status_docs_test.sh || rc=1; bash scripts/core_regression_test.sh || rc=1; if [ "$rc" = 0 ]; then echo "RESULT OK"; else echo "RESULT FAIL"; fi; exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_TEST_TIMEOUT=600
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test123 Metal compute optimization: Gaussian Blur (workload 307, convolve_1d_horizontal ~11.4ms + convolve_1d_vertical ~12.1ms, d=9) was the only remaining <1.0x workload after test122 (0.854x; MX250 27038 vs Intel 21610 = 1.251x). Root cause: SM61 NAK structured loop emits pcnt/ssy/bra/sync/cont per iteration (control ops 13-cycle latency + delay-2 nop), and nak_cg_punroll rejected nir_instr_type_tex so texture loops never unrolled; NIR marks the loop exit condition uniform. Fix = nvk/nvk-nak-pascal-crs-punroll.patch (applied after nvk-nak-pascal-xmad.patch): (1) nak_nir.c nak_cg_punroll_block_cost accepts nir_instr_type_tex and counts it in loads (tex+load -> F=4, punroll2 F/2 cascade); (2) nak/from_nir.rs crs_elide() for SM<70 compute/kernel only (NVMTL_NAK_NO_CRS_ELIDE=1 kill switch): uniform if (nir_src_is_divergent false) skips SSY/SYNC; uniform loop (!nir_loop_is_divergent) skips PCNT/PBK/CONT/BRK; jumps fall back to plain BRA via peek_crs; divergent control keeps full CRS. Graphics path untouched. Pre backups tmp/test123_diag/pre/{nak_nir.c.pre,from_nir.rs.pre}; diagnostics tmp/test123_diag/. Patch verified on tmp/test122_diag/mesa-base + xmad (byte-identical after apply). Clean build NVK_EXTRA_PATCHES='nvk-nak-pascal-xmad nvk-nak-pascal-crs-punroll' bash scripts/build_legacy_nvk.sh tmp/nvk-crs-out: 0 warnings, 2328 exports identical to xmad build, LC_UUID EFCD92A4-3944-3868-B39D-85C435D8CBAF, sha256 a00fb2af4d227b2f300c10f6ccc4a4754570b37bb53604edb4f6b486855a8cd4 (byte-identical to incremental build; builds deterministic). Local vklooptest (Vulkan harness for local NVK dylib, bit-exact save/ref vs installed NVK): loop_tex 0/4194304 mismatches 4.014->3.062ms (~24%), loop_tex_brk (Geekbench shape) 0/4194304 4.098->3.186ms, loop_alu 0/262144 0.140->0.113ms (~19%), loop_div/loop_divbreak/loop_nested/loop_uni_brkcont/loop_divcond 0 mismatches, loop_tex{, _brk} d=1..17 all 0 mismatch; NAK dump clean dylib loop_alu 50->44 instr (pcnt/cont/brk=0), loop_tex 115->242, loop_tex_brk 115->248. JOB_BUILD verifies sha and stages dylib to STAGE/nvmtl; preboot backup-known-good then install-nvk (re-signs staged dylib in place) and reboots. Postboot runs Gaussian target subset 307 on device 1, full devices 1,0 --tag test123, face_detection_test, msaa_sysmem_fault_test, status_docs_test, core_regression_test; expected RESULT OK with Gaussian score up to >= Intel and no regressions in other workloads; if FAIL keep logs in auto/results/test123 and roll back via known-good."

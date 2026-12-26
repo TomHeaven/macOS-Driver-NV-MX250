@@ -114,6 +114,8 @@
   .issue-card.issue-none { border-left-color: var(--border); }
   .issue-short { font-size: 17px; font-weight: 650; line-height: 1.45; overflow-wrap: anywhere; }
   .plan { font-size: 15px; font-weight: 600; line-height: 1.55; overflow-wrap: anywhere; }
+  .plan-label { font-size: 11px; letter-spacing: .04em; color: var(--text-muted); margin-bottom: 4px; }
+  .plan-label + .plan { margin-bottom: 2px; }
   .inline-fold { margin-top: 12px; }
   .inline-fold > summary { cursor: pointer; font-size: 12px; color: var(--accent); user-select: none; }
   .inline-fold .fold-body { margin-top: 8px; }
@@ -230,6 +232,9 @@
     </div>
     <div class="card">
       <div class="card-head"><h2>下一步计划</h2></div>
+      <div class="plan-label">Claude 当前正在做</div>
+      <div class="plan" id="planDoing">—</div>
+      <div class="plan-label" style="margin-top:12px">下一步要做什么</div>
       <div class="plan" id="planSummary">—</div>
       <div class="sub" id="planMeta"></div>
       <div id="planPending"></div>
@@ -349,6 +354,7 @@
     var auto = d.automation || {};
     var issue = d.issue || {};
     var agent = d.agent || {};
+    var act = d.agent_activity || {};
     var plan = d.next_plan || {};
     var pending = d.pending_jobs || [];
     var rm = d.roadmap || { goal: "", stages: [], counts: {}, percent: 0 };
@@ -459,9 +465,15 @@
     }
 
     // Next plan
-    setText("planSummary", plan.summary || "—");
-    $("planMeta").textContent = "待执行 job：" + pending.length + " · 当前阶段：" + phaseLabel(job.phase) +
-      (pending.length ? " · 下一轮：" + pending[0].id : "");
+    var doingTxt = act.doing || plan.doing || agent.doing || "";
+    var nextTxt = act.next || plan.next || "";
+    setText("planDoing", doingTxt || (agent.running ? "（agent 尚未写入当前活动；将显示实时进程/文件线索）" : "—"));
+    setText("planSummary", nextTxt || plan.summary || "—");
+    var planMetaBits = ["待执行 job：" + pending.length, "当前阶段：" + phaseLabel(job.phase)];
+    if (pending.length) planMetaBits.push("下一轮：" + pending[0].id);
+    if (act.source) planMetaBits.push("来源 " + act.source);
+    if (act.updated) planMetaBits.push("活动更新 " + act.updated);
+    $("planMeta").textContent = planMetaBits.join(" · ");
     if (pending.length) {
       $("planPending").innerHTML = '<div class="sub">队列：' + pending.map(function (p) {
         return esc(p.id) + "（" + esc(p.action || "-") + (p.reboot ? "，重启" : "") + "）";
@@ -547,6 +559,10 @@
         '<dt>状态</dt><dd>运行中（PID ' + esc(agent.pid) + '，父进程 ' + esc(agent.parent ? agent.parent.pid : "-") + '）</dd>' +
         '<dt>已运行</dt><dd>' + esc(agent.elapsed || "-") + '</dd>' +
         '<dt>CPU</dt><dd>' + esc(agent.cpu || "-") + '% · 状态 ' + esc(agent.stat || "-") + '</dd>' +
+        '<dt>正在做</dt><dd>' + esc(act.doing || agent.doing || "-") + '</dd>' +
+        '<dt>下一步</dt><dd>' + esc(act.next || agent.next || plan.summary || "-") + '</dd>' +
+        (act.updated || act.source ? '<dt>活动记录</dt><dd>' + esc((act.updated || "-") + " · " + (act.source || "-")) + '</dd>' : '') +
+        (act.details && act.details.length ? '<dt>活动线索</dt><dd><ul class="list">' + act.details.map(function (x) { return "<li>" + esc(x) + "</li>"; }).join("") + '</ul></dd>' : '') +
         '<dt>命令行</dt><dd class="mono">' + esc(agent.cmd || "-") + '</dd>' +
         '<dt>父进程</dt><dd class="mono">' + esc(agent.parent ? agent.parent.command : "-") + '</dd>' +
         '</dl>';

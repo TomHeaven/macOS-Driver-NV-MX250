@@ -237,7 +237,199 @@ def extract_issue(res_dir, summary, latest_summary_path):
     }
 
 
-def summarize_next_plan(job_id, job_conf, agent, pending, remaining, max_iter, used_iter, latest_summary, phase="idle", pending_reboot=""):
+def load_agent_progress():
+    path = STATE / "agent_progress.json"
+    try:
+        d = json.loads(read_text(path))
+    except Exception:
+        return None
+    if not isinstance(d, dict):
+        return None
+    doing = str(d.get("doing") or "").strip()
+    nxt = str(d.get("next") or d.get("next_step") or "").strip()
+    if not doing and not nxt:
+        return None
+    details = d.get("details") or []
+    if isinstance(details, str):
+        details = [details]
+    if not isinstance(details, list):
+        details = []
+    return {
+        "updated": str(d.get("updated") or "").strip(),
+        "doing": doing,
+        "next": nxt,
+        "details": [str(x).strip() for x in details if str(x).strip()][:8],
+        "source": "agent_progress.json",
+    }
+
+
+def _proc_table():
+    try:
+        out = subprocess.run(["ps", "-axo", "pid,ppid,command"], capture_output=True, text=True, timeout=5).stdout
+    except Exception:
+        return []
+    rows = []
+    for line in out.splitlines()[1:]:
+        parts = line.strip().split(None, 2)
+        if len(parts) < 3 or not parts[0].isdigit():
+            continue
+        rows.append({"pid": int(parts[0]), "ppid": int(parts[1]) if parts[1].isdigit() else 0, "cmd": parts[2]})
+    return rows
+
+
+def _descendant_commands(root_pid, rows):
+    children = {}
+    for r in rows:
+        children.setdefault(r["ppid"], []).append(r)
+    out, stack, seen = [], [int(root_pid)], set()
+    while stack:
+        pid = stack.pop()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        for r in children.get(pid, []):
+            if r["pid"] not in seen:
+                out.append(r)
+                stack.append(r["pid"])
+    return out
+
+
+def _recent_tmp_files(limit=6, age_sec=1800):
+    """Fast recent-file scan: top-level tmp + shallow *_diag dirs + the known Mesa compiler dirs.
+    Never recursively walk all of tmp (it holds large LLVM/Mesa build trees)."""
+    now = time.time()
+    found = {}
+
+    def add(path):
+        try:
+            if not path.is_file() or path.name.endswith((".log", ".err", ".out")):
+                return
+            st = path.stat()
+            if now - st.st_mtime > age_sec:
+                return
+            rel = str(path.relative_to(ROOT))
+            if rel.startswith("tmp/tc/nvk-legacy-out/mesa/build/"):
+                return
+            if rel not in found or st.st_mtime > found[rel]:
+                found[rel] = st.st_mtime
+        except OSError:
+            pass
+
+    def scan_dir(d, max_entries, depth, allowed_subdirs=None):
+        try:
+            entries = list(os.scandir(d))[:max_entries]
+        except OSError:
+            return
+        for e in entries:
+            try:
+                p = Path(e.path)
+                if e.is_file(follow_symlinks=False):
+                    add(p)
+                elif depth > 0 and e.is_dir(follow_symlinks=False):
+                    if allowed_subdirs is None or e.name in allowed_subdirs:
+                        scan_dir(p, max_entries, depth - 1, allowed_subdirs)
+            except OSError:
+                continue
+
+    tmp = ROOT / "tmp"
+    if not tmp.exists():
+        return []
+    try:
+        top = list(os.scandir(tmp))
+    except OSError:
+        return []
+    for e in top:
+        try:
+            p = Path(e.path)
+            if e.is_file(follow_symlinks=False):
+                add(p)
+            elif e.is_dir(follow_symlinks=False):
+                if e.name.endswith("_diag"):
+                    scan_dir(p, 200, 2, {"vk", "sh", "sh2", "gp_air", "alu_air", "spvcache"})
+                elif e.name in ("metal_perf_bench", "face_detection_test", "gb4probe"):
+                    scan_dir(p, 100, 1)
+        except OSError:
+            continue
+    for rel in (
+        "tmp/tc/nvk-legacy-out/mesa/src/nouveau/compiler/nak",
+        "tmp/tc/nvk-legacy-out/mesa/src/nouveau/vulkan",
+    ):
+        d = ROOT / rel
+        if d.is_dir():
+            scan_dir(d, 300, 0)
+    out = sorted(found.items(), key=lambda kv: -kv[1])[:limit]
+    return [rel for rel, _ in out]
+
+
+def _command_snippet(cmd, keys, maxlen=220):
+    low = cmd.lower()
+    for k in keys:
+        i = low.find(k)
+        if i < 0:
+            continue
+        start = max(0, i - 24)
+        ev = cmd.find("eval '", start)
+        if 0 <= ev < i:
+            start = ev + 6
+        snip = cmd[start:start + maxlen].strip()
+        return snip
+    return ""
+
+
+def describe_live_activity(agent):
+    if not agent or not agent.get("pid"):
+        return {"doing": "", "next": "", "updated": "", "details": [], "source": "live", "process": "", "recent_files": []}
+    rows = _proc_table()
+    desc = _descendant_commands(agent.get("pid"), rows)
+    proc_txt = ""
+    details = []
+    gpu_keys = ("vkbench", "alubench", "gpubench", "membench", "mulbench", "clock_probe", "devbench")
+    # Prefer the real binary invocation over shell wrappers whose command line merely contains the name.
+    for r in sorted(desc, key=lambda x: (0 if any(x["cmd"].lstrip().startswith(p) or ("/" + p) in x["cmd"].split(" ")[0] for p in gpu_keys) else 1, len(x["cmd"]))):
+        cmd = r["cmd"]
+        low = cmd.lower()
+        if any(x in low for x in gpu_keys):
+            proc_txt = "运行 GPU 微基准：" + (_command_snippet(cmd, gpu_keys) or cmd[:220])
+            break
+        if "geekbench_x86_64" in low or "geekbench 4" in low:
+            proc_txt = "运行 Geekbench Metal 基准：" + (_command_snippet(cmd, ("geekbench_x86_64", "geekbench 4")) or cmd[:220])
+            break
+    if not proc_txt:
+        for r in desc:
+            low = r["cmd"].lower()
+            if any(x in low for x in ("ninja -c", "meson ", "cargo build", "cargo test", "xcrun clang", "build_legacy_nvk", "build_nvmtl_plugin", "build_xlate")):
+                proc_txt = "构建/编译：" + (_command_snippet(r["cmd"], ("ninja -c", "meson ", "cargo build", "cargo test", "xcrun clang", "build_legacy_nvk", "build_nvmtl_plugin", "build_xlate")) or r["cmd"][:220])
+                break
+    if not proc_txt:
+        for r in desc:
+            low = r["cmd"].lower()
+            if any(x in low for x in ("nvauto", "run_preboot", "postboot", "metal_perf_bench", "face_detection_test", "core_regression_test")):
+                proc_txt = "运行自动化脚本：" + (_command_snippet(r["cmd"], ("nvauto", "run_preboot", "postboot", "metal_perf_bench", "face_detection_test", "core_regression_test")) or r["cmd"][:220])
+                break
+    if not proc_txt:
+        for r in desc:
+            if any(x in r["cmd"] for x in ("bash -c", "zsh -c", "python", "clang", "sh ")):
+                proc_txt = "执行命令：" + (_command_snippet(r["cmd"], ("eval '", "python", "clang", "bash -c", "zsh -c")) or r["cmd"][:220])
+                break
+    recent = _recent_tmp_files()
+    if recent:
+        details.append("最近改动/生成的 tmp 文件：" + ", ".join(recent[:4]))
+    for r in desc:
+        if any(x in r["cmd"].lower() for x in ("vkbench", "alubench", "gpubench", "membench", "mulbench", "ninja -c", "build_legacy_nvk")):
+            details.append("活动进程：" + (_command_snippet(r["cmd"], gpu_keys + ("ninja -c", "build_legacy_nvk")) or r["cmd"][:220]))
+            break
+    return {
+        "doing": proc_txt,
+        "next": "",
+        "updated": "",
+        "details": details,
+        "source": "live process/tmp scan",
+        "process": proc_txt,
+        "recent_files": recent,
+    }
+
+
+def summarize_next_plan(job_id, job_conf, agent, pending, remaining, max_iter, used_iter, latest_summary, phase="idle", pending_reboot="", agent_activity=None):
     notes_path = STATE / "AGENT_NOTES.md"
     notes = read_text(notes_path).strip()
     plan = ""
@@ -249,7 +441,17 @@ def summarize_next_plan(job_id, job_conf, agent, pending, remaining, max_iter, u
         first = pending[0]
         plan = f"待执行 job {first['id']}（{first.get('action') or 'action?'}，reboot={first.get('reboot') or '?'}）：{first.get('notes') or '(无说明)'}"
     if not plan and agent:
-        plan = f"无人值守 Claude 正在分析 {job_id or '当前任务'} 的结果并准备下一轮修复；完成后会自动提交新 job → 安装/重启 → 再测试。"
+        act = agent_activity or {}
+        doing = (act.get("doing") or "").strip()
+        nxt = (act.get("next") or "").strip()
+        if doing and nxt:
+            plan = f"Claude 当前正在做：{doing} 下一步：{nxt}"
+        elif doing:
+            plan = f"Claude 当前正在做：{doing}"
+        elif nxt:
+            plan = f"下一步：{nxt}"
+        else:
+            plan = f"headless Claude 正在处理 {job_id or '当前任务'}（尚未写入具体活动；请更新 auto/state/agent_progress.json）。"
     if not plan and notes:
         # prefer a "Next/下一步" section, else the first non-heading line
         lines = notes.splitlines()
@@ -273,8 +475,14 @@ def summarize_next_plan(job_id, job_conf, agent, pending, remaining, max_iter, u
         plan = "等待人工/下一轮启动：可手动运行 nvauto run-next 或让 agent 继续。"
     if not plan:
         plan = "等待下一轮任务。"
+    act = agent_activity or {}
     return {
-        "summary": plan[:700],
+        "summary": plan[:1400],
+        "doing": (act.get("doing") or "")[:1000],
+        "next": (act.get("next") or "")[:1000],
+        "progress_updated": act.get("updated") or "",
+        "progress_source": act.get("source") or "",
+        "progress_details": act.get("details") or [],
         "notes_full": notes[-4000:] if notes else "",
         "notes_path": str(notes_path) if notes else "",
     }
@@ -437,7 +645,21 @@ def build_status():
                 "file": p.name,
             })
 
-    next_plan = summarize_next_plan(job_id, job_conf, agent, pending, remaining, max_iter, used_iter, summary, phase, pending_reboot)
+    progress = load_agent_progress()
+    live_activity = describe_live_activity(agent) if agent else {"doing": "", "next": "", "updated": "", "details": [], "source": "", "process": "", "recent_files": []}
+    if progress:
+        agent_activity = {
+            "doing": progress.get("doing") or live_activity.get("doing") or "",
+            "next": progress.get("next") or live_activity.get("next") or "",
+            "updated": progress.get("updated") or "",
+            "source": "agent_progress.json",
+            "details": (progress.get("details") or []) + (live_activity.get("details") or []),
+            "live_process": live_activity.get("process") or "",
+            "recent_files": live_activity.get("recent_files") or [],
+        }
+    else:
+        agent_activity = live_activity
+    next_plan = summarize_next_plan(job_id, job_conf, agent, pending, remaining, max_iter, used_iter, summary, phase, pending_reboot, agent_activity)
 
     agent_log_path = (latest_dir / "agent.log") if latest_dir else None
     agent_log_tail = ""
@@ -486,6 +708,7 @@ def build_status():
         },
         "issue": issue,
         "next_plan": next_plan,
+        "agent_activity": agent_activity,
         "agent": {
             "running": bool(agent),
             "pid": agent["pid"] if agent else None,
@@ -496,6 +719,10 @@ def build_status():
             "parent": parent,
             "log_path": str(agent_log_path) if agent_log_path else "",
             "log_tail": agent_log_tail,
+            "doing": agent_activity.get("doing") or "",
+            "next": agent_activity.get("next") or "",
+            "activity_updated": agent_activity.get("updated") or "",
+            "activity_source": agent_activity.get("source") or "",
         },
         "pending_jobs": pending,
         "history": history,

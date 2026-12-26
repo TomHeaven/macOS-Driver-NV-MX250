@@ -24,6 +24,6 @@ export PKG_CONFIG_PATH="$TC/spirv/lib/pkgconfig:$TC/spirv-translator/lib/pkgconf
 export NVK_SYSROOT="$TC/sysroot"
 export NVK_JOBS=${NVK_JOBS:-6}
 export NVK_FLOOR=${NVK_FLOOR:-15.0}
-export NVK_EXTRA_PATCHES="nvk-legacy-rm nvk-legacy-sync nvk-legacy-ctrl nvk-gpu-util nvk-copy-ce nvk-va-cache"
+export NVK_EXTRA_PATCHES="nvk-legacy-rm nvk-legacy-sync nvk-legacy-ctrl nvk-gpu-util nvk-copy-ce nvk-va-cache${NVK_EXTRA_PATCHES:+ $NVK_EXTRA_PATCHES}"
 mkdir -p "$OUT"
 bash "$REPO/build/build_nvk.sh" "$MESA" "$OGKM" "$OUT" 3.1

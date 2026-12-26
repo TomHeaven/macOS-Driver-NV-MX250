@@ -1,76 +1,76 @@
 {
- "goal": "让 MateBook X Pro 2020 的 NVIDIA MX250（GP108，10de:1d52，displayless 3D controller）作为离屏 Metal 加速设备可用：NVRMLegacy（NVIDIA 387 Legacy RM）→ NVAccel → NVMTLDriver.bundle → legacy NVK（libvulkan_nouveau.dylib），由 NVK 渲染到 buffer/IOSurface 再交给 Intel iGPU 显示。内屏与桌面始终由 Intel iGPU 驱动；不追求点亮 NVIDIA framebuffer。下一步主要目标（2026-12-24 用户指定）：NVDEC 硬解 / NVENC 硬编重新立项（auto/TODO.md §0）。",
- "updated": "2026-12-25",
- "stages": [
-  {
-   "id": "s1",
-   "title": "硬件确认与平台准备",
-   "status": "done",
-   "detail": "确认 MX250 为 GP108 / PCI 030200 3D controller，显示引擎被 fuse 关闭（displayless/floorswept）；提取 VBIOS；准备 U 盘 EFI、SMBIOS/WhateverGreen 配置与自动登录测试环境。",
-   "evidence": "测试 #1–#12：确认 display engine 寄存器返回 0xBADF1301，class 0x73/NVDA framebuffer 路线不可用"
-  },
-  {
-   "id": "s2",
-   "title": "387 Legacy RM 内核套件",
-   "status": "done",
-   "detail": "加载 NVIDIA 10.13 Web Driver 387.10.10.10.40.140 的 RM kexts（NVDAStartupWeb、NVDAResmanWeb、NVDAGP100HalWeb/GM100HalWeb）与 NVRMLegacy 桥；完成 AuxKC 构建/签名/发布流程，RM rmStart/osInit 成功。",
-   "evidence": "测试 #7–#12；确认放弃 NVDA framebuffer，转向离屏/Metal 路线"
-  },
-  {
-   "id": "s3",
-   "title": "Legacy NVK 与自建工具链",
-   "status": "done",
-   "detail": "在本机自建 x86_64 macOS 15 工具链（LLVM 22.1.8 + Clang、SPIRV-Tools、SPIRV-LLVM-Translator 22.1.9、Rust 1.100、bindgen/cbindgen、glslang、meson/ninja），基于 Mesa 90a959eb + 3.1 patch chain + nvk-legacy-rm 编出 libvulkan_nouveau.dylib；完成自动化安装与 KextPolicy 同步。",
-   "evidence": "libvulkan_nouveau.dylib 19,395,528 B，legacy markers 校验通过；自动化脚本 auto/"
-  },
-  {
-   "id": "s4",
-   "title": "NVAccel + NVMTL Metal 桥接",
-   "status": "done",
-   "detail": "NVAccel 启动与 60s headless 握手（NVRMLegacy IOProbeScore=1000 修复启动序）；debug.nvaccel_headless=1；NVMTLDriver.bundle 加载 legacy NVK；解决 387 RM 的调用方预选 handle、GPU_GET_NAME_STRING 132B 旧布局、GR info 索引偏移(-3)，以及 NVAccel headless 检查跳过 NVDAResmanWeb 的 NVDA framebuffer（避免 MetalPluginName 被 withheld）等兼容问题。",
-   "evidence": "test14 NVAccel start；test17 通过 NVK pdev 初始化（SM 0x601→sm61）；test19 headless 检查正确识别 AppleIntelFramebuffer，debug.nvaccel_headless=1，Metal 设备枚举阶段到达 vkCreateDevice"
-  },
-  {
-   "id": "s5",
-   "title": "NVK 设备与上下文创建（vkCreateDevice）",
-   "status": "done",
-   "detail": "387 RM 的 NV_CHANNEL_ALLOC_PARAMS 首部布局已核对（128B，hContextShare@0x18、hVASpace@0x1c）。test21-25 依次解决：注入 per-device FERMI_VASPACE_A、放行 0x9067/0xa06c、翻译 610 TSG 参数为 387 8B 并注入设备 VA、解码 nvlog 定位 0xc06f 0x57 来自 kchannelConstruct 检查 hObjectBuffer、注入 0x50a0 VA 句柄作为候选 hObjectBuffer（test25 candidate 1 被接受）。test26 再翻译 610 GPFIFO_SCHEDULE 3B 参数为 387 1B {bEnable}、修复释放后残留 VA/DMA 句柄并复用有效 VA，vkCreateDevice 成功，NVK 报告 Graphics Device (NVK GP108-B) api 1.3.363，Metal 命令队列创建成功。；test27：修复 pte_kind 翻译后 vkCreateDevice/队列/管线/缓冲全部成功（MTLCopyAllDevices 枚举到 NVK GP108-B，新缓冲/管线编译成功，G-SUB 提交 6 次），但首个 fence 超时（dummy zero-fill vkWaitForFences -> 2，随后 60s 挂起被杀），无 fault notifier；确认根因是 legacy 路径仍发 Volta+ NVC36F 信号量方法（0x5c..0x6c），Pascal 通道类 0xc06f 只有 SEMAPHOREA..D（0x10..0x1c，32 位载荷）；test28 改为 legacy 用 NV906F SEMAPHOREA..D 并加提交诊断",
-   "evidence": "test25：0xc06f candidate 1 (hObjectBuffer=0x10000009) 被接受，handle 0x10000011，GPFIFO_SCHEDULE 0x3a=INVALID_PARAM_STRUCT；test26：翻译 GPFIFO_SCHEDULE 后 vkCreateDevice 成功，NVMTL: vk: UP in this Metal process — \"Graphics Device (NVK GP108-B)\" api 1.3.363, queue family 0；随后 vkBindImageMemory 因 unsupported pte_kind 0xfe 失败（转入 s6 修复）；test26：NVRMLegacy 翻译 610 GPFIFO_SCHEDULE 3B->387 1B，通道 0xc06f candidate 1 接受、TSG/ctxshare/子通道全部 status 0；test27：NVK 翻译 pte_kind（0xfe/0x01/0x2a/0x11/0x46/0x7b/0xc3）后设备枚举+管线/缓冲创建成功，但提交后 fence 永不完成（Volta+ 信号量方法在 Pascal 无效）；test28 提交 NVK Pascal SEMAPHOREA..D 修复，待验证"
-  },
-  {
-   "id": "s6",
-   "title": "首次离屏 Metal 计算",
-   "status": "done",
-   "detail": "MTLCopyAllDevices 枚举到 NVIDIA Metal 设备；mtlprobe compute fill kernel（4096 个 uint 填充并验证）通过；验证 GPU 可执行实际计算。",
-   "evidence": "test27：NVK 翻译 Pascal OS32 pte_kind 后 newComputePipelineStateWithFunction: fill 成功并发起 G-SUB 提交，但 Volta+ 信号量方法在 Pascal GPFIFO 类 0xc06f 不存在，vkWaitForFences 超时。test28：NVK legacy 提交改用 Pascal NV906F SEMAPHOREA..D（acquire ACQ_GEQ、release RELEASE_WFI_EN/DIS+RELEASE_SIZE_4BYTE），GPU 执行 fill kernel 并回读校验 compute readback: 4096/4096 words match (first 0x1000 0x1001, last 0x1fff)，PASS compute fill，RESULT OK。"
-  },
-  {
-   "id": "s7",
-   "title": "离屏渲染与 IOSurface 回读",
-   "status": "done",
-   "detail": "mtlprobe 渲染 BGRA8 64×64 clear + blit 回读校验；IOSurface-backed texture 在 headless 路径下拷贝回系统内存（debug.nvaccel_headless=1）；验证 offscreen 输出链路。",
-   "evidence": "test28：同一轮单进程验证全部离屏呈现链路——PASS render clear + blit readback（BGRA 191 127 64 255）；headless GPU 检测到显示由另一 GPU 负责，IOSurface 经系统内存拷出：PASS IOSurface-backed texture clear visible in system memory（iosurface readback BGRA 127 0 255 255, stride 256）；RESULT OK。"
-  },
-  {
-   "id": "s8",
-   "title": "Optimus 呈现与稳定化",
-   "status": "in_progress",
-   "detail": "普通应用可选 NVIDIA Metal 设备；离屏结果经系统内存交给 Intel iGPU WindowServer 显示；长时间稳定性、功耗/热检查、睡眠/唤醒限制确认、文档完善与开发结束后的自动化停用/系统恢复。",
-   "evidence": "test28–test31：mtlprobe 计算/渲染/IOSurface 系统内存回读全部 PASS，退出不挂起，同 boot 连续两次 mtlprobe rc=0，普通 GUI 服务自动枚举并使用 NVIDIA Metal。test32：8 顺序 + 4 并发 mtlprobe 全部 rc=0 RESULT OK，NVRMLegacy ioreg 状态全 0，kernel fault 0 行。test33：presentprobe 普通 Cocoa 应用选 NVIDIA Metal、CAMetalLayer 渲染/呈现、drawable IOSurface 中心像素 BGRA 127 0 255 255、窗口在 WindowServer onscreen=1，4 顺序 + 2 并发 mtlprobe 全部 rc=0 ok=1 nvk_reason=0，无 kernel fault。test34：powercheck 在 postboot LaunchAgent 上下文 PASS —— idle 温度 58–60 °C（8 次/14 s），mtlprobe rc=0 RESULT OK，负载后 59 °C，无 PreventSystemSleep 断言（PreventSystemSleep=0，仅 USB kernel assertion），NVRMLegacy 状态全 0 且 chanWin=1，NVAccel/NVRMLegacy 定义 PM 符号各 0 个（记录 S3 sleep/resume 不支持），kernel driver fault 扫描 0 行/1320 行，RESULT OK。README 已更新为当前架构/测试/限制/恢复文档；on 2026-12-23 运行 auto/disable_auto.sh 停用自动化（保留已安装驱动与结果），s8 关闭。 后续兼容性完善（2026-12-23）：系统信息实测 GFX0 model/rom-revision/VRAM,totalsize 由 387 NVDAStartupWeb/NVDAResmanWeb 填成 NVIDIA Chip Model / preset 1.0.0 / 256MB（BAR1），而 NVMTL 实际按 2048MB 工作；iStat Menus 的 Memory/Processor 为 0 因 NVAccel PerformanceStatistics 只有 Temperature(C)。已在 NVAccel/NVRMLegacy 实现 GFX0/NVAccel 名称 NVIDIA GeForce MX250、ROM 86.08.40.00.73、VRAM 2GiB 覆盖，NVRMLegacy 统计 0x003e/0x0040 RM 内存字节并经 NVRMLegacyStats 发布 vramUsedBytes/vramFreeBytes/inUseVidMemoryBytes。test35 以 JOB_REBOOT=0 内联安装 NVRMLegacy+NVAccel 并重建 AuxKC 成功（备份 known-good），待重启生效。Chrome 实测 GPU 进程加载 NVMTLDriver 被 Library Validation 拒绝（硬编码运行 + ad-hoc 插件 Team ID none），需 USB EFI 加 amfi_get_out_of_my_way=1 或重签 Chrome 副本；已新增 scripts/chrome_bench.py/html（Intel 基线 12×1024² 填充 median 96 ms）及 scripts/apply_bootarg_amfi.sh（未执行）。Geekbench 4 Metal 使用 NVIDIA 设备，多数子项有分，仅 Face Detection 为 0 导致总分 0，待抓 NVMTL 日志定位；Geekbench 进程退出后也出现内核 ?E 挂起。 2026-12-23 重启加载 test36 后验证：NVRMLegacy/NVAccel 新版本生效（UUID 更新）；连接配额压测 3×30=90 个 NVRMLegacy 连接（>旧 48 上限）时 mtl_default_dev 与 mtlprobe 仍 rc=0/RESULT OK，无 0xe00002c7；iStat Processor 统计链路生效：mtlprobe 负载时 NVAccel PerformanceStatistics Device Utilization %/GPU Core Utilization=98，2 s 空闲后衰减回 0，内存/Temperature 键正常；Chrome WebGL 基准可强制 GPU 进程选 NVMTL（scripts/mtl_force_nvidia.m 同时 interpose MTLCreateSystemDefaultDevice/MTLCopyAllDevices，scripts/chrome_bench.py；需 amfi_get_out_of_my_way=1）：NVIDIA 中位 63.3 ms vs Intel 124.8 ms（1.97×；早先一轮 56.4 vs 98.0 ms=1.74×），renderer 为 NVMTL/NVK、gl_error=0、像素一致；普通 Chrome 默认仍选 Intel，强制选择仅基准 harness；Geekbench 4 Face Detection=0/退出挂起按用户要求暂缓。详见 auto/results/test36/postboot_verify.md 与 auto/results/chrome_bench.json。 2026-12-23 test37：定位并修复 legacy NVK pte_kind 深度/模板分配——387 RM 对 block-linear depth/stencil 传 NVOS32_TYPE_STENCIL 返回 0x1f，改为 NVOS32_TYPE_DEPTH 后 0x11/0x46/0x2a 均被接受并返回目标 kind；安装签名 NVK sha 62b11761…（LC_UUID 96FD2CF3…），修复 Chrome 窗口模式 MTLPixelFormatDepth24Unorm_Stencil8 depth texture 失败。新增通用 per-app 启动器 scripts/nvmtl_force.m（构造时缓存 NVMTL_FORCE，避免 NVMTLDriver 清理 NVMTL_* 环境；interpose MTLCreateSystemDefaultDevice/MTLCopyAllDevices/MTLCopyAllDevicesWithObserver；self-test PASS）与 scripts/nvmtl_run.py（only/default、direct/--chrome/--app/--make-wrapper）。窗口化 Chrome 实测通过：scripts/chrome_gui_test.py + wincheck，Intel 与 NVIDIA 均窗口 onscreen=1、WindowServer 截图中心像素一致（NVIDIA 254,2,127,255）、magenta_ok、exit clean；报告 auto/results/chrome_gui_intel.json / chrome_gui_nvidia.json。PowerPoint 16.79.1 注入后 MTLCopyAllDevices 2->1 NVMTL，NVMTLDevice/NVK UP 3D api 1.3.363，newCommandQueue/depth state 创建成功且首页正常；多屏投影/幻灯片待外接显示验证。TODO：NVCODEC（NVDEC H.264/HEVC 已在 NVMTL 注册 VideoToolbox rating 1000，NVENC 对 NVK 设备缺 encoder library）；PowerPoint 空闲 util 显示 100% 现象待查。详见 auto/results/test37/verify.md。 2026-12-23 14:41–14:50 双屏 HDMI 实测：外接 1080p60 (1920x1080, 扩展桌面, x=1500) 与内屏 1500x1000；PowerPoint 16.79.1 以 NVMTL/NVK 打开展示文稿并进入幻灯片放映——HDMI 全屏显示第 3 页“引言(1)”，内屏显示演示者视图（当前/下一页、备注、缩略图、计时）；WindowServer 窗口 id=699 x=1500 1920x1080 与 id=700 x=0 1500x1000 均 onscreen=1；NVMTL/NVK 日志显示 Main/bitmap 管线、render target、IOSurface/private image、G-SUB 提交，无错误；NVAccel Device Utilization/GPU Core Utilization=100、温度≈60-61°C、VRAM≈325–390MB；截图与日志归档于 auto/results/test37/powerpoint/dualscreen_*。PowerPoint 多屏投影验证通过（自动化翻页因 TCC 未做）。 2026-12-23 test38：45 页 32MB PPTX（01 数据结构与算法绪论_02）打开时 NVRMLegacy per-connection fObjs[1024] 用尽（探针 tmp/nvrml_vacount 实测 1022 个 VA 后返回 0x1a NV_ERR_INSUFFICIENT_RESOURCES），导致 NVMTL newTextureWithDescriptor 失败、CoreImage/MPSImage 断言崩溃；将 kMaxObjs 1024→8192、fVirts 512→4096、fDmas 1024→4096，test38 安装签名 NVRMLegacy sha f182a707… 并重建 AuxKC；重启后探针成功分配 1500 个对象，PowerPoint 16.79.1 以 NVMTL/NVK 成功打开该 45 页文件（零错误、无新崩溃），转 .ppsx 后自动全屏放映第 1 页正常、运行 >37s 稳定、idle util 归 0、温度 56°C、VRAM≈596MB；证据 auto/results/test38/verify.md 与 pptx_01_success/。注意该次重启后 HDMI 外接屏未在线，双屏投影该文件待 HDMI 恢复后再测。；test98 新增会话安全核心回归 scripts/core_regression_test.sh（仅测试、不重启/不杀应用）：已装四件套 manifest/codesign/markers 校验、ioreg 状态全 0 与上限内、hostmem_probe/mtlprobe/nvmtltest 全 PASS、探针后 objConns/objCount/mapCount/hostMemCount/virtCount/dmaCount 回基线（34/4340/647/511/2038/1796 不变）、PowerPoint 存活、无新 .ips/panic，dry-run RESULT OK；test98 实测 PASS（用户 PowerPoint 运行中）：四件套/markers、ioreg 状态全 0、hostmem/mtlprobe/nvmtltest 全 PASS、表计数回基线无泄漏（conn 34→34, obj 4340→4334, map 647, hostmem 511→508, virt 2038→2035, dma 1796→1793）、PowerPoint 存活、无新 .ips/panic；test99 NVRMLegacy objGrowFails 启动即发布（kext 重建+重启，动态表回归）。"
-  },
-  {
-   "id": "s9",
-   "status": "done",
-   "title": "日常应用接入、PowerPoint 多屏投影与 NVCODEC",
-   "detail": "通用 per-app NVMTL 启动器（nvmtl_force/nvmtl_run）与窗口呈现；Chrome 窗口化 WebGL2 与 PowerPoint 经 NVMTL/NVK 正常渲染；PowerPoint 双屏 HDMI 投影（test37：HDMI 全屏幻灯片 + 内屏演示者视图）；45 页 32MB PPTX 可打开并自动放映（test38；test90/93/94 单屏 45/45 页回归）；NVCODEC 历史结论与基准（test91：NVDEC 在 387 RM 不可行并默认关闭，NVENC 无硬件/class，保持 Apple 编解码器；2026-12-24 用户指定 NVDEC/NVENC 重新列为主要目标，见 TODO §0）。残余外部项：编辑视图手动点击播放、HDMI 重连后 45 页双屏复测（见 TODO §4）。",
-   "evidence": "test37 双屏 HDMI 实测 PASS；test38 45 页 PPTX 打开/放映稳定；test90 45/45 页按序（NVK VA cache 修复，0 NVMTL 错误）；test91 NVCODEC 基准 PASS（NVDEC opt-in 安全回退、解码 82–267 fps 逐位一致、H.264 NV12 编码 ~224–239 fps）；test93–96 45 页回归与图像池验证 PASS（45/45 页按序、dwell median ~2.0–2.04 s、0 NVMTL 错误、无 VRAM 拒绝/溢出/device lost）；详见 auto/NVCODEC_REPORT.md 与 TODO §43/§44/§46/§47。"
-  },
-  {
-   "id": "s10",
-   "status": "done",
-   "title": "TODO：对象表动态化、PowerPoint 视频流畅度与 NVCODEC",
-   "detail": "1) NVRMLegacy 对象表动态化（test40/75/76/99）；2) PowerPoint 旧帧修复与帧路径优化：schedule-after-publish（test40–42）、host 页零拷贝（test53/88/89）、异步上传（test57）、blit→surface 融合（test58）、NVK VA 缓存（test71–73/90）、fresh surface（test68）、小/大图像池+VRAM 护栏（test92–96）；3) 视频节奏与多分辨率全屏/窗口（test69/77/83/84/86/87/89）；45 页 deck 翻页（test70–73/81/82/93–96）；4) Apple 编解码基准（test91）。5) 2026-12-24 用户指定 NVDEC/NVENC 重新立项（TODO §0）。6) test106–109（survey 86→181）：GP108 静态表有 NVDEC c2b0/0x8f99e100（nv138），无 NVENC（class D/count 无 encoder）；presence 链 OBJBUS 0x2d8→HAL 0x306fe→FIFO 0xf7a37 PTOP 0x22700。7) test110–111（survey 190，ptop_decode_test 26）：NVAccel 只读 PTOP dump 实测 6 三元组 → GR/CE0–3/SEC2+SOFTWARE，无 NVDEC/NVENC 行。8) test112–113（survey 216，ptop_decode_test 34）：GPU iface 0x628、0x14f58c 快照、devinit 门控 0x2240c bit1、PTOPExtra v2。9) test114（PASS，ptop_decode_test 42）：修正采样竞态，NVAccel 只读快照每秒刷新（v3/PTOPRefreshCount）；post-devinit 实测 PTOP 仍无 NVDEC（devinit_done=1、PMC=0x1c6cf1e1 为时钟门控非存在性，PTOP 与 pre-devinit 同表）。10) test115 最终判定（survey 224，ptop_decode_test 48）：NVIDIA matrix MX150>MX330 Total NVDEC=0/NVENC=0（GT 1030 NVDEC=1）+ nvidia-vaapi #400 佐证 → MX250 GP108M 硬件无 NVDEC/NVENC，387 RM 行为按设计；保持 NVDEC 默认关，替代路径 Apple VT/Intel UHD 620（82–267 fps decode；H.264 NV12 encode ~224–239 fps）；NVK/Vulkan Video 不可行（has_video=false）。 11) test115 结果 RESULT FAIL 仅 HEVC 编码项：宿主机 AppleGVAHEVCEncoder 显式 MetalRegistryID 命中 metalId-for-IG 断言（AVDDriver.cpp:252，KBL Gen95 0x1080020）→ VT 重试后回退 Apple HEVC (SW) hw=-1 4525B ~4fps；test83/test91 同断言，属宿主时序问题；test116 将 HEVC 编码检查改为 host-flake 感知（rc=139 重试一次、接受记录型 SW 回退、同编码器字节一致、禁止 NVENC），H.264/解码门槛不变。 12) test116 HEVC 基准 host-flake 感知 PASS；test117 最终可见路径回归：msaa/VA-cache/45 页 45/45（dwell 2051/3462 ms）/status_docs 全 OK，唯一 FAIL 是 3 条 res3 私有 buffer 安全回退被过宽日志断言误计 error（非驱动回归）；test118 修正日志分类器（private_buf_sysmem_res3、SPILLED、图像/非 res3 拒绝仍失败）+ 离线单测 17 项，内联复跑 msaa/deck45/status_docs PASS（45/45 按序、dwell 2015/3485 ms、0 error/res3）；自动化循环结束（PAUSE）。",
-   "evidence": "test40–42 旧帧 0 回退/30.2 fps；test75/76 vacount 1500/9000 PASS；test77/84/86/87/89 多分辨率/窗口 timeline ~30 fps、0 回退；test91 NVCODEC 基准 PASS；test93–96 45/45 页、dwell ~2.0 s；test99 objGrowFails 启动发布；test100–102 崩溃2+图像池性能回归修复，45 页 45/45、无 fault。test106–109 survey 86→119→141→181 PASS；test110 NVAccel 只读 PTOPDump + ptop_dump_test；test111 survey 190 + ptop_decode_test 26/26 + 真实 PTOP GRAPHICS/CE0–3/SEC2/SOFTWARE（NVDEC=NO/NVENC=NO）；test112 survey 206（GPU iface 0x628、快照 41 项含 NVDEC）；test113 survey 216 + ptop_decode_test 34（devinit gate 0x2240c bit1、PMC_ENABLE bit15、PTOP 只读硬件）；test114 PASS：staged NVAccel sha a5126eb5…，PTOPDumpVersion=3/refresh 125，post-devinit devinit_done=1、PMC=0x1c6cf1e1、PTOP 仍 GR/CE0–3/SEC2（无视频行），core_regression/status_docs/PTOP 测试 PASS；test115：NVIDIA matrix（MX150>MX330 Total NVDEC=0、NVENC=0；GT 1030 NVDEC=1）与 nvidia-vaapi issue #400 取证（tmp/test115_diag/HARDWARE_VERDICT.md），ptop_decode_test 48/48 PASS、survey 224/224 PASS、verdict=hardware_video_engines_absent；test115 job 复跑 ptop/ptop_dump/nvcodec_bench/core_regression/status_docs。；test116：HEVC 宿主 metalId-for-IG 诊断（tmp/test116_diag/HEVC_ENCODE_HOST_ISSUE.md、vt_enc_probe 11 模式、AppleGVAHEVCEncoder 反汇编）并修正 scripts/nvcodec_bench_test.sh HEVC host-flake 校验（nvcodec_bench_test + core_regression + status_docs inline job）。；test117：45 页 45/45 按序、dwell 2051/3462 ms、0 新 .ips/fault，msaa+status_docs PASS，FAIL 仅旧日志分类器把 3 条 res3 私有 buffer 安全回退计为 error（TODO §66）；test118：新增 res3 安全回退识别 + 17 项离线单测，deck45 改查真实 refusal/spill 行，内联复跑 msaa/deck45/status_docs PASS（test118：45/45 按序、dwell 2015/3485 ms、errors 0、res3 0、无新 .ips/fault，status_docs 33 项 PASS；TODO §67）；自动化循环已结束（PAUSE）。"
-  }
- ]
+  "goal": "让 MateBook X Pro 2020 的 NVIDIA MX250（GP108，10de:1d52，displayless 3D controller）作为离屏 Metal 加速设备可用：NVRMLegacy（NVIDIA 387 Legacy RM）→ NVAccel → NVMTLDriver.bundle → legacy NVK（libvulkan_nouveau.dylib），由 NVK 渲染到 buffer/IOSurface 再交给 Intel iGPU 显示。内屏与桌面始终由 Intel iGPU 驱动；不追求点亮 NVIDIA framebuffer。当前主要目标（2026-12-26 用户指定）：Metal 计算性能优化（Geekbench 4 Metal 分项追平/超过 Intel，见 auto/TODO.md §0）；NVDEC/NVENC 已结案（MX250 硬件无视频引擎，auto/TODO.md §0A）。",
+  "updated": "2026-12-26",
+  "stages": [
+    {
+      "id": "s1",
+      "title": "硬件确认与平台准备",
+      "status": "done",
+      "detail": "确认 MX250 为 GP108 / PCI 030200 3D controller，显示引擎被 fuse 关闭（displayless/floorswept）；提取 VBIOS；准备 U 盘 EFI、SMBIOS/WhateverGreen 配置与自动登录测试环境。",
+      "evidence": "测试 #1–#12：确认 display engine 寄存器返回 0xBADF1301，class 0x73/NVDA framebuffer 路线不可用"
+    },
+    {
+      "id": "s2",
+      "title": "387 Legacy RM 内核套件",
+      "status": "done",
+      "detail": "加载 NVIDIA 10.13 Web Driver 387.10.10.10.40.140 的 RM kexts（NVDAStartupWeb、NVDAResmanWeb、NVDAGP100HalWeb/GM100HalWeb）与 NVRMLegacy 桥；完成 AuxKC 构建/签名/发布流程，RM rmStart/osInit 成功。",
+      "evidence": "测试 #7–#12；确认放弃 NVDA framebuffer，转向离屏/Metal 路线"
+    },
+    {
+      "id": "s3",
+      "title": "Legacy NVK 与自建工具链",
+      "status": "done",
+      "detail": "在本机自建 x86_64 macOS 15 工具链（LLVM 22.1.8 + Clang、SPIRV-Tools、SPIRV-LLVM-Translator 22.1.9、Rust 1.100、bindgen/cbindgen、glslang、meson/ninja），基于 Mesa 90a959eb + 3.1 patch chain + nvk-legacy-rm 编出 libvulkan_nouveau.dylib；完成自动化安装与 KextPolicy 同步。",
+      "evidence": "libvulkan_nouveau.dylib 19,395,528 B，legacy markers 校验通过；自动化脚本 auto/"
+    },
+    {
+      "id": "s4",
+      "title": "NVAccel + NVMTL Metal 桥接",
+      "status": "done",
+      "detail": "NVAccel 启动与 60s headless 握手（NVRMLegacy IOProbeScore=1000 修复启动序）；debug.nvaccel_headless=1；NVMTLDriver.bundle 加载 legacy NVK；解决 387 RM 的调用方预选 handle、GPU_GET_NAME_STRING 132B 旧布局、GR info 索引偏移(-3)，以及 NVAccel headless 检查跳过 NVDAResmanWeb 的 NVDA framebuffer（避免 MetalPluginName 被 withheld）等兼容问题。",
+      "evidence": "test14 NVAccel start；test17 通过 NVK pdev 初始化（SM 0x601→sm61）；test19 headless 检查正确识别 AppleIntelFramebuffer，debug.nvaccel_headless=1，Metal 设备枚举阶段到达 vkCreateDevice"
+    },
+    {
+      "id": "s5",
+      "title": "NVK 设备与上下文创建（vkCreateDevice）",
+      "status": "done",
+      "detail": "387 RM 的 NV_CHANNEL_ALLOC_PARAMS 首部布局已核对（128B，hContextShare@0x18、hVASpace@0x1c）。test21-25 依次解决：注入 per-device FERMI_VASPACE_A、放行 0x9067/0xa06c、翻译 610 TSG 参数为 387 8B 并注入设备 VA、解码 nvlog 定位 0xc06f 0x57 来自 kchannelConstruct 检查 hObjectBuffer、注入 0x50a0 VA 句柄作为候选 hObjectBuffer（test25 candidate 1 被接受）。test26 再翻译 610 GPFIFO_SCHEDULE 3B 参数为 387 1B {bEnable}、修复释放后残留 VA/DMA 句柄并复用有效 VA，vkCreateDevice 成功，NVK 报告 Graphics Device (NVK GP108-B) api 1.3.363，Metal 命令队列创建成功。；test27：修复 pte_kind 翻译后 vkCreateDevice/队列/管线/缓冲全部成功（MTLCopyAllDevices 枚举到 NVK GP108-B，新缓冲/管线编译成功，G-SUB 提交 6 次），但首个 fence 超时（dummy zero-fill vkWaitForFences -> 2，随后 60s 挂起被杀），无 fault notifier；确认根因是 legacy 路径仍发 Volta+ NVC36F 信号量方法（0x5c..0x6c），Pascal 通道类 0xc06f 只有 SEMAPHOREA..D（0x10..0x1c，32 位载荷）；test28 改为 legacy 用 NV906F SEMAPHOREA..D 并加提交诊断",
+      "evidence": "test25：0xc06f candidate 1 (hObjectBuffer=0x10000009) 被接受，handle 0x10000011，GPFIFO_SCHEDULE 0x3a=INVALID_PARAM_STRUCT；test26：翻译 GPFIFO_SCHEDULE 后 vkCreateDevice 成功，NVMTL: vk: UP in this Metal process — \"Graphics Device (NVK GP108-B)\" api 1.3.363, queue family 0；随后 vkBindImageMemory 因 unsupported pte_kind 0xfe 失败（转入 s6 修复）；test26：NVRMLegacy 翻译 610 GPFIFO_SCHEDULE 3B->387 1B，通道 0xc06f candidate 1 接受、TSG/ctxshare/子通道全部 status 0；test27：NVK 翻译 pte_kind（0xfe/0x01/0x2a/0x11/0x46/0x7b/0xc3）后设备枚举+管线/缓冲创建成功，但提交后 fence 永不完成（Volta+ 信号量方法在 Pascal 无效）；test28 提交 NVK Pascal SEMAPHOREA..D 修复，待验证"
+    },
+    {
+      "id": "s6",
+      "title": "首次离屏 Metal 计算",
+      "status": "done",
+      "detail": "MTLCopyAllDevices 枚举到 NVIDIA Metal 设备；mtlprobe compute fill kernel（4096 个 uint 填充并验证）通过；验证 GPU 可执行实际计算。",
+      "evidence": "test27：NVK 翻译 Pascal OS32 pte_kind 后 newComputePipelineStateWithFunction: fill 成功并发起 G-SUB 提交，但 Volta+ 信号量方法在 Pascal GPFIFO 类 0xc06f 不存在，vkWaitForFences 超时。test28：NVK legacy 提交改用 Pascal NV906F SEMAPHOREA..D（acquire ACQ_GEQ、release RELEASE_WFI_EN/DIS+RELEASE_SIZE_4BYTE），GPU 执行 fill kernel 并回读校验 compute readback: 4096/4096 words match (first 0x1000 0x1001, last 0x1fff)，PASS compute fill，RESULT OK。"
+    },
+    {
+      "id": "s7",
+      "title": "离屏渲染与 IOSurface 回读",
+      "status": "done",
+      "detail": "mtlprobe 渲染 BGRA8 64×64 clear + blit 回读校验；IOSurface-backed texture 在 headless 路径下拷贝回系统内存（debug.nvaccel_headless=1）；验证 offscreen 输出链路。",
+      "evidence": "test28：同一轮单进程验证全部离屏呈现链路——PASS render clear + blit readback（BGRA 191 127 64 255）；headless GPU 检测到显示由另一 GPU 负责，IOSurface 经系统内存拷出：PASS IOSurface-backed texture clear visible in system memory（iosurface readback BGRA 127 0 255 255, stride 256）；RESULT OK。"
+    },
+    {
+      "id": "s8",
+      "title": "Optimus 呈现与稳定化",
+      "status": "in_progress",
+      "detail": "普通应用可选 NVIDIA Metal 设备；离屏结果经系统内存交给 Intel iGPU WindowServer 显示；长时间稳定性、功耗/热检查、睡眠/唤醒限制确认、文档完善与开发结束后的自动化停用/系统恢复。",
+      "evidence": "test28–test31：mtlprobe 计算/渲染/IOSurface 系统内存回读全部 PASS，退出不挂起，同 boot 连续两次 mtlprobe rc=0，普通 GUI 服务自动枚举并使用 NVIDIA Metal。test32：8 顺序 + 4 并发 mtlprobe 全部 rc=0 RESULT OK，NVRMLegacy ioreg 状态全 0，kernel fault 0 行。test33：presentprobe 普通 Cocoa 应用选 NVIDIA Metal、CAMetalLayer 渲染/呈现、drawable IOSurface 中心像素 BGRA 127 0 255 255、窗口在 WindowServer onscreen=1，4 顺序 + 2 并发 mtlprobe 全部 rc=0 ok=1 nvk_reason=0，无 kernel fault。test34：powercheck 在 postboot LaunchAgent 上下文 PASS —— idle 温度 58–60 °C（8 次/14 s），mtlprobe rc=0 RESULT OK，负载后 59 °C，无 PreventSystemSleep 断言（PreventSystemSleep=0，仅 USB kernel assertion），NVRMLegacy 状态全 0 且 chanWin=1，NVAccel/NVRMLegacy 定义 PM 符号各 0 个（记录 S3 sleep/resume 不支持），kernel driver fault 扫描 0 行/1320 行，RESULT OK。README 已更新为当前架构/测试/限制/恢复文档；on 2026-12-23 运行 auto/disable_auto.sh 停用自动化（保留已安装驱动与结果），s8 关闭。 后续兼容性完善（2026-12-23）：系统信息实测 GFX0 model/rom-revision/VRAM,totalsize 由 387 NVDAStartupWeb/NVDAResmanWeb 填成 NVIDIA Chip Model / preset 1.0.0 / 256MB（BAR1），而 NVMTL 实际按 2048MB 工作；iStat Menus 的 Memory/Processor 为 0 因 NVAccel PerformanceStatistics 只有 Temperature(C)。已在 NVAccel/NVRMLegacy 实现 GFX0/NVAccel 名称 NVIDIA GeForce MX250、ROM 86.08.40.00.73、VRAM 2GiB 覆盖，NVRMLegacy 统计 0x003e/0x0040 RM 内存字节并经 NVRMLegacyStats 发布 vramUsedBytes/vramFreeBytes/inUseVidMemoryBytes。test35 以 JOB_REBOOT=0 内联安装 NVRMLegacy+NVAccel 并重建 AuxKC 成功（备份 known-good），待重启生效。Chrome 实测 GPU 进程加载 NVMTLDriver 被 Library Validation 拒绝（硬编码运行 + ad-hoc 插件 Team ID none），需 USB EFI 加 amfi_get_out_of_my_way=1 或重签 Chrome 副本；已新增 scripts/chrome_bench.py/html（Intel 基线 12×1024² 填充 median 96 ms）及 scripts/apply_bootarg_amfi.sh（未执行）。Geekbench 4 Metal 使用 NVIDIA 设备，多数子项有分，仅 Face Detection 为 0 导致总分 0，待抓 NVMTL 日志定位；Geekbench 进程退出后也出现内核 ?E 挂起。 2026-12-23 重启加载 test36 后验证：NVRMLegacy/NVAccel 新版本生效（UUID 更新）；连接配额压测 3×30=90 个 NVRMLegacy 连接（>旧 48 上限）时 mtl_default_dev 与 mtlprobe 仍 rc=0/RESULT OK，无 0xe00002c7；iStat Processor 统计链路生效：mtlprobe 负载时 NVAccel PerformanceStatistics Device Utilization %/GPU Core Utilization=98，2 s 空闲后衰减回 0，内存/Temperature 键正常；Chrome WebGL 基准可强制 GPU 进程选 NVMTL（scripts/mtl_force_nvidia.m 同时 interpose MTLCreateSystemDefaultDevice/MTLCopyAllDevices，scripts/chrome_bench.py；需 amfi_get_out_of_my_way=1）：NVIDIA 中位 63.3 ms vs Intel 124.8 ms（1.97×；早先一轮 56.4 vs 98.0 ms=1.74×），renderer 为 NVMTL/NVK、gl_error=0、像素一致；普通 Chrome 默认仍选 Intel，强制选择仅基准 harness；Geekbench 4 Face Detection=0/退出挂起按用户要求暂缓。详见 auto/results/test36/postboot_verify.md 与 auto/results/chrome_bench.json。 2026-12-23 test37：定位并修复 legacy NVK pte_kind 深度/模板分配——387 RM 对 block-linear depth/stencil 传 NVOS32_TYPE_STENCIL 返回 0x1f，改为 NVOS32_TYPE_DEPTH 后 0x11/0x46/0x2a 均被接受并返回目标 kind；安装签名 NVK sha 62b11761…（LC_UUID 96FD2CF3…），修复 Chrome 窗口模式 MTLPixelFormatDepth24Unorm_Stencil8 depth texture 失败。新增通用 per-app 启动器 scripts/nvmtl_force.m（构造时缓存 NVMTL_FORCE，避免 NVMTLDriver 清理 NVMTL_* 环境；interpose MTLCreateSystemDefaultDevice/MTLCopyAllDevices/MTLCopyAllDevicesWithObserver；self-test PASS）与 scripts/nvmtl_run.py（only/default、direct/--chrome/--app/--make-wrapper）。窗口化 Chrome 实测通过：scripts/chrome_gui_test.py + wincheck，Intel 与 NVIDIA 均窗口 onscreen=1、WindowServer 截图中心像素一致（NVIDIA 254,2,127,255）、magenta_ok、exit clean；报告 auto/results/chrome_gui_intel.json / chrome_gui_nvidia.json。PowerPoint 16.79.1 注入后 MTLCopyAllDevices 2->1 NVMTL，NVMTLDevice/NVK UP 3D api 1.3.363，newCommandQueue/depth state 创建成功且首页正常；多屏投影/幻灯片待外接显示验证。TODO：NVCODEC（NVDEC H.264/HEVC 已在 NVMTL 注册 VideoToolbox rating 1000，NVENC 对 NVK 设备缺 encoder library）；PowerPoint 空闲 util 显示 100% 现象待查。详见 auto/results/test37/verify.md。 2026-12-23 14:41–14:50 双屏 HDMI 实测：外接 1080p60 (1920x1080, 扩展桌面, x=1500) 与内屏 1500x1000；PowerPoint 16.79.1 以 NVMTL/NVK 打开展示文稿并进入幻灯片放映——HDMI 全屏显示第 3 页“引言(1)”，内屏显示演示者视图（当前/下一页、备注、缩略图、计时）；WindowServer 窗口 id=699 x=1500 1920x1080 与 id=700 x=0 1500x1000 均 onscreen=1；NVMTL/NVK 日志显示 Main/bitmap 管线、render target、IOSurface/private image、G-SUB 提交，无错误；NVAccel Device Utilization/GPU Core Utilization=100、温度≈60-61°C、VRAM≈325–390MB；截图与日志归档于 auto/results/test37/powerpoint/dualscreen_*。PowerPoint 多屏投影验证通过（自动化翻页因 TCC 未做）。 2026-12-23 test38：45 页 32MB PPTX（01 数据结构与算法绪论_02）打开时 NVRMLegacy per-connection fObjs[1024] 用尽（探针 tmp/nvrml_vacount 实测 1022 个 VA 后返回 0x1a NV_ERR_INSUFFICIENT_RESOURCES），导致 NVMTL newTextureWithDescriptor 失败、CoreImage/MPSImage 断言崩溃；将 kMaxObjs 1024→8192、fVirts 512→4096、fDmas 1024→4096，test38 安装签名 NVRMLegacy sha f182a707… 并重建 AuxKC；重启后探针成功分配 1500 个对象，PowerPoint 16.79.1 以 NVMTL/NVK 成功打开该 45 页文件（零错误、无新崩溃），转 .ppsx 后自动全屏放映第 1 页正常、运行 >37s 稳定、idle util 归 0、温度 56°C、VRAM≈596MB；证据 auto/results/test38/verify.md 与 pptx_01_success/。注意该次重启后 HDMI 外接屏未在线，双屏投影该文件待 HDMI 恢复后再测。；test98 新增会话安全核心回归 scripts/core_regression_test.sh（仅测试、不重启/不杀应用）：已装四件套 manifest/codesign/markers 校验、ioreg 状态全 0 与上限内、hostmem_probe/mtlprobe/nvmtltest 全 PASS、探针后 objConns/objCount/mapCount/hostMemCount/virtCount/dmaCount 回基线（34/4340/647/511/2038/1796 不变）、PowerPoint 存活、无新 .ips/panic，dry-run RESULT OK；test98 实测 PASS（用户 PowerPoint 运行中）：四件套/markers、ioreg 状态全 0、hostmem/mtlprobe/nvmtltest 全 PASS、表计数回基线无泄漏（conn 34→34, obj 4340→4334, map 647, hostmem 511→508, virt 2038→2035, dma 1796→1793）、PowerPoint 存活、无新 .ips/panic；test99 NVRMLegacy objGrowFails 启动即发布（kext 重建+重启，动态表回归）。"
+    },
+    {
+      "id": "s9",
+      "status": "done",
+      "title": "日常应用接入、PowerPoint 多屏投影与 NVCODEC",
+      "detail": "通用 per-app NVMTL 启动器（nvmtl_force/nvmtl_run）与窗口呈现；Chrome 窗口化 WebGL2 与 PowerPoint 经 NVMTL/NVK 正常渲染；PowerPoint 双屏 HDMI 投影（test37：HDMI 全屏幻灯片 + 内屏演示者视图）；45 页 32MB PPTX 可打开并自动放映（test38；test90/93/94 单屏 45/45 页回归）；NVCODEC 历史结论与基准（test91：NVDEC 在 387 RM 不可行并默认关闭，NVENC 无硬件/class，保持 Apple 编解码器；2026-12-24 用户指定 NVDEC/NVENC 重新列为主要目标，见 TODO §0）。残余外部项：编辑视图手动点击播放、HDMI 重连后 45 页双屏复测（见 TODO §4）。",
+      "evidence": "test37 双屏 HDMI 实测 PASS；test38 45 页 PPTX 打开/放映稳定；test90 45/45 页按序（NVK VA cache 修复，0 NVMTL 错误）；test91 NVCODEC 基准 PASS（NVDEC opt-in 安全回退、解码 82–267 fps 逐位一致、H.264 NV12 编码 ~224–239 fps）；test93–96 45 页回归与图像池验证 PASS（45/45 页按序、dwell median ~2.0–2.04 s、0 NVMTL 错误、无 VRAM 拒绝/溢出/device lost）；详见 auto/NVCODEC_REPORT.md 与 TODO §43/§44/§46/§47。"
+    },
+    {
+      "id": "s10",
+      "status": "done",
+      "title": "TODO：对象表动态化、PowerPoint 视频流畅度与 NVCODEC",
+      "detail": "1) NVRMLegacy 对象表动态化（test40/75/76/99）；2) PowerPoint 旧帧修复与帧路径优化：schedule-after-publish（test40–42）、host 页零拷贝（test53/88/89）、异步上传（test57）、blit→surface 融合（test58）、NVK VA 缓存（test71–73/90）、fresh surface（test68）、小/大图像池+VRAM 护栏（test92–96）；3) 视频节奏与多分辨率全屏/窗口（test69/77/83/84/86/87/89）；45 页 deck 翻页（test70–73/81/82/93–96）；4) Apple 编解码基准（test91）。5) NVDEC/NVENC 重新立项（TODO §0）。6) test106–114（survey 86→216，ptop_decode_test 26/34/42）：GP108 静态表 NVDEC c2b0/0x8f99e100、无 NVENC；presence 链 OBJBUS 0x2d8→HAL 0x306fe→FIFO 0xf7a37 PTOP 0x22700；NVAccel 只读 PTOP（v3/refresh）实测只有 GR/CE0–3/SEC2+SOFTWARE，post-devinit 同表。10) test115 最终判定（survey 224，ptop_decode_test 48）：NVIDIA matrix MX150>MX330 Total NVDEC=0/NVENC=0（GT 1030 NVDEC=1）+ nvidia-vaapi #400 佐证 → MX250 GP108M 硬件无 NVDEC/NVENC，387 RM 行为按设计；保持 NVDEC 默认关，替代路径 Apple VT/Intel UHD 620（82–267 fps decode；H.264 NV12 encode ~224–239 fps）；NVK/Vulkan Video 不可行（has_video=false）。 11) test115 仅 HEVC 编码项 FAIL：AppleGVAHEVCEncoder metalId-for-IG 宿主断言→SW 回退 ~4fps（test83/91 同）；test116 将 HEVC 编码检查改为 host-flake 感知（rc=139 重试一次、接受记录型 SW 回退、同编码器字节一致、禁止 NVENC），H.264/解码门槛不变。 12) test116 HEVC 基准 host-flake 感知 PASS；test117 最终可见路径回归：msaa/VA-cache/45 页 45/45（dwell 2051/3462 ms）/status_docs 全 OK，唯一 FAIL 是 3 条 res3 私有 buffer 安全回退被过宽日志断言误计 error（非驱动回归）；test118 修正日志分类器（private_buf_sysmem_res3、SPILLED、图像/非 res3 拒绝仍失败）+ 离线单测 17 项，内联复跑 msaa/deck45/status_docs PASS（45/45 按序、dwell 2015/3485 ms、0 error/res3）；自动化循环结束（PAUSE）。 13) test119 修复 Geekbench Metal Face Detection 0 分：线程组指针网络统一 + 循环指针 phi selector + variablePointers；CLI score 10384 valid=1（3.03 Msubwindows/sec），face/msaa/core PASS（TODO §68）。 14) test121–122 Metal 计算：SM61 32 位 imul/imad 改 3×XMAD（nvk-nak-pascal-xmad.patch），总分 27038 vs Intel 21610（1.25×；Sobel 1.45×、Histogram 1.35×、SFFT 1.63×），仅 Gaussian 0.854×；test123 实施 NAK tex punroll F=4 + SM<70 compute uniform if/loop CRS 省略（nvk-nak-pascal-crs-punroll.patch），实测 NVMTL 总分 29265 vs Intel 18360（1.594×；Gaussian 1.18×），8 项均 >1.0×，known-good 刷新并暂停。",
+      "evidence": "test40–42 旧帧 0 回退/30.2 fps；test75/76 vacount 1500/9000 PASS；test77/84/86/87/89 多分辨率/窗口 timeline ~30 fps、0 回退；test91 NVCODEC 基准 PASS；test93–96 45/45 页、dwell ~2.0 s；test99 objGrowFails 启动发布；test100–102 崩溃2+图像池性能回归修复，45 页 45/45、无 fault。test106–114 survey 86→216 PASS；staged NVAccel sha a5126eb5…，NVAccel 只读 PTOPDump v3/refresh 125，post-devinit devinit_done=1、PMC=0x1c6cf1e1，PTOP 仍 GR/CE0–3/SEC2（NVDEC=NO/NVENC=NO），ptop/core/status PASS；test115：NVIDIA matrix（MX150>MX330 Total NVDEC=0、NVENC=0；GT 1030 NVDEC=1）与 nvidia-vaapi #400（tmp/test115_diag/HARDWARE_VERDICT.md），ptop_decode_test 48/48、survey 224/224、verdict=hardware_video_engines_absent；test115 job 复跑多项 PASS；test116：HEVC 宿主 metalId-for-IG 诊断（tmp/test116_diag/HEVC_ENCODE_HOST_ISSUE.md、vt_enc_probe 11 模式、AppleGVAHEVCEncoder 反汇编）并修正 scripts/nvcodec_bench_test.sh HEVC host-flake 校验（nvcodec_bench_test + core_regression + status_docs inline job）。；test117：45 页 45/45 按序、dwell 2051/3462 ms、0 新 .ips/fault，msaa+status_docs PASS，FAIL 仅旧日志分类器把 3 条 res3 私有 buffer 安全回退计为 error（TODO §66）；test118：新增 res3 安全回退识别 + 17 项离线单测，deck45 改查真实 refusal/spill 行，内联复跑 msaa/deck45/status_docs PASS（test118：45/45 按序、dwell 2015/3485 ms、errors 0、res3 0、无新 .ips/fault，status_docs 33 项 PASS；TODO §67）；自动化循环已结束（PAUSE）。；test119：Face Detection workload 309 score 10384 valid=1（3.03 Msubwindows/sec），sum_horizontal/sum_vertical 翻译+compute pipeline 正常，face_detection/msaa/core_regression PASS，插件 bfd81e3a/translator ac5583a2。test121/122：总分 27038 vs Intel 21610（Sobel 1.45×、Histogram 1.35×、Gaussian 0.854×、Face 1.09×、RAW 1.29×、DOF 1.36×、Particle 1.15×），face/msaa/core/status PASS，NVK XMAD sha 1549e658…；test123：NAK tex punroll+uniform CRS 实测 PASS：总分 29265 vs Intel 18360（1.594×），Sobel 2.085×、Histogram 1.883×、SFFT 1.84×、Gaussian 1.18×、Face 1.13×、RAW 1.58×、DOF 1.60×、Particle 1.72×，test124 复测 28121 vs Intel 21749（1.293×）known-good 刷新 PASS；face/msaa/core/status PASS。"
+    }
+  ]
 }

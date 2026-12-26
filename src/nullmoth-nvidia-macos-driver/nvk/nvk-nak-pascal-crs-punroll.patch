@@ -1,0 +1,139 @@
+--- a/src/nouveau/compiler/nak_nir.c
++++ b/src/nouveau/compiler/nak_nir.c
+@@ -2287,6 +2287,11 @@
+       case nir_instr_type_load_const:
+       case nir_instr_type_undef:
+          break;
++      case nir_instr_type_tex:
++         /* Texture reads are read-only and may be repeated in the chunk. They occupy the memory
++          * scoreboards like a load, so count them so the chunk stays within the budget (tex + load: F=4). */
++         (*loads)++;
++         break;
+       case nir_instr_type_intrinsic: {
+          nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+          if (nak_cg_punroll_is_load(intr)) {
+--- a/src/nouveau/compiler/nak/from_nir.rs
++++ b/src/nouveau/compiler/nak/from_nir.rs
+@@ -21,6 +21,30 @@
+ 
+ use compiler::bindings::shader_info__bindgen_ty_1__bindgen_ty_5 as shader_info_tess;
+ 
++/* NVMTL: on SM50-69 structured control flow lowers to the legacy reconvergence stack
++ * (PCNT/PBK/SSY + CONT/BRK/SYNC). A branch whose predicate is uniform across all lanes
++ * never diverges, so an `if` or `loop` whose condition NIR proves non-divergent can be a
++ * plain BRA with no stack traffic, and a loop with no divergent break/continue needs no
++ * PCNT/PBK either. Only compute/kernel shaders are changed; graphics keeps the old path.
++ * NVMTL_NAK_NO_CRS_ELIDE=1 restores the old codegen for A/B. */
++fn nak_crs_elide_enabled() -> bool {
++    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ENABLED.get_or_init(|| match std::env::var_os("NVMTL_NAK_NO_CRS_ELIDE") {
++        Some(v) => v != "1",
++        None => true,
++    })
++}
++
++fn nak_if_condition_uniform(ni: &nir_if) -> bool {
++    let src = &ni.condition as *const nir_src as *mut nir_src;
++    !unsafe { nir_src_is_divergent(src) }
++}
++
++fn nak_loop_control_uniform(nl: &nir_loop) -> bool {
++    let lp = nl as *const nir_loop as *mut nir_loop;
++    !unsafe { nir_loop_is_divergent(lp) }
++}
++
+ fn init_info_from_nir(
+     nak: &nak_compiler,
+     nir: &nir_shader,
+@@ -465,6 +489,23 @@
+ 
+         assert!(!self.sync_blocks.contains(&target.index));
+         None
++    }
++
++    fn crs_elide(&self) -> bool {
++        self.sm.sm() < 70
++            && matches!(
++                self.nir.info.stage(),
++                MESA_SHADER_COMPUTE | MESA_SHADER_KERNEL
++            )
++            && nak_crs_elide_enabled()
++    }
++
++    fn if_needs_crs(&self, ni: &nir_if) -> bool {
++        !self.crs_elide() || !nak_if_condition_uniform(ni)
++    }
++
++    fn loop_needs_crs(&self, nl: &nir_loop) -> bool {
++        !self.crs_elide() || !nak_loop_control_uniform(nl)
+     }
+ 
+     fn get_ssa(&mut self, ssa: &nir_def) -> &[SSAValue] {
+@@ -4460,10 +4501,13 @@
+             && nb.cf_node.prev().is_none()
+             && nb.parent().as_loop().is_some()
+         {
+-            b.push_op(OpPCnt {
+-                target: self.get_block_label(nb),
+-            });
+-            self.push_crs(nb, SyncType::Cont);
++            let nl = nb.parent().as_loop().unwrap();
++            if self.loop_needs_crs(nl) {
++                b.push_op(OpPCnt {
++                    target: self.get_block_label(nb),
++                });
++                self.push_crs(nb, SyncType::Cont);
++            }
+         }
+ 
+         let mut goto = None;
+@@ -4518,17 +4562,21 @@
+ 
+         if self.sm.sm() < 70 {
+             if let Some(ni) = nb.following_if() {
+-                let fb = ni.following_block();
+-                b.push_op(OpSSy {
+-                    target: self.get_block_label(fb),
+-                });
+-                self.push_crs(fb, SyncType::Sync);
++                if self.if_needs_crs(ni) {
++                    let fb = ni.following_block();
++                    b.push_op(OpSSy {
++                        target: self.get_block_label(fb),
++                    });
++                    self.push_crs(fb, SyncType::Sync);
++                }
+             } else if let Some(nl) = nb.following_loop() {
+-                let fb = nl.following_block();
+-                b.push_op(OpPBk {
+-                    target: self.get_block_label(fb),
+-                });
+-                self.push_crs(fb, SyncType::Brk);
++                if self.loop_needs_crs(nl) {
++                    let fb = nl.following_block();
++                    b.push_op(OpPBk {
++                        target: self.get_block_label(fb),
++                    });
++                    self.push_crs(fb, SyncType::Brk);
++                }
+             }
+         }
+ 
+@@ -4648,7 +4696,7 @@
+         self.parse_cf_list(ssa_alloc, phi_map, ni.iter_then_list());
+         self.parse_cf_list(ssa_alloc, phi_map, ni.iter_else_list());
+ 
+-        if self.sm.sm() < 70 {
++        if self.sm.sm() < 70 && self.if_needs_crs(ni) {
+             let next_block = ni.cf_node.next().unwrap().as_block().unwrap();
+             self.pop_crs(next_block, SyncType::Sync);
+         }
+@@ -4662,7 +4710,7 @@
+     ) {
+         self.parse_cf_list(ssa_alloc, phi_map, nl.iter_body());
+ 
+-        if self.sm.sm() < 70 {
++        if self.sm.sm() < 70 && self.loop_needs_crs(nl) {
+             let header = nl.iter_body().next().unwrap().as_block().unwrap();
+             self.pop_crs(header, SyncType::Cont);
+             let next_block = nl.cf_node.next().unwrap().as_block().unwrap();
