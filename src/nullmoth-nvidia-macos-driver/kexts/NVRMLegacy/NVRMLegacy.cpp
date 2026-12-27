@@ -93,7 +93,15 @@ static uint32_t gChanValve = 0;
 
 // Connection types, as the userland driver opens them: 0 = control node, 1 = device node.
 enum { kTypeCtl = 0, kTypeDev = 1 };
-enum { kMaxClients = 16, kMaxMaps = 4096, kMaxRanges = 64, kMaxHostMem = 1024,
+// test163 (s4): the service-wide map and host-import tables grow on demand from small initial capacities
+// (kMapInit / kHostInit) up to their hard caps (kMaxMaps / kMaxHostMem), like the per-connection object table and
+// the fVirts/fDmas tables. The old fixed 4096-map / 1024-host-import arrays were shared by every process and left
+// only ~7x headroom over the constant desktop baseline (mapCount ~440 with the window server and services running);
+// growth costs kernel memory only when actually used and keeps the per-request scan small for ordinary processes.
+// Ordinary users keep their 3/4 share quota of the hard cap, system accounts may hold all of it. Refusals and
+// high-water crossings are observable: mapCap/hostMemCap/mapLimitHits/hostMemLimitHits/mapGrowFails/
+// hostMemGrowFails ioreg keys, plus one-shot LOG alerts at 75% and 90% of the hard cap.
+enum { kMaxClients = 16, kMaxMaps = 16384, kMapInit = 1024, kMaxRanges = 64, kMaxHostMem = 4096, kHostInit = 256,
        kMaxObjs = 65536, kObjInit = 1024, kMaxVirt = 65536, kVirtInit = 256, kMaxDmas = 65536, kDmaInit = 256 };
 // The connection, mapping and import tables are shared by every process. Without a reserve one ordinary process could
 // fill each of them and leave the window server unable to open a connection or map anything. Callers with uid >= 500
@@ -444,10 +452,13 @@ public:
     NvU32 fDmaCap = 0, fDmaCount = 0, fDmaHighWater = 0, fDmaGrowFails = 0;
     // Service-wide map / host-import occupancy high-water marks, published with the table diagnostics below.
     NvU32 fMapUsed = 0, fMapHighWater = 0, fHostUsed = 0, fHostHighWater = 0;
+    NvU32 fMapCap = 0, fHostCap = 0, fMapLimitHits = 0, fHostLimitHits = 0, fMapGrowFails = 0, fHostGrowFails = 0;
+    NvU32 fMapAlertStage = 0, fHostAlertStage = 0;   // 0 none, 1 logged 75%, 2 logged 90%
     // Last published values, so diagnostics never pay an OSNumber allocation per operation.
     NvU32 fPubVirtCap = 0, fPubVirtCount = 0, fPubVirtHigh = 0, fPubVirtFail = 0;
     NvU32 fPubDmaCap = 0, fPubDmaCount = 0, fPubDmaHigh = 0, fPubDmaFail = 0;
     NvU32 fPubMapUsed = 0, fPubMapHigh = 0, fPubHostUsed = 0, fPubHostHigh = 0;
+    NvU32 fPubMapCap = 0, fPubHostCap = 0, fPubMapLimit = 0, fPubHostLimit = 0, fPubMapGrowFail = 0, fPubHostGrowFail = 0;
     NvU32 fPubObjFail = 0;
     void pubStep(const char *key, NvU32 cur, NvU32 &last, bool force) {
         if (!force && cur < last + 64 && last < cur + 64) return;
@@ -471,6 +482,99 @@ public:
         pubStep("mapHighWater", fMapHighWater, fPubMapHigh, force);
         pubStep("hostMemCount", fHostUsed, fPubHostUsed, force);
         pubStep("hostMemHighWater", fHostHighWater, fPubHostHigh, force);
+        if (force || fMapCap != fPubMapCap) { setNum("mapCap", fMapCap); fPubMapCap = fMapCap; }
+        if (force || fHostCap != fPubHostCap) { setNum("hostMemCap", fHostCap); fPubHostCap = fHostCap; }
+        if (force || fMapLimitHits != fPubMapLimit) { setNum("mapLimitHits", fMapLimitHits); fPubMapLimit = fMapLimitHits; }
+        if (force || fHostLimitHits != fPubHostLimit) { setNum("hostMemLimitHits", fHostLimitHits); fPubHostLimit = fHostLimitHits; }
+        if (force || fMapGrowFails != fPubMapGrowFail) { setNum("mapGrowFails", fMapGrowFails); fPubMapGrowFail = fMapGrowFails; }
+        if (force || fHostGrowFails != fPubHostGrowFail) { setNum("hostMemGrowFails", fHostGrowFails); fPubHostGrowFail = fHostGrowFails; }
+    }
+    // test163: grow the service-wide map / host-import tables on demand (initial kMapInit / kHostInit, doubling up
+    // to the hard caps) and find a free slot. Called with fLock held.
+    bool growMaps(NvU32 need) {
+        if (need <= fMapCap) return true;
+        if (need > (NvU32)kMaxMaps) return false;
+        NvU32 nc = fMapCap ? fMapCap : (NvU32)kMapInit;
+        while (nc < need && nc < (NvU32)kMaxMaps) nc *= 2;
+        if (nc > (NvU32)kMaxMaps) nc = (NvU32)kMaxMaps;
+        if (nc < need) return false;
+        MapRec *n = (MapRec *)IOMallocZero((vm_size_t)nc * sizeof(MapRec));
+        if (!n) { fMapGrowFails++; publishTables(); return false; }
+        if (fMaps) {
+            if (fMapCap) bcopy(fMaps, n, (size_t)fMapCap * sizeof(MapRec));
+            IOFree(fMaps, (vm_size_t)fMapCap * sizeof(MapRec));
+        }
+        fMaps = n; fMapCap = nc;
+        publishTables();
+        return true;
+    }
+    bool growHosts(NvU32 need) {
+        if (need <= fHostCap) return true;
+        if (need > (NvU32)kMaxHostMem) return false;
+        NvU32 nc = fHostCap ? fHostCap : (NvU32)kHostInit;
+        while (nc < need && nc < (NvU32)kMaxHostMem) nc *= 2;
+        if (nc > (NvU32)kMaxHostMem) nc = (NvU32)kMaxHostMem;
+        if (nc < need) return false;
+        HostMem *n = (HostMem *)IOMallocZero((vm_size_t)nc * sizeof(HostMem));
+        if (!n) { fHostGrowFails++; publishTables(); return false; }
+        if (fHost) {
+            if (fHostCap) bcopy(fHost, n, (size_t)fHostCap * sizeof(HostMem));
+            IOFree(fHost, (vm_size_t)fHostCap * sizeof(HostMem));
+        }
+        fHost = n; fHostCap = nc;
+        publishTables();
+        return true;
+    }
+    MapRec *reserveMapSlot(NvU32 *usedOut) {
+        for (;;) {
+            NvU32 used = 0; MapRec *slot = nullptr;
+            for (NvU32 i = 0; i < fMapCap; i++) {
+                MapRec &m = fMaps[i];
+                if (m.cookie) used++; else if (!slot) slot = &m;
+            }
+            fMapUsed = used;   // resync the published occupancy with the table
+            if (usedOut) *usedOut = used;
+            if (slot) return slot;
+            if (fMapCap < (NvU32)kMaxMaps && growMaps(fMapCap + 1)) continue;
+            return nullptr;
+        }
+    }
+    HostMem *reserveHostSlot(NvU32 *usedOut) {
+        for (;;) {
+            NvU32 used = 0; HostMem *slot = nullptr;
+            for (NvU32 i = 0; i < fHostCap; i++) {
+                HostMem &h = fHost[i];
+                if (h.md) used++; else if (!slot) slot = &h;
+            }
+            fHostUsed = used;   // resync the published occupancy with the table
+            if (usedOut) *usedOut = used;
+            if (slot) return slot;
+            if (fHostCap < (NvU32)kMaxHostMem && growHosts(fHostCap + 1)) continue;
+            return nullptr;
+        }
+    }
+    void noteHighWater(bool map, NvU32 high) {
+        const unsigned total = map ? (unsigned)kMaxMaps : (unsigned)kMaxHostMem;
+        unsigned &stage = map ? fMapAlertStage : fHostAlertStage;
+        static const unsigned pct[2] = { 75, 90 };
+        while (stage < 2 && (uint64_t)high * 100u >= (uint64_t)total * pct[stage]) {
+            LOG("%s table high-water alert: %u of %u in use (%u%%; ordinary-user quota %u, system accounts %u) - service limit ahead",
+                map ? "map" : "host-memory", high, total, pct[stage], (unsigned)(total - total / 4), total);
+            stage++;
+        }
+    }
+    void noteLimitHit(bool map, NvU32 used) {
+        const unsigned total = map ? (unsigned)kMaxMaps : (unsigned)kMaxHostMem;
+        NvU32 &hits = map ? fMapLimitHits : fHostLimitHits;
+        hits++;
+        publishTables();
+        static unsigned saidMap, saidHost;
+        unsigned &said = map ? saidMap : saidHost;
+        if (said < 4 || (hits & 1023u) == 0) {
+            said++;
+            LOG("%s table limit hit: %u of %u in use (refusals %u) - ordinary users hold 3/4, system accounts all",
+                map ? "map" : "host-memory", used, total, hits);
+        }
     }
     bool growVirts(NvU32 need) {
         if (need <= fVirtCap) return true;
@@ -596,12 +700,12 @@ public:
         if (anyV || anyD) publishTables();
     }
     void noteMapDelta(SInt32 d) {
-        if (d > 0) { fMapUsed += (NvU32)d; if (fMapUsed > fMapHighWater) fMapHighWater = fMapUsed; }
+        if (d > 0) { fMapUsed += (NvU32)d; if (fMapUsed > fMapHighWater) { fMapHighWater = fMapUsed; noteHighWater(true, fMapHighWater); } }
         else { const NvU32 n = (NvU32)(-d); fMapUsed = fMapUsed >= n ? fMapUsed - n : 0; }
         publishTables();
     }
     void noteHostDelta(SInt32 d) {
-        if (d > 0) { fHostUsed += (NvU32)d; if (fHostUsed > fHostHighWater) fHostHighWater = fHostUsed; }
+        if (d > 0) { fHostUsed += (NvU32)d; if (fHostUsed > fHostHighWater) { fHostHighWater = fHostUsed; noteHighWater(false, fHostHighWater); } }
         else { const NvU32 n = (NvU32)(-d); fHostUsed = fHostUsed >= n ? fHostUsed - n : 0; }
         publishTables();
     }
@@ -678,8 +782,9 @@ public:
     IOPCIDevice *fPci = nullptr;
     IOLock *fLock = nullptr;
     NVRMLegacyClient *fConns[kConnSlots] = {};
-    MapRec fMaps[kMaxMaps] = {};
-    HostMem fHost[kMaxHostMem] = {};
+    // test163: heap tables grown on demand (see kMaxMaps/kMapInit); allocated in start(), freed in stop().
+    MapRec *fMaps = nullptr;
+    HostMem *fHost = nullptr;
     // The companion connection named by an NVOS33-with-fd map (the NVRM clientMemoryForType contract).
     NVRMLegacyClient *clientForFd(int fd) const {
         if (fd < 0) return nullptr;
@@ -748,6 +853,8 @@ bool NVRMLegacy::start(IOService *provider)
     setRmOverride("RmDisableBspLoad", "1");
     setName("NVRMLegacy");
     registerService();
+    growMaps(1);           // allocate the initial map / host-import tables (kMapInit / kHostInit)
+    growHosts(1);
     publishTables(true);   // publish zeroed table diagnostics from boot (ioreg -c NVRMLegacy -l)
     setNum("hostRoImports", 0);
     setNum("hostRoBytes", 0);
@@ -766,6 +873,8 @@ void NVRMLegacy::stop(IOService *provider)
 {
     if (fVirts) { IOFree(fVirts, (vm_size_t)fVirtCap * sizeof(VirtEnt)); fVirts = nullptr; fVirtCap = fVirtCount = 0; }
     if (fDmas) { IOFree(fDmas, (vm_size_t)fDmaCap * sizeof(DmaEnt)); fDmas = nullptr; fDmaCap = fDmaCount = 0; }
+    if (fMaps) { IOFree(fMaps, (vm_size_t)fMapCap * sizeof(MapRec)); fMaps = nullptr; fMapCap = 0; }
+    if (fHost) { IOFree(fHost, (vm_size_t)fHostCap * sizeof(HostMem)); fHost = nullptr; fHostCap = 0; }
     if (fLock) { IOLockFree(fLock); fLock = nullptr; }
     IOService::stop(provider);
 }
@@ -861,7 +970,8 @@ bool NVRMLegacyClient::start(IOService *provider)
 
 void NVRMLegacyClient::releaseHostMem(NvU32 hClient, NvU32 hMemory)
 {
-    for (HostMem &h : fOwner->fHost) {
+    for (NvU32 i = 0; i < fOwner->fHostCap; i++) {
+        HostMem &h = fOwner->fHost[i];
         if (!h.md || h.hClient != hClient || (hMemory && h.hMemory != hMemory)) continue;
         if (h.map) h.map->release();
         h.md->complete(); h.md->release();
@@ -875,7 +985,8 @@ void NVRMLegacyClient::releaseHostMem(NvU32 hClient, NvU32 hMemory)
 void NVRMLegacyClient::releaseMaps(NvU32 hClient, NvU32 hMemory)
 {
     bool any = false;
-    for (MapRec &m : fOwner->fMaps) {
+    for (NvU32 i = 0; i < fOwner->fMapCap; i++) {
+        MapRec &m = fOwner->fMaps[i];
         if (!m.cookie || m.hClient != hClient || (hMemory && m.hMemory != hMemory)) continue;
         if (!any) { any = true; LOG("releaseMaps pid %d client 0x%08x begin", fPid, hClient); }
         static int n; if (n++ < 128)
@@ -1893,12 +2004,13 @@ NV_STATUS NVRMLegacyClient::allocMemory(nv_ioctl_nvos02_parameters_with_fd *w)
     if (!ua || !len || len > (1ULL << 32) || (ua & PAGE_MASK)) return NV_ERR_INVALID_ARGUMENT;
     if (!own->objIsClass(p->hRoot, p->hObjectParent, 0x0080) && !own->objIsClass(p->hRoot, p->hObjectParent, 0x2080))
         return NV_ERR_INVALID_OBJECT_PARENT;
-    HostMem *slot = nullptr;
     unsigned usedHost = 0;
-    for (HostMem &h : fOwner->fHost) { if (h.md) usedHost++; else if (!slot) slot = &h; }
-    fOwner->fHostUsed = usedHost;   // resync the published occupancy with the table
-    if (!fSystem && userShareFull(usedHost, kMaxHostMem)) return NV_ERR_INSUFFICIENT_RESOURCES;
-    if (!slot || !own->hasRoom()) return NV_ERR_INSUFFICIENT_RESOURCES;
+    HostMem *slot = fOwner->reserveHostSlot(&usedHost);
+    if (!fSystem && userShareFull(usedHost, kMaxHostMem)) { fOwner->noteLimitHit(false, usedHost); return NV_ERR_INSUFFICIENT_RESOURCES; }
+    if (!slot || !own->hasRoom()) {
+        if (!slot) fOwner->noteLimitHit(false, usedHost);
+        return NV_ERR_INSUFFICIENT_RESOURCES;
+    }
     const NvU32 requested = p->hObjectNew;
     if (requested == 0 && !own->genHandle(p->hRoot, &p->hObjectNew)) return NV_ERR_INSUFFICIENT_RESOURCES;
     IOMemoryDescriptor *md = IOMemoryDescriptor::withAddressRange(ua, len, kIODirectionInOut, fTask);
@@ -1990,12 +2102,10 @@ NV_STATUS NVRMLegacyClient::mapMemory(nv_ioctl_nvos33_parameters_with_fd *w)
     NVOS33_PARAMETERS *p = &w->params;
     if (!ownsClient(p->hClient)) return NV_ERR_INVALID_CLIENT;
     if (!p->length || p->length > (1ULL << 32)) return NV_ERR_INVALID_ARGUMENT;
-    MapRec *slot = nullptr;
     unsigned usedMaps = 0;
-    for (MapRec &m : fOwner->fMaps) { if (m.cookie) usedMaps++; else if (!slot) slot = &m; }
-    fOwner->fMapUsed = usedMaps;   // resync the published occupancy with the table
-    if (!fSystem && userShareFull(usedMaps, kMaxMaps)) return NV_ERR_INSUFFICIENT_RESOURCES;
-    if (!slot) return NV_ERR_INSUFFICIENT_RESOURCES;
+    MapRec *slot = fOwner->reserveMapSlot(&usedMaps);
+    if (!fSystem && userShareFull(usedMaps, kMaxMaps)) { fOwner->noteLimitHit(true, usedMaps); return NV_ERR_INSUFFICIENT_RESOURCES; }
+    if (!slot) { fOwner->noteLimitHit(true, usedMaps); return NV_ERR_INSUFFICIENT_RESOURCES; }
     if (probeOn() && objIsClass(p->hClient, p->hMemory, 0xc461) && p->offset == 0 && p->length <= 0x1000) {
         // Synthetic Turing usermode page for the NVDEC probe: one physically contiguous kernel page mapped into the
         // caller's task. Build the mapping from its physical range exactly like the RM sysmem path below: mapping an
@@ -2113,7 +2223,8 @@ NV_STATUS NVRMLegacyClient::mapMemory(nv_ioctl_nvos33_parameters_with_fd *w)
 NV_STATUS NVRMLegacyClient::unmapMemory(NVOS34_PARAMETERS *p)
 {
     if (!ownsClient(p->hClient)) return NV_ERR_INVALID_CLIENT;
-    for (MapRec &m : fOwner->fMaps) {
+    for (NvU32 i = 0; i < fOwner->fMapCap; i++) {
+        MapRec &m = fOwner->fMaps[i];
         if (!m.cookie || m.cookie != (NvU64)p->pLinearAddress || m.hClient != p->hClient) continue;
         if (m.synth) {
             if (m.umap) { m.umap->unmap(); m.umap->release(); }

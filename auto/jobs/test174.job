@@ -1,0 +1,116 @@
+JOB_ID="test174"
+JOB_MODE="custom"
+JOB_BUILD='set -e
+ROOT=/Users/tomheaven/sys/Nvidia驱动
+T=scripts/regression_tiers_test.sh
+M=scripts/metal_perf_bench.sh
+S=scripts/status_docs_test.sh
+[ -x "$T" ]
+bash -n "$T"
+bash -n "$M"
+grep -qF "regression_tiers_test.sh" "$T"
+grep -qF "check_perf_summary" "$T"
+grep -qF "tier_power" "$T"
+grep -qF "tier_fast" "$T"
+grep -qF "tier_compat" "$T"
+grep -qF "tier_stress" "$T"
+grep -qF "tier_perf" "$T"
+grep -qF "powercheck.py" "$T"
+grep -qF "gpu_temp_c" "$T"
+grep -qF "VK_ERROR_DEVICE_LOST" "$T"
+grep -qF "PERF ASSERT OK" "$T"
+grep -qF "RESULT FAIL: \$FAILED" "$T"
+grep -qF "gpu_temp_c" "$M"
+grep -qF "ioreg" "$M"
+grep -qF "Temperature" "$M"
+grep -qF "regression_tiers_test.sh" auto/README.md
+grep -qF "gpu_temp_c" auto/README.md
+grep -qF -- "--tier full" auto/README.md
+grep -qF "README documents regression tiers runner" "$S"
+grep -qF "README documents benchmark gpu_temp_c snapshot" "$S"
+/usr/bin/python3 -c "import json
+r=json.load(open(\"auto/roadmap.json\",encoding=\"utf-8\"))
+st={s[\"id\"]:s for s in r[\"stages\"]}
+assert st[\"s6\"][\"status\"]==\"in_progress\"
+assert \"test173\" in st[\"s6\"][\"detail\"] and \"test174\" in st[\"s6\"][\"detail\"]
+assert \"34263\" in st[\"s6\"][\"detail\"] and \"34263\" in st[\"s6\"][\"evidence\"]
+assert \"regression_tiers_test.sh\" in st[\"s6\"][\"detail\"]
+assert len(st[\"s6\"][\"detail\"])<=6000 and len(st[\"s6\"][\"evidence\"])<=6000
+print(\"roadmap s6 test174 markers/lengths ok\")"
+/usr/bin/python3 -c "s=open(\"scripts/regression_tiers_test.sh\",encoding=\"utf-8\").read()
+i=s.index(\"    full)\")
+seg=s[i:i+260]
+assert seg.index(\"tier_power\") < seg.index(\"tier_fast\") < seg.index(\"tier_compat\") < seg.index(\"tier_stress\") < seg.index(\"tier_perf\")
+print(\"full tier order power->fast->compat->stress->perf ok\")"
+grep -qF "counts.get(\"done\") == 5" "$S"
+grep -qF "srm.get(\"percent\") == 92" "$S"
+echo "JOB_BUILD checks ok"'
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0
+mkdir -p tmp/test174_diag
+echo "== test174 full regression tier check =="
+t0=$(date +%s)
+RES="$RES" bash scripts/regression_tiers_test.sh --tier full --tag test174_tier --devices 1 > tmp/test174_diag/job_full.log 2>&1 || rc=1
+t1=$(date +%s); dt=$((t1-t0))
+cat tmp/test174_diag/job_full.log
+echo "full tier wall ${dt}s"
+[ -f "$RES/regression_tiers_test174_tier.tsv" ] || { echo "FAIL: tier TSV missing in RES"; rc=1; }
+/usr/bin/python3 -c "import os,re,sys
+tsv, log, res, wall = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+rows=[l.rstrip(chr(10)).split(chr(9)) for l in open(tsv, encoding=\"utf-8\") if l.strip()]
+assert len(rows)==14, len(rows)
+tiers={}
+for t,n,rc,dt in rows:
+    assert rc==\"0\", (t,n,rc)
+    tiers.setdefault(t, []).append(n)
+assert set(tiers)=={\"power\",\"fast\",\"compat\",\"stress\",\"perf\"}, sorted(tiers)
+assert len(tiers[\"power\"])==1 and len(tiers[\"fast\"])==4 and len(tiers[\"compat\"])==3 and len(tiers[\"stress\"])==5 and len(tiers[\"perf\"])==1, {k:len(v) for k,v in tiers.items()}
+assert rows[0][0]==\"power\", rows[0]
+txt=open(log, encoding=\"utf-8\", errors=\"replace\").read()
+assert \"RESULT OK\" in txt and \"RESULT FAIL\" not in txt
+assert \"steps: 14 passed, 0 failed\" in txt
+assert \"[power] STEP PASS powercheck.py\" in txt
+m=re.search(r\"idle temperature: min=(-?[0-9]+) max=(-?[0-9]+) last=(-?[0-9]+) C\", txt)
+assert m, \"idle temperature line missing\"
+lo,hi,last=map(int,m.groups())
+assert 15<=lo<=hi<=80, (lo,hi)
+assert \"post-load temperature:\" in txt
+assert \"mtlprobe after load: rc=0 RESULT_OK=True\" in txt
+assert os.path.isfile(res+\"/powercheck/power-mtlprobe.txt\")
+assert \"RESULT OK\" in open(res+\"/powercheck/power-mtlprobe.txt\", encoding=\"utf-8\", errors=\"replace\").read()
+assert os.path.isfile(res+\"/powercheck/power-pmset.txt\")
+assert wall<=1200, wall
+print(\"TIER ASSERT OK: 14 steps, power idle temp %d..%d C, wall %ds\" % (lo,hi,wall))" "$RES/regression_tiers_test174_tier.tsv" tmp/test174_diag/job_full.log "$RES" "$dt" || rc=1
+/usr/bin/python3 -c "import json,sys,statistics
+d=json.load(open(sys.argv[1])); a=d[\"aggregate\"]
+assert len(d[\"runs\"][\"1\"])==3
+assert a[\"1\"][\"valid\"]==1
+w=a[\"1\"][\"workloads\"]
+assert len(w)==8 and all(x[\"valid\"]==1 for x in w)
+assert a[\"1\"][\"score\"]>=27000, a[\"1\"][\"score\"]
+e=[float(r[\"elapsed_s\"]) for r in d[\"runs\"][\"1\"]]
+assert statistics.median(e)<=80.0, e
+temps=[]
+for r in d[\"runs\"][\"1\"]:
+    t=(r.get(\"environment\") or {}).get(\"gpu_temp_c\")
+    assert isinstance(t,int) and 15<=t<=95, t
+    temps.append(t)
+print(\"test174 perf: dev1 median=%d cv=%s%% range=%s%% elapsed=%s factory_sum=%.3f gpu_temp_c=%s\" % (a[\"1\"][\"score\"], (a[\"1\"].get(\"score_stats\") or {}).get(\"cv_pct\"), (a[\"1\"].get(\"score_stats\") or {}).get(\"range_pct\"), e, (a[\"1\"].get(\"factory_sum\") or {}).get(\"median\"), temps))" tmp/metal_perf_bench/test174_tier_perf_summary.json || rc=1
+if grep -aE "VK_ERROR_DEVICE_LOST|device lost|channel FAULTED|MMU fault|fault context|panicked at" tmp/metal_perf_bench/test174_tier_perf_*.log tmp/metal_perf_bench/test174_tier_perf_*.err > tmp/test174_diag/job_faults.txt 2>/dev/null; then echo "FAIL: driver loss/fault in perf logs"; head -5 tmp/test174_diag/job_faults.txt; rc=1; fi
+if [ "$rc" = 0 ]; then echo "RESULT OK"; else echo "RESULT FAIL"; fi
+exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_TEST_TIMEOUT=1800
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES='test174 s6 regression layering + read-only idle temperature/power snapshot (test-only inline; JOB_REBOOT=0; no driver change). Changes (pre backups tmp/test174_diag/pre/): (1) new scripts/regression_tiers_test.sh: `--tier fast|compat|stress|power|perf|full` (--devices/--repeat/--settle/--tag/--list): fast=status_docs_test+core_regression_test+face_detection_test+msaa_sysmem_fault_test; compat=metal3_features_test+indirect_compute_test+mps_corpus_test; stress=pool_idle_test+pressure_reclaim_test+xproc_reclaim_test+core_stress_test+lifecycle_stress_test; power=powercheck.py (read-only idle/post-load NVAccel TSENS temperature + PreventSystemSleep/PM-hook/kernel-fault snapshot, never triggers S3; writes $RES/powercheck, compiles tmp/mtlprobe if missing); perf=metal_perf_bench (default --devices 1 --repeat 3 --settle 10) + summary assertions (runs==repeat, aggregate valid=1, 8 workloads valid=1, dev1 median>=27000, elapsed median<=80 s, each run gpu_temp_c int 15..95, no fault markers); full runs power first then fast/compat/stress/perf. Every step wrapped in auto/bin/run_timeout.py (180-1500 s), failures continue to capture all, per-step tsv tmp/regression_tiers/<tag>_tiers.tsv copied to $RES/regression_tiers_<tag>.tsv, final RESULT OK/RESULT FAIL. (2) scripts/metal_perf_bench.sh snapshot_env reads NVAccel ioreg PerformanceStatistics Temperature(C) into gpu_temp_c (was always null; no root needed), header comment updated. (3) auto/README.md new §4.6 regression tiers + performance baseline table; scripts/status_docs_test.sh adds README tier/gpu_temp_c doc assertions. Local evidence (tmp/test174_diag/): bash -n OK; --list and invalid-tier rc=2 OK; powercheck.py local RESULT OK 45.7 s (idle 58/59 C, PreventSystemSleep=0, PM symbols 0, mtlprobe RESULT OK, post-load 59 C, NVRMLegacy status all 0 chanWin=1, 0 kernel fault lines); tier fast local 4/4 PASS 66 s (status_docs 1s, core_regression 10s, face_detection 22s, msaa_sysmem_fault 33s); tier power local PASS 42 s (idle 65-66 C after fast load); tier perf repeat1 local PASS 64s score 34405 valid=1 gpu_temp_c=62; perf assertion synthetic pass/bad-temp/bad-score/fault branches verified; status_docs_test local RESULT OK. Postboot: runs `regression_tiers_test.sh --tier full --tag test174_tier --devices 1` (14 steps: power 1 + fast 4 + compat 3 + stress 5 + perf 1), asserts all rows rc=0, TSV copied to RES, RESULT OK, idle temperature line sane 15..80 C, mtlprobe RESULT OK, powercheck artifacts, perf summary 3x8 valid gpu_temp_c 15..95 median>=27000 elapsed median<=80, no fault, wall<=1200 s; expected RESULT OK.'

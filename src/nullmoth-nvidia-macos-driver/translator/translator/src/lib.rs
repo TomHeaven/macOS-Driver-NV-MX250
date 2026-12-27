@@ -1871,6 +1871,11 @@ pub fn inline_and_forward_object_fields(ll: &str) -> Option<String> {
     native::inline_and_forward_object_fields(ll)
 }
 
+/// Conservative text-level reachability pruning of dead internal functions and dead blocks (see native/prune.rs).
+pub fn prune_unreachable_air_functions_text(ll: &str) -> Option<String> {
+    native::prune_unreachable_air(ll)
+}
+
 thread_local! {
     static ARGBUF_SAMPLERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }

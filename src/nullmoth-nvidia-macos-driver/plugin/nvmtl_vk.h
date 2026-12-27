@@ -16,13 +16,19 @@ void nvmtl_logf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 FILE *nvmtl_log_begin(void);
 void nvmtl_log_end(FILE *f);
 const char *nvmtl_image_ident(const void *addr, char *out, size_t n);
+/* Parallel host copy/zero for large buffers (>= 1 MiB): the range is split across 2-4 dispatch_apply workers, which
+   copies a 40 MiB upload in ~4 ms instead of ~8 ms on this machine and zeroes fresh Managed/Shared pages in about half
+   the single-threaded time. NVMTL_PAR_COPY=0 restores single-threaded copies (control). Small copies stay inline. */
+void nvmtl_host_copy(void *dst, const void *src, size_t n);
+void nvmtl_host_zero(void *dst, size_t n);
 // bind_lost: a sparse rebind AND its restore were both refused, so we do not know which allocation the
 // page tables name. Neither is safe to free, so the destroy path keeps both and counts the bytes.
 typedef struct { void *buf; void *mem; void *map; size_t size; size_t alloc; int placed; void *pool; size_t poff; int imported; int bar1; size_t moff; int sparse, sysmem; int mtype1; /* memory type + 1 when known */
                  uint32_t reg; /* handle in the live GPU-range registry (nvmtl_live.h), 0 when unregistered */
                  int fresh; /* host-visible memory from its own vkAllocateMemory: zeroed by the kernel, never recycled */
                  uint64_t parked_ns; /* when the buffer park took it (CLOCK_UPTIME_RAW) */  void *lost_mem; int bind_lost;
-                 uint8_t hz_ut; /* hazard model: 0 not yet known, 1 tracked, 2 untracked (Metal hazardTrackingMode) */ } nvk_buffer;
+                 uint8_t hz_ut; /* hazard model: 0 not yet known, 1 tracked, 2 untracked (Metal hazardTrackingMode) */
+                 void *own_pages; size_t own_pages_len; /* imported pages this driver allocated itself; unmapped after the import is freed */ } nvk_buffer;
 #include "nvmtl_sample_positions.h"
 #include "nvmtl_fault_context.h"
 #include "nvmtl_page_life.h"
@@ -141,6 +147,8 @@ typedef struct { void *cb; void *fb; void *pool; void *dset[2]; void *depth_view
                  int dead; /* made after the device was lost: records nothing, submits as "device removed" (nvmtl_vk_cmd_begin) */
                } nvk_cmdbuf;
 int  nvmtl_vk_init(void);
+/* 1 when this device's Vulkan feature set includes cooperative matrix (SPIR-V capability 6022) */
+int nvmtl_vk_coop_matrix_supported(void);
 int nvmtl_vk_sample_positions_backend(void);
 int nvmtl_vk_sample_positions_default(uint32_t count, nvmtl_sample_pattern *out);
 int  nvmtl_vk_cmd_abandon(nvk_cmdbuf *c);
@@ -157,6 +165,7 @@ enum { NVP_BEGIN, NVP_BUFNEW, NVP_BUFPOOL, NVP_BUFDEL, NVP_HEAP, NVP_SYNCIN, NVP
 uint64_t nvmtl_perf_now(void);
 void nvmtl_perf_note(int what, uint64_t t0, uint64_t bytes);
 int  nvmtl_vk_buffer_import_host(void *ptr, size_t size, nvk_buffer *out);
+int  nvmtl_vk_buffer_import_owned(size_t size, nvk_buffer *out);
 size_t nvmtl_vk_host_import_align(void);
 #define NVMTL_MAX_GEOMS 256
 typedef struct { void *as; uint64_t addr; size_t size; int instance; } nvk_accel;

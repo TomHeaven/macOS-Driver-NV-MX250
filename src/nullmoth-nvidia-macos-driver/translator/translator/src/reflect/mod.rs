@@ -193,7 +193,11 @@ pub const INPUT_ATTACHMENT_SET: u32 = 3;
 pub const BINDLESS_STORAGE_BINDING: u32 = 2;
 pub const BINDLESS_UTEXEL_BINDING: u32 = 3;
 pub const BINDLESS_STEXEL_BINDING: u32 = 4;
-pub const BINDLESS_HEAP_SLOTS: u32 = 131072;
+/// Bindless heap slots per binding. Must match the plugin's NVMTL_BINDLESS_SLOTS and be a power of two (handles are
+/// masked with this - 1). 16384 keeps the per-process heap descriptor pool/prefill small (linear in slot count:
+/// 131072 -> 16384 cut NVK's pool + sampled/storage updates from 16.1 ms to 2.1 ms) while staying 4x the service's
+/// 4096-map ceiling; the plugin's lookup-token fallback still covers exhaustion.
+pub const BINDLESS_HEAP_SLOTS: u32 = 16384;
 /// Heap slots the plugin reserves for typed dummies when it tells the translator so (cap bit 8): a null resource id
 /// is redirected to the dummy of the image dimensionality the shader declares (passes/resources/dummy_slots.rs).
 pub const BINDLESS_DUMMY_SLOT_2D: u32 = 1;

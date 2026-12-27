@@ -146,14 +146,12 @@ static BOOL nvmtl_sass_threadgroup(NVMTLComputeCommandEncoder *encoder,
 {
     uint32_t lengths[NVMTL_SASS_MAX_PARAMS] = { 0 };
     uint32_t highest = 0;
-    for (NSString *key in encoder->_tgLen) {
-        uint32_t index = (uint32_t)[key integerValue];
+    for (uint32_t index = 0; index < 32; index++) {
+        const uint32_t length = encoder->_tg.lens[index];
+        if (!length) continue;
         if (index >= slots)
             return NVMTL_SASS_NO(error, 1, @"Direct SASS: a threadgroup index beyond the record");
-        NSNumber *length = encoder->_tgLen[key];
-        if (![length isKindOfClass:NSNumber.class])
-            return NVMTL_SASS_NO(error, 1, @"Direct SASS: a threadgroup length is unreadable");
-        lengths[index] = (uint32_t)[length unsignedLongLongValue];
+        lengths[index] = length;
         if (index + 1 > highest)
             highest = index + 1;
     }
@@ -318,9 +316,9 @@ BOOL nvmtl_sass_resolve_block(NVMTLComputeCommandEncoder *encoder,
                 }
                 /* what MPS asked for, and what the launcher will program */
                 [line appendString:@" | TGLEN"];
-                if (!encoder->_tgLen.count) [line appendString:@" none"];
-                for (id k in [encoder->_tgLen.allKeys sortedArrayUsingSelector:@selector(compare:)])
-                    [line appendFormat:@" %@=%@", k, encoder->_tgLen[k]];
+                if (!encoder->_tg.n) [line appendString:@" none"];
+                else for (uint32_t k = 0; k < 32; k++) if (encoder->_tg.lens[k])
+                    [line appendFormat:@" %u=%u", k, encoder->_tg.lens[k]];
                 [line appendFormat:@" | STATIC %u", nvmtl_sass_program_static_shared(program)];
                 /* the launch itself: the grid the kernel will read as [[threads_per_grid]],
                  *    the shared bytes we will program, and the packed constant block it reads its

@@ -1,0 +1,205 @@
+--- a/src/nouveau/compiler/nak/builder.rs
++++ b/src/nouveau/compiler/nak/builder.rs
+@@ -3,6 +3,18 @@
+ 
+ use crate::ir::*;
+ 
++/// NVMTL: on SM50-69 XMAD has a 16-bit immediate form for src1 (opcode 0x3600);
++/// keep small constants out of GPRs and let single-sided constant multiplies use
++/// a two-XMAD sequence (nv50_ir LateAlgebraicOpt). NVMTL_NAK_NO_XMADIMM=1 restores
++/// the register-only encoding for A/B.
++pub(crate) fn nak_xmad_imm16_enabled() -> bool {
++    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ENABLED.get_or_init(|| match std::env::var_os("NVMTL_NAK_NO_XMADIMM") {
++        Some(v) => v != "1",
++        None => true,
++    })
++}
++
+ pub trait Builder {
+     fn push_instr(&mut self, instr: Instr) -> &mut Instr;
+ 
+@@ -502,15 +514,49 @@
+ 
+     /// 16x16 multiply-add when both multiplicands are <= 0xffff: the base XMAD
+     /// (low half x low half + 32-bit addend) already is the exact 32-bit result.
++    /// Keep a small constant in src1 so SM50-69 can encode it as a 16-bit immediate.
+     fn xmad_mul_u16(&mut self, x: Src, y: Src, z: Src) -> SSAValue {
++        let is_imm16 = |s: &Src| {
++            matches!(&s.src_ref, SrcRef::Imm32(v) if *v <= 0xffff)
++                && s.is_unmodified()
++        };
++        let (x, y) = if nak_xmad_imm16_enabled() && is_imm16(&x) && !is_imm16(&y) {
++            (y, x)
++        } else {
++            (x, y)
++        };
+         let dst = self.alloc_ssa(RegFile::GPR);
+         self.push_op(OpXmad {
+             dst: dst.into(),
+             srcs: [x, y, z],
++            psl: false,
++            mrg: false,
++            cmode: 0,
++            h1: [false, false],
++        });
++        dst
++    }
++
++    /// 32x16 multiply-add when only the second multiplicand is a constant <= 0xffff:
++    /// low16(x)*k + z, then (high16(x)*k << 16) + that (PSL + H1(0)).
++    fn xmad_mul_u16_32(&mut self, x: Src, k: Src, z: Src) -> SSAValue {
++        let tmp = self.alloc_ssa(RegFile::GPR);
++        self.push_op(OpXmad {
++            dst: tmp.into(),
++            srcs: [x.clone(), k.clone(), z],
+             psl: false,
+             mrg: false,
+             cmode: 0,
+             h1: [false, false],
++        });
++        let dst = self.alloc_ssa(RegFile::GPR);
++        self.push_op(OpXmad {
++            dst: dst.into(),
++            srcs: [x, k, tmp.into()],
++            psl: true,
++            mrg: false,
++            cmode: 0,
++            h1: [true, false],
+         });
+         dst
+     }
+--- a/src/nouveau/compiler/nak/sm50.rs
++++ b/src/nouveau/compiler/nak/sm50.rs
+@@ -1405,7 +1405,14 @@
+ impl SM50Op for OpXmad {
+     fn legalize(&mut self, b: &mut LegalizeBuilder) {
+         use RegFile::GPR;
+-        for src in &mut self.srcs {
++        let keep_imm_src1 = crate::builder::nak_xmad_imm16_enabled()
++            && !self.h1[1]
++            && self.srcs[1].is_unmodified()
++            && matches!(&self.srcs[1].src_ref, SrcRef::Imm32(v) if *v <= 0xffff);
++        for (i, src) in self.srcs.iter_mut().enumerate() {
++            if i == 1 && keep_imm_src1 {
++                continue;
++            }
+             b.copy_alu_src_if_not_reg(src, GPR, SrcType::ALU);
+         }
+     }
+@@ -1413,17 +1420,27 @@
+     fn encode(&self, e: &mut SM50Encoder<'_>) {
+         assert!(self.srcs.iter().all(|src| src.is_unmodified()));
+         assert!(self.cmode < 8);
+-        // Register operand form only; legalize copies immediates/CBufs.
+-        e.set_opcode(0x5b00);
++        // Register form 0x5b00, or src1 as a 16-bit immediate (0x3600, bits 20..36)
++        // when h1[1] is clear; legalize copies other immediates/CBufs to GPRs.
++        e.set_dst(&self.dst);
++        if let SrcRef::Imm32(imm) = &self.srcs[1].src_ref {
++            assert!(crate::builder::nak_xmad_imm16_enabled());
++            assert!(*imm <= 0xffff);
++            assert!(!self.h1[1]);
++            e.set_opcode(0x3600);
++            e.set_field(20..36, *imm);
++            e.set_reg_src(39..47, &self.srcs[2]);
++        } else {
++            e.set_opcode(0x5b00);
++            e.set_bit(35, self.h1[1]);
++            e.set_reg_src(20..28, &self.srcs[1]);
++            e.set_reg_src(39..47, &self.srcs[2]);
++        }
+         e.set_bit(36, self.psl);
+         e.set_bit(37, self.mrg);
+         e.set_field(50..53, self.cmode);
+         e.set_bit(53, self.h1[0]);
+-        e.set_bit(35, self.h1[1]);
+-        e.set_dst(&self.dst);
+         e.set_reg_src(8..16, &self.srcs[0]);
+-        e.set_reg_src(20..28, &self.srcs[1]);
+-        e.set_reg_src(39..47, &self.srcs[2]);
+     }
+ }
+ 
+--- a/src/nouveau/compiler/nak/from_nir.rs
++++ b/src/nouveau/compiler/nak/from_nir.rs
+@@ -104,6 +104,21 @@
+         && nak_nir_mul_src_fits_u16(alu.get_src(1))
+ }
+ 
++/* NVMTL: one multiplicand is a constant <= 0xffff and the other is not constant;
++ * SM50-69 uses the two-XMAD high-half sequence with the constant in an XMAD immediate. */
++fn nak_nir_mul_const_u16(alu: &nir_alu_instr) -> Option<usize> {
++    if nak_nir_mul_fits_u16(alu) {
++        return None;
++    }
++    let s0 = alu.get_src(0).comp_as_uint(0);
++    let s1 = alu.get_src(1).comp_as_uint(0);
++    match (s0, s1) {
++        (Some(v), None) if v <= 0xffff => Some(0),
++        (None, Some(v)) if v <= 0xffff => Some(1),
++        _ => None,
++    }
++}
++
+ fn nak_if_condition_uniform(ni: &nir_if) -> bool {
+     let src = &ni.condition as *const nir_src as *mut nir_src;
+     !unsafe { nir_src_is_divergent(src) }
+@@ -1656,8 +1671,23 @@
+             nir_op_imad => {
+                 assert!(alu.def.bit_size() == 32);
+                 if self.sm.sm() >= 50 && self.sm.sm() < 70 {
++                    let swap = alu.get_src(0).comp_as_uint(0).is_some()
++                        && alu.get_src(1).comp_as_uint(0).is_none();
+                     if nak_mulu16_enabled() && nak_nir_mul_fits_u16(alu) {
+-                        b.xmad_mul_u16(srcs(0), srcs(1), srcs(2)).into()
++                        if swap {
++                            b.xmad_mul_u16(srcs(1), srcs(0), srcs(2)).into()
++                        } else {
++                            b.xmad_mul_u16(srcs(0), srcs(1), srcs(2)).into()
++                        }
++                    } else if nak_mulu16_enabled()
++                        && crate::builder::nak_xmad_imm16_enabled()
++                        && nak_nir_mul_const_u16(alu).is_some()
++                    {
++                        if swap {
++                            b.xmad_mul_u16_32(srcs(1), srcs(0), srcs(2)).into()
++                        } else {
++                            b.xmad_mul_u16_32(srcs(0), srcs(1), srcs(2)).into()
++                        }
+                     } else {
+                         b.xmad_mul(srcs(0), srcs(1), srcs(2)).into()
+                     }
+@@ -1684,12 +1714,26 @@
+             }
+             nir_op_imul => {
+                 assert!(alu.def.bit_size() == 32);
+-                if self.sm.sm() >= 50
+-                    && self.sm.sm() < 70
+-                    && nak_mulu16_enabled()
+-                    && nak_nir_mul_fits_u16(alu)
+-                {
+-                    b.xmad_mul_u16(srcs(0), srcs(1), 0.into()).into()
++                if self.sm.sm() >= 50 && self.sm.sm() < 70 && nak_mulu16_enabled() {
++                    let swap = alu.get_src(0).comp_as_uint(0).is_some()
++                        && alu.get_src(1).comp_as_uint(0).is_none();
++                    if nak_nir_mul_fits_u16(alu) {
++                        if swap {
++                            b.xmad_mul_u16(srcs(1), srcs(0), 0.into()).into()
++                        } else {
++                            b.xmad_mul_u16(srcs(0), srcs(1), 0.into()).into()
++                        }
++                    } else if crate::builder::nak_xmad_imm16_enabled()
++                        && nak_nir_mul_const_u16(alu).is_some()
++                    {
++                        if swap {
++                            b.xmad_mul_u16_32(srcs(1), srcs(0), 0.into()).into()
++                        } else {
++                            b.xmad_mul_u16_32(srcs(0), srcs(1), 0.into()).into()
++                        }
++                    } else {
++                        b.imul(srcs(0), srcs(1)).into()
++                    }
+                 } else {
+                     b.imul(srcs(0), srcs(1)).into()
+                 }

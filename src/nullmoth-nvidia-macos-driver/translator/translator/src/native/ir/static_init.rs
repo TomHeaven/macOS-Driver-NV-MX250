@@ -198,6 +198,12 @@ impl LlModule {
             return;
         }
         for function in &mut self.functions {
+            // Several rounds to a fixpoint: a phi over constants only folds once its incoming constants are known, and
+            // folding one phi makes the next one constant (MPSNDArray's type-selection chain is a run of phis over
+            // static-initializer flags). The branch those constants decide is dead, and pruning it keeps the emitter
+            // from compiling a template arm the pipeline never runs (the packed-type arm asked for a device address of
+            // an entry buffer pointer that has none). Each round removes the instructions it folds.
+            for _ in 0..8 {
             let mut substitutions = HashMap::<String, TypedValue>::default();
             for block in &function.blocks {
                 let Some(typed) = block.typed.as_ref() else {
@@ -281,6 +287,42 @@ impl LlModule {
                                 }),
                                 _ => None,
                             }
+                        } else if inst.opcode == "phi" {
+                            // A phi whose every incoming value resolves to the same integer/bool constant is that
+                            // constant. Only integer and boolean result types: pointers keep their own representation.
+                            let result_ty = inst.result_ty.clone()?;
+                            if !matches!(result_ty, LlType::Bool | LlType::Int(_)) {
+                                return None;
+                            }
+                            let (_, incoming) = inst.phi_incoming().as_ref()?;
+                            if incoming.is_empty() {
+                                return None;
+                            }
+                            let evaluate = |value: &LlValue| -> Option<u64> {
+                                match value {
+                                    LlValue::Local(name) => {
+                                        let resolved = resolved_value(
+                                            substitutions.get(name)?,
+                                            &substitutions,
+                                        );
+                                        constant_int(&resolved)
+                                    }
+                                    other => constant_int(&TypedValue {
+                                        ty: result_ty.clone(),
+                                        value: other.clone(),
+                                    }),
+                                }
+                            };
+                            let first = evaluate(&incoming[0].0)?;
+                            if !incoming.iter().all(|(value, _)| evaluate(value) == Some(first)) {
+                                return None;
+                            }
+                            let value = if matches!(result_ty, LlType::Bool) {
+                                LlValue::Bool(first != 0)
+                            } else {
+                                LlValue::Int(first)
+                            };
+                            Some(TypedValue { ty: result_ty, value })
                         } else if inst.opcode == "select" {
                             let condition = inst
                                 .operands
@@ -303,7 +345,7 @@ impl LlModule {
                 }
             }
             if substitutions.is_empty() {
-                continue;
+                break;
             }
             for block in &mut function.blocks {
                 let Some(typed) = block.typed_mut() else {
@@ -317,6 +359,7 @@ impl LlModule {
                 typed.substitute_values(&substitutions);
             }
             prune_constant_cfg_edges(&mut function.blocks);
+            }
         }
     }
 

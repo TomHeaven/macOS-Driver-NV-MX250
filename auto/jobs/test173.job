@@ -1,0 +1,100 @@
+JOB_ID="test173"
+JOB_MODE="custom"
+JOB_BUILD='set -e
+ROOT=/Users/tomheaven/sys/Nvidia驱动
+A=src/nullmoth-nvidia-macos-driver/build/build_nvk.sh
+B=src/nullmoth-nvidia-macos-driver/build/nvk_inc.py
+T=src/nullmoth-nvidia-macos-driver/tools/test_nvk_build_cache.py
+L=scripts/build_legacy_nvk.sh
+grep -qF "NVK_INCREMENTAL" "$A"
+grep -qF "incremental: source tree reused, chain unchanged" "$A"
+grep -qF "incremental: source tree updated (patch chain changed)" "$A"
+grep -qF "nvk_inc.py\" restore" "$A"
+grep -qF "nvk_inc.py\" snapshot" "$A"
+grep -qF "STATE_ARGS=(state" "$A"
+grep -qF "save_tarballs" "$A"
+grep -qF "NVK_SUBPROJECT_CACHE" "$A"
+grep -qF ".nvk-subproject-cache" "$A"
+grep -qF -- "-path \"\$S/build\"" "$A"
+grep -qF "def snapshot" "$B"
+grep -qF "def restore" "$B"
+grep -qF "def patch_paths" "$B"
+grep -qF "nvk-build-state" "$B"
+grep -qF "SHIPPED_EXTRA_PATCHES=" "$L"
+grep -qF "nvk-nak-pascal-lea" "$L"
+grep -qF "nvk-nak-pascal-xmad-imm16" "$L"
+grep -qF "CALLER_EXTRA_PATCHES" "$L"
+grep -qF "nvk-nak-pascal-predload" "$L"
+[ -f "$T" ]
+bash -n "$L"
+bash -n "$A"
+/usr/bin/python3 -I "$T" | tail -1 | grep -qx "PASS all 4 tests"
+/usr/bin/python3 -c "import json
+r=json.load(open(\"auto/roadmap.json\",encoding=\"utf-8\"))
+st={s[\"id\"]:s for s in r[\"stages\"]}
+assert st[\"s6\"][\"status\"]==\"in_progress\"
+assert \"test172\" in st[\"s6\"][\"detail\"] and \"test173\" in st[\"s6\"][\"detail\"]
+assert \"0a8649ea\" in st[\"s6\"][\"detail\"] and \"0a8649ea\" in st[\"s6\"][\"evidence\"]
+assert len(st[\"s6\"][\"detail\"])<=6000 and len(st[\"s6\"][\"evidence\"])<=6000
+print(\"roadmap s6 test173 markers/lengths ok\")"
+grep -qF "counts.get(\"done\") == 5" scripts/status_docs_test.sh
+grep -qF "srm.get(\"percent\") == 92" scripts/status_docs_test.sh
+echo "JOB_BUILD checks ok"'
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0
+mkdir -p tmp/test173_diag
+echo "== test173 same-chain incremental build check =="
+touch tmp/test173_diag/job_stamp
+sleep 1
+t0=$(date +%s)
+NVK_INCREMENTAL=1 bash scripts/build_legacy_nvk.sh tmp/nvk-cache-out > tmp/test173_diag/job_same_chain.log 2>&1 || rc=1
+t1=$(date +%s); dt=$((t1-t0))
+for pat in "incremental: source tree reused, chain unchanged" "warnings 0 (ceiling 0)" "weak dynamically looked up imports 0 (ceiling 0)" "release 3.1  sha256 0a8649ea"; do
+  grep -qF "$pat" tmp/test173_diag/job_same_chain.log || { echo "FAIL: missing log: $pat"; rc=1; }
+done
+grep -qF "ninja: no work to do." tmp/nvk-cache-out/clc-native.log || { echo "FAIL: clc-native not no-op"; rc=1; }
+if grep -qE "Compiling|Linking" tmp/nvk-cache-out/build.log; then echo "FAIL: rebuilt objects in same-chain run"; grep -E "Compiling|Linking" tmp/nvk-cache-out/build.log | head; rc=1; fi
+nnew=$(find tmp/nvk-cache-out/mesa/src -type f -newer tmp/test173_diag/job_stamp | wc -l | tr -d " ")
+[ "$nnew" = "0" ] || { echo "FAIL: $nnew source files newer than stamp"; rc=1; }
+sha=$(shasum -a 256 tmp/nvk-cache-out/libvulkan_nouveau.dylib | cut -d" " -f1)
+[ "$sha" = "0a8649ea5cd7277e6ce49de9f28c8d0c6131aad5547418d09663a894eac498da" ] || { echo "FAIL: sha=$sha"; rc=1; }
+npat=$(grep -c "^patch" tmp/nvk-cache-out/.nvk-build-state | tr -d " ")
+ntouch=$(grep -c "^touched" tmp/nvk-cache-out/.nvk-build-state | tr -d " ")
+[ "$npat" = "45" ] || { echo "FAIL: state patch count $npat != 45"; rc=1; }
+[ "$ntouch" = "124" ] || { echo "FAIL: state touched count $ntouch != 124"; rc=1; }
+[ "$dt" -le 120 ] || { echo "FAIL: same-chain build ${dt}s > 120s"; rc=1; }
+echo "same-chain incremental build ${dt}s sha=$sha patches=$npat touched=$ntouch"
+echo "== regressions =="
+bash scripts/face_detection_test.sh || rc=1
+bash scripts/msaa_sysmem_fault_test.sh || rc=1
+bash scripts/status_docs_test.sh || rc=1
+bash scripts/core_regression_test.sh || rc=1
+bash scripts/metal_perf_bench.sh --devices 1 --repeat 3 --settle 10 --tag test173_repeat3 || rc=1
+/usr/bin/python3 -c "import json,sys,statistics
+d=json.load(open(sys.argv[1])); a=d[\"aggregate\"]
+assert len(d[\"runs\"][\"1\"])==3, {k:len(v) for k,v in d[\"runs\"].items()}
+assert a[\"1\"][\"valid\"]==1
+w=a[\"1\"][\"workloads\"]
+assert len(w)==8 and all(x[\"valid\"]==1 for x in w)
+assert a[\"1\"][\"score\"]>=27000, a[\"1\"][\"score\"]
+e=[float(r[\"elapsed_s\"]) for r in d[\"runs\"][\"1\"]]
+assert statistics.median(e)<=80.0, e
+print(\"repeat3 dev1 median=%d elapsed=%s\" % (a[\"1\"][\"score\"], e))" tmp/metal_perf_bench/test173_repeat3_summary.json || rc=1
+if grep -aE "VK_ERROR_DEVICE_LOST|device lost|channel FAULTED|MMU fault|fault context|panicked at" tmp/metal_perf_bench/test173_*.log tmp/metal_perf_bench/test173_*.err > tmp/test173_faults.txt 2>/dev/null; then echo "FAIL: driver loss/fault in test173 logs"; head -5 tmp/test173_faults.txt; rc=1; fi
+if [ "$rc" = 0 ]; then echo "RESULT OK"; else echo "RESULT FAIL"; fi
+exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_TEST_TIMEOUT=1200
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES='test173 s6 build efficiency: canonical 45-patch NVK chain + NVK_INCREMENTAL=1 build cache (test-only inline; no driver change). Changes (pre backups tmp/test173_diag/pre/{build_legacy_nvk.sh.pre,build_nvk.sh.pre,agent_progress.json.pre}): (1) scripts/build_legacy_nvk.sh default NVK_EXTRA_PATCHES now ships the 10 NAK Pascal patches + nvk-nak-pascal-lea after the legacy extras (canonical 45 patches on Mesa 90a959eb), de-duplicates caller NVK_EXTRA_PATCHES and keeps nvk-nak-pascal-predload last. (2) src/nullmoth-nvidia-macos-driver/build/build_nvk.sh adds NVK_INCREMENTAL=1 (default 0 = original clean export): writes <out>/.nvk-build-state via new build/nvk_inc.py (base/rel/floor/ogkm/dlss/opt/ordered patch name+sha256/touched paths); unchanged chain reuses <out>/mesa + clc-native/host and runs incremental ninja (no-op or manual-edit rebuild); changed chain snapshots old touched file sha+mtime, restores union(old,new) touched paths from Mesa base with git archive (removing old patch-added files), reapplies the chain + helpers + dlss (find .orig/.rej prunes subprojects/ and build/), then restores old mtimes for files whose content is unchanged so ninja rebuilds only genuinely changed targets; fresh exports preserve <out>/.nvk-subproject-cache and seed from NVK_SUBPROJECT_CACHE (no crate download); warnings failure clears state; absolute/path patches accepted; patch paths parsed with patch -p1 semantics (a/, b/, tree/, tree.orig/). (3) new build/nvk_inc.py (state/paths/dlss-paths/snapshot/restore) + tools/test_nvk_build_cache.py (4 unit tests incl real git+patch reset/restore round-trip). Local evidence (tmp/test173_diag/): unit tests 4/4 PASS; clean bootstrap of tmp/nvk-cache-out exit 0 (warnings 0, crates 6 match, weak imports 0, x86_64, exports 2328 identical to test170, __vkstub 2965, legacy marker) -> stripped sha256 0a8649ea5cd7277e6ce49de9f28c8d0c6131aad5547418d09663a894eac498da / LC_UUID 652F868D-D722-3185-9832-AFE1ED249EEA; state 45 patches / 124 touched; 124 touched source files byte-identical to test170 fresh 45-patch chain simulation tmp/test170_diag/mesa-pc (note test170 staged 0799dae5 came from a build tree copied from tmp/nvk-xmadimm-out whose prefix-map pointed at the old path, so it is not the canonical clean mapping; source chain is identical). Same-chain incremental build 10.5 s (0 source files rewritten, clc-native no work, no Compile/Linking, sha unchanged). Add/revert temporary extra-comment.patch on opt_lea.rs each reported 123 unchanged / 1 changed and rebuilt only 4 steps (nak/lib.rs, nvk_bindings.rs, nvk/rust/lib.rs, link) in ~88-120 s vs ~24.8 min bootstrap on this busy host; canonical sha 0a8649ea and source tree restored exactly. tmp/nvk-cache-out is left at canonical 45-patch state with .nvk-subproject-cache (6 crates). Postboot test (inline): verifies markers/bash -n/unit test, runs same-chain incremental on tmp/nvk-cache-out (assert reused log, warnings 0, weak 0, release 0a8649ea, clc-native no work, no Compile|Linking, 0 source files newer, sha match, state 45 patch/124 touched, elapsed <=120 s), then face_detection, msaa_sysmem_fault, status_docs, core_regression, metal_perf_bench --devices 1 --repeat 3 --settle 10 --tag test173_repeat3 (valid 8/8, median>=27000, elapsed<=80, no fault); expected RESULT OK.'

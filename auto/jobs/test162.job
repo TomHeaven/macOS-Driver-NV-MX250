@@ -1,0 +1,134 @@
+JOB_ID="test162"
+JOB_MODE="custom"
+JOB_BUILD='set -e
+H=src/nullmoth-nvidia-macos-driver/plugin/NVMTLObjects.h
+M=src/nullmoth-nvidia-macos-driver/plugin/NVMTLObjects.m
+grep -qF "nvmtl_tgmem _tgl;" "$H"
+grep -qF "MTLSize _grid, _tg, _threads; BOOL _isCompute, _useThreads;" "$H"
+grep -qF "if (c->_useThreads) [self dispatchThreads:c->_threads threadsPerThreadgroup:c->_tg];" "$M"
+grep -qF "a threads command runs as its ceiling threadgroups under GPU range masking" "$M"
+grep -qF "indirect command attributeStride %lu dropped (dynamic strides not implemented) - buffer bound" "$M"
+grep -qF "indirect command setImageblockWidth:%lu height:%lu (imageblock lives in thread-private memory)" "$M"
+grep -qF "_tgl = o->_tgl;" "$M"
+[ "$(grep -cF "if (_tg.lens[k] != c->_tgl.lens[k]) [self setThreadgroupMemoryLength:c->_tgl.lens[k] atIndex:k];" "$M")" = 2 ]
+if grep -qF "dynamic threadgroup memory is not wired" "$M"; then echo "FAIL: old ignored tgmem log still in plugin source"; exit 1; fi
+P=scripts/indirect_compute_probe.m
+grep -qF "indirect_grid_cpu_off%lu" "$P"
+grep -qF "report(\"indirect_grid_gpu\"" "$P"
+grep -qF "report(\"indirect_grid_zero\"" "$P"
+grep -qF "report(\"direct_threads\"" "$P"
+grep -qF "report(\"icb_threadgroups\"" "$P"
+grep -qF "report(\"icb_inherit_buffers\"" "$P"
+grep -qF "report(\"icb_threads\"" "$P"
+grep -qF "report(\"icb_tgmem\"" "$P"
+grep -qF "report(gpu ? \"icb_range_gpu\" : \"icb_range_cpu\"" "$P"
+grep -qF "concurrentDispatchThreads:" "$P"
+grep -qF "setThreadgroupMemoryLength:" "$P"
+grep -qF "executeCommandsInBuffer:icb indirectBuffer:rng indirectBufferOffset:8" "$P"
+T=scripts/indirect_compute_test.sh
+grep -qF "SUMMARY pass=11 fail=0" "$T"
+grep -qF "compute pixel sampler variant built: tgprobe" "$T"
+grep -qF "dynamic threadgroup memory is not wired" "$T"
+bash -n "$T"
+/usr/bin/python3 -c "import json
+r=json.load(open(\"auto/roadmap.json\",encoding=\"utf-8\"))
+s3=[s for s in r[\"stages\"] if s[\"id\"]==\"s3\"][0]
+assert s3[\"status\"]==\"in_progress\"
+assert len(s3[\"detail\"])<=6000 and len(s3[\"evidence\"])<=6000, (len(s3[\"detail\"]),len(s3[\"evidence\"]))
+assert \"test162\" in s3[\"detail\"] and \"c5fe99b4\" in s3[\"evidence\"]
+print(\"roadmap s3 lengths\", len(s3[\"detail\"]), len(s3[\"evidence\"]))"
+STAGE="$STAGE" bash scripts/build_nvmtl_plugin_auto.sh
+B="$STAGE/plugin/NVMTLDriver.bundle"
+MB="$B/Contents/MacOS/NVMTLDriver"
+X="$B/Contents/MacOS/libnvmtl_translate.dylib"
+codesign --verify --deep --strict "$B"
+[ "$(lipo -archs "$MB")" = "x86_64" ] && [ "$(lipo -archs "$X")" = "x86_64" ]
+echo "c5fe99b4cfd4a06e9eccf894b83a3315b6d7a0f6d9d300a32d8d6ffe9a98cc0c  $MB" | shasum -a 256 -c -
+echo "68a1b8dc7e03e4e0fcce48ac7f230af658251ae4e1db98968bb4a2e44edef7a7  $X" | shasum -a 256 -c -
+T2="$ROOT/tmp/test162_build_strings.txt"
+strings -a "$MB" > "$T2"
+grep -q "NVMTL_FLAVOR=release" "$T2"
+! grep -q "NVMTL_FLAVOR=dev" "$T2"
+grep -q "Microsoft PowerPoint" "$T2"
+grep -q "indirect command attributeStride" "$T2"
+grep -q "a threads command runs as its ceiling threadgroups under GPU range masking" "$T2"
+! grep -q "indirect command setThreadgroupMemoryLength:%lu — dynamic threadgroup memory is not wired" "$T2"
+! grep -q "nvmtl-dump-request" "$T2" && ! grep -q "nvmtl-trace-request" "$T2" && ! grep -q "nvmtl-noseed" "$T2"
+[ ! -s "$ROOT/tmp/nvmtl-build/out/build.err" ]
+ls -l "$MB" "$X"
+shasum -a 256 "$MB" "$X"
+cat "$STAGE/plugin/NVMTLDriver.sha256"'
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=1
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0
+bash scripts/indirect_compute_test.sh || rc=1
+L=tmp/indirect_compute_test/default.log
+[ -f "$L" ] || { echo "FAIL: missing $L"; rc=1; }
+n=$(grep -ac "compute pixel sampler variant built: tgprobe" "$L" || true)
+[ "$n" -ge 2 ] || { echo "FAIL: expected >=2 tgprobe variants, got $n"; rc=1; }
+if grep -aq "dynamic threadgroup memory is not wired" "$L"; then echo "FAIL: default log still has ignored tgmem marker"; grep -a "dynamic threadgroup memory is not wired" "$L" | head -3; rc=1; fi
+grep -q "compute executeCommandsInBuffer: replayed " "$L" || { echo "FAIL: default log missing ICB replay line"; rc=1; }
+grep -q "compute executeCommandsInBuffer:indirectBuffer: " "$L" || { echo "FAIL: default log missing ICB indirectBuffer line"; rc=1; }
+for c in indirect_grid_cpu_off0 indirect_grid_cpu_off4 indirect_grid_gpu indirect_grid_zero direct_threads icb_threadgroups icb_inherit_buffers icb_threads icb_tgmem icb_range_cpu icb_range_gpu; do
+  grep -q "^CASE $c status=PASS " tmp/indirect_compute_test/default.out || { echo "FAIL: default missing $c PASS"; rc=1; }
+  grep -q "^CASE $c status=PASS " tmp/indirect_compute_test/quiet.out || { echo "FAIL: quiet missing $c PASS"; rc=1; }
+done
+bash scripts/metal3_features_test.sh || rc=1
+t0=$(date +%s)
+bash scripts/mps_corpus_test.sh || rc=1
+t1=$(date +%s)
+dt=$((t1 - t0))
+echo "mps_corpus_test seconds=$dt"
+[ "$dt" -le 360 ] || { echo "FAIL: mps_corpus_test too slow ($dt s)"; rc=1; }
+bash scripts/face_detection_test.sh || rc=1
+bash scripts/msaa_sysmem_fault_test.sh || rc=1
+bash scripts/status_docs_test.sh || rc=1
+bash scripts/core_regression_test.sh || rc=1
+bash scripts/metal_perf_bench.sh --devices 1,0 --repeat 3 --settle 10 --tag test162_repeat3 || rc=1
+/usr/bin/python3 -c "import json,sys,statistics
+d=json.load(open(sys.argv[1])); a=d[\"aggregate\"]
+assert len(d[\"runs\"][\"1\"])==3 and len(d[\"runs\"][\"0\"])==3, {k:len(v) for k,v in d[\"runs\"].items()}
+assert a[\"1\"][\"valid\"]==1 and a[\"0\"][\"valid\"]==1
+assert len(a[\"1\"][\"workloads\"])==8 and all(w[\"valid\"]==1 for w in a[\"1\"][\"workloads\"])
+assert len(a[\"0\"][\"workloads\"])==8 and all(w[\"valid\"]==1 for w in a[\"0\"][\"workloads\"])
+assert a[\"1\"][\"score\"]>=27000, a[\"1\"][\"score\"]
+e1=[float(r[\"elapsed_s\"]) for r in d[\"runs\"][\"1\"]]; e0=[float(r[\"elapsed_s\"]) for r in d[\"runs\"][\"0\"]]
+assert statistics.median(e1)<=80.0, e1
+assert statistics.median(e1)<=statistics.median(e0)+9.0, (e1,e0)
+print(\"repeat3 nvmtl median=%d intel median=%d ratio=%.3fx factory_sum nvmtl=%.3f intel=%.3f elapsed dev1=%s dev0=%s\" % (a[\"1\"][\"score\"], a[\"0\"][\"score\"], a[\"1\"][\"score\"]/float(a[\"0\"][\"score\"]), a[\"1\"][\"factory_sum\"][\"median\"], a[\"0\"][\"factory_sum\"][\"median\"], e1, e0))" tmp/metal_perf_bench/test162_repeat3_summary.json || rc=1
+for r in 1 2 3; do
+  L=tmp/metal_perf_bench/test162_repeat3_r${r}_dev1.err
+  [ -f "$L" ] || { echo "FAIL: missing $L"; rc=1; continue; }
+  grep -q "nvrm: wait backoff yield-polls the fence for a short wait, then usleep(200) (NVRM_WAIT_SPIN_MS=100)" "$L" || { echo "FAIL: $L missing yield-poll wait marker"; rc=1; }
+  if grep -q "NVRM_WAIT_SPIN_MS=0" "$L"; then echo "FAIL: $L used spin0 control"; rc=1; fi
+  N=tmp/metal_perf_bench/test162_repeat3_r${r}_dev1.nvmtl.log
+  [ -f "$N" ] || { echo "FAIL: missing $N"; rc=1; continue; }
+  grep -q "compute pipeline cache: ON (NVMTL_CPIPE_CACHE=unset)" "$N" || { echo "FAIL: $N missing compute pipeline cache ON marker"; rc=1; }
+  grep -Eq "compute pipeline cache: (64|128|256|512) hits" "$N" || { echo "FAIL: $N missing compute pipeline cache hit line"; rc=1; }
+  grep -q "BINDLESS heap ready - set 2, 16384 sampled images" "$N" || { echo "FAIL: $N missing 16384-slot bindless heap marker"; rc=1; }
+  if grep -aq "BINDLESS heap FULL\|resid: NO SLOT" "$N"; then echo "FAIL: $N reports heap FULL or NO SLOT"; rc=1; fi
+  nkeys=$(grep -a -c "pipeline key: kernel" "$N" || true)
+  [ "$nkeys" -le 96 ] || { echo "FAIL: $N logged $nkeys pipeline key lines"; rc=1; }
+  grep -q "vk: async texture upload ON (NVMTL_ASYNC_TEX_UPLOAD=unset)" "$N" || { echo "FAIL: $N missing async texture upload ON marker"; rc=1; }
+  grep -q "texture upload staging pool: reused a" "$N" || { echo "FAIL: $N missing staging pool reuse line"; rc=1; }
+  grep -q "copy: parallel host copy ON (NVMTL_PAR_COPY=unset)" "$N" || { echo "FAIL: $N missing parallel host copy ON marker"; rc=1; }
+done
+if grep -aE "VK_ERROR_DEVICE_LOST|device lost|channel FAULTED|MMU fault|fault context|panicked at" tmp/metal_perf_bench/test162_repeat3_*.log tmp/metal_perf_bench/test162_repeat3_*.err tmp/indirect_compute_test/*.log tmp/indirect_compute_test/*.err tmp/mps_corpus_test/*.log tmp/mps_corpus_test/*.err tmp/metal3_features_test/*.log tmp/metal3_features_test/*.err > tmp/test162_faults.txt 2>/dev/null; then
+  echo "FAIL: driver loss/fault in test logs"; head -5 tmp/test162_faults.txt; rc=1
+fi
+if [ "$rc" = 0 ]; then echo "RESULT OK"; else echo "RESULT FAIL"; fi
+exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_TEST_TIMEOUT=1800
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_ENSURE_WIFI=1
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_NOTES='test162 s3 indirect compute: MTLIndirectCommandBuffer concurrentDispatchThreads + per-command threadgroup memory + indirect compute regression. test161 PASS (auto/results/test161: mps_corpus 42/42 default+quiet, metal3/face(14565 valid=1)/msaa/status_docs/core PASS, repeat3 dev1 median 33860 vs Intel 22146=1.529x, factory_sum 2.821 vs 2.432 s, elapsed 49/49/49 vs 48/48/48, no fault; installed plugin c0b340a1.../translator 68a1b8dc...). test162 diagnostics tmp/test162_diag/: new scripts/indirect_compute_probe.m + indirect_compute_test.sh (11 cases: dispatchThreadgroupsWithIndirectBuffer CPU offset 0/4, GPU-written grid, zero grid; direct dispatchThreads reference; ICB CPU-recorded concurrentDispatchThreadgroups per-command buffers + resetWithRange, inheritBuffers=YES encoder buffers, concurrentDispatchThreads 5x3 @ 4x2 non-multiple grid, per-command setThreadgroupMemoryLength 256/512 B; executeCommandsInBuffer:indirectBuffer: CPU range {1,1} off 8 and GPU-written range {2,1} off 8). Pre-fix NVMTL 10/11 PASS: icb_threads FAIL (ceil 8x4 grid ran 17 extra threads, threads_per_grid 8x4 instead of 5x3), default.log had `indirect command setThreadgroupMemoryLength:... dynamic threadgroup memory is not wired; IGNORED` and 0 tgprobe variants; Intel Iris 655 reference silently does not execute CPU-recorded ICB commands with inheritBuffers=NO + setKernelBuffer (6/11; inheritBuffers=YES works; Intel concurrentDispatchThreads runs only 5 threads, confirming semantics). Plugin fix (NVMTLObjects.h/.m only, backups tmp/test162_diag/pre/): NVMTLIndirectCommand stores _threads/_useThreads/_tgl (nvmtl_tgmem moved earlier in header); concurrentDispatchThreads saves threads and withRange replay calls dispatchThreads:threadsPerThreadgroup:; setThreadgroupMemoryLength stores 0..31 lengths with >32-bit clip and _tgl count, replay paths apply per-command lengths (diffing against encoder _tg, clearing then restoring encoder _tg after the loop) so tgmem variants are translated (nvmtlSamplerPipeline); added setImageblockWidth:height: (log once) and setKernelBuffer:offset:attributeStride:atIndex: (stride dropped log once); indirectBuffer: GPU range path keeps ceiling _grid for threads commands and logs once; copyFrom/reset sync new fields. Staged plugin deterministic twice: bundle main c5fe99b4cfd4a06e9eccf894b83a3315b6d7a0f6d9d300a32d8d6ffe9a98cc0c (raw 74356b9c...), translator unchanged 68a1b8dc...; codesign deep strict, x86_64, release markers + PowerPoint, no dev requests, build.err empty; docs roadmap s3 (3818/3889) / TODO §104 / NVIDIA_CAPABILITIES / AGENT_NOTES / agent_progress synced. JOB_PLUGIN=1 + JOB_REBOOT=1. Postboot expectations: indirect_compute_test 11/11 default+quiet with default.log >=2 tgprobe variants, no ignored tgmem marker, replay lines, no FAILED/nvk error/fault; metal3_features/mps_corpus 42/42 <=360s/face_detection/msaa_sysmem_fault/status_docs/core_regression PASS; metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test162_repeat3 markers/valid=8/8/median>=27000/elapsed<=80 and <=dev0+9s no faults; output RESULT OK.'

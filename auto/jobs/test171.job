@@ -1,0 +1,73 @@
+JOB_ID="test171"
+JOB_MODE="kext"
+JOB_BUILD='set -e
+ROOT=/Users/tomheaven/sys/Nvidia驱动
+H=src/nullmoth-nvidia-macos-driver/kexts/NVRM/nvrm_startup_policy.h
+A=src/nullmoth-nvidia-macos-driver/kexts/NVRM/accel/nvrm-accel.cpp
+T=src/nullmoth-nvidia-macos-driver/tools/test_startup_policy.py
+grep -qF "nvrmHeadlessNoStackGraceSec(bool legacyRm)" "$H"
+grep -qF "return legacyRm ? 2u : 6u;" "$H"
+grep -qF "static bool headlessLegacyRm(IOService *pci)" "$A"
+grep -qF "pci->getProperty(\"nvrm-probe\")" "$A"
+grep -qF "s->metaCast(\"NVRMLegacy\")" "$A"
+grep -qF "nvrmHeadlessNoStackGraceSec(headlessLegacyRm(me->fPCI))" "$A"
+grep -qF "nvrmHeadlessNoStackGraceSec(true) == 2" "$T"
+grep -qF "headlessLegacyRm" "$T"
+bash -n scripts/headless_ready_test.sh
+grep -qF -- "--last boot" scripts/headless_ready_test.sh
+grep -qF "WAITED\" -le 4" scripts/headless_ready_test.sh
+/usr/bin/python3 src/nullmoth-nvidia-macos-driver/tools/test_startup_policy.py | tail -1 | grep -qx "PASS"
+/usr/bin/python3 -c "import json
+r=json.load(open(\"auto/roadmap.json\",encoding=\"utf-8\"))
+st={s[\"id\"]:s for s in r[\"stages\"]}
+assert st[\"s5\"][\"status\"]==\"done\" and st[\"s6\"][\"status\"]==\"in_progress\"
+assert \"test170\" in st[\"s5\"][\"detail\"] and \"test171\" in st[\"s6\"][\"detail\"]
+for k in (\"s5\",\"s6\"):
+    assert len(st[k][\"detail\"])<=6000 and len(st[k][\"evidence\"])<=6000, (k,len(st[k][\"detail\"]),len(st[k][\"evidence\"]))
+print(\"roadmap s5 done/s6 in_progress lengths ok\")"
+grep -qF "counts.get(\"done\") == 5" scripts/status_docs_test.sh
+grep -qF "srm.get(\"percent\") == 92" scripts/status_docs_test.sh
+STAGE="$STAGE" bash scripts/build_nvaccel_auto.sh
+K="$STAGE/kexts/NVAccel.kext"
+codesign --verify --strict "$K"
+sha=$(cut -d" " -f1 "$STAGE/kexts/NVAccel.sha256")
+[ "$sha" = "0727ec3e84a8f1c5c024c7b02b5dfb9ef977163d60257b51f83d42b856719838" ] || { echo "FAIL: staged NVAccel sha=$sha"; exit 1; }
+strings -a "$K/Contents/MacOS/NVAccel" | grep -qF "headless check:"
+ls -l "$K/Contents/MacOS/NVAccel"
+cat "$STAGE/kexts/NVAccel.sha256"'
+JOB_KEXT="NVAccel"
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=1
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0
+bash scripts/headless_ready_test.sh || rc=1
+bash scripts/face_detection_test.sh || rc=1
+bash scripts/msaa_sysmem_fault_test.sh || rc=1
+bash scripts/status_docs_test.sh || rc=1
+bash scripts/core_regression_test.sh || rc=1
+bash scripts/metal_perf_bench.sh --devices 1 --repeat 3 --settle 10 --tag test171_repeat3 || rc=1
+/usr/bin/python3 -c "import json,sys,statistics
+d=json.load(open(sys.argv[1])); a=d[\"aggregate\"]
+assert len(d[\"runs\"][\"1\"])==3, {k:len(v) for k,v in d[\"runs\"].items()}
+assert a[\"1\"][\"valid\"]==1
+w=a[\"1\"][\"workloads\"]
+assert len(w)==8 and all(x[\"valid\"]==1 for x in w)
+assert a[\"1\"][\"score\"]>=27000, a[\"1\"][\"score\"]
+e=[float(r[\"elapsed_s\"]) for r in d[\"runs\"][\"1\"]]
+assert statistics.median(e)<=80.0, e
+print(\"repeat3 dev1 median=%d elapsed=%s\" % (a[\"1\"][\"score\"], e))" tmp/metal_perf_bench/test171_repeat3_summary.json || rc=1
+if grep -aE "VK_ERROR_DEVICE_LOST|device lost|channel FAULTED|MMU fault|fault context|panicked at" tmp/metal_perf_bench/test171_*.log tmp/metal_perf_bench/test171_*.err > tmp/test171_faults.txt 2>/dev/null; then echo "FAIL: driver loss/fault in test171 logs"; head -5 tmp/test171_faults.txt; rc=1; fi
+if [ "$rc" = 0 ]; then echo "RESULT OK"; else echo "RESULT FAIL"; fi
+exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_TEST_TIMEOUT=900
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES='test171 s5 closeout + s6 startup latency: shorten legacy-RM headless MetalPluginName restore from 6 s to 2 s while keeping the 6 s fallback for non-legacy builds. Root cause/evidence: current stack loads NVAccel + NVRMLegacy + 387 Web NVDAResmanWeb, has no NVRM/NVRMDisplay/NVRMFB service, so headlessCheck exits via the no-display-stack grace kHeadlessNoStackGraceSec=6 (3 x 2 s polls; test170 kernel.log armed 16:46:20 -> restored after 6 s 16:46:27); NVAccel::start already waits for PCI nvrm-claimed, and NVRM::start writes nvrm-probe="started" together with nvrm-claimed while NVRMLegacy writes only nvrm-claimed (live ioreg: nvrm-claimed=Yes, nvrm-probe absent, NVRMLegacy a client of the NVIDIA IOPCIDevice). Change: kexts/NVRM/nvrm_startup_policy.h adds nvrmHeadlessNoStackGraceSec(bool legacyRm) -> 2 s legacy / 6 s otherwise; kexts/NVRM/accel/nvrm-accel.cpp adds headlessLegacyRm(IOService *pci) (no nvrm-probe property + non-inactive NVRMLegacy client via getClientIterator, same pattern as sampleUtilization) and headlessCheck picks grace = nvrmHeadlessNoStackGraceSec(headlessLegacyRm(me->fPCI)); log line format unchanged. Tests: tools/test_startup_policy.py adds policy unit checks (legacy grace 2 fires at waited 2, non-legacy 6 does not) + source assertions; scripts/headless_ready_test.sh generates $RES/kernel.log itself via log show --last boot when postboot has not collected it yet and tightens waited threshold from <=15 s to <=4 s (expected 2 s). Local evidence (tmp/test171_diag/): test_startup_policy.py PASS; deterministic NVAccel build warnings 0/0, staged binary sha256 0727ec3e84a8f1c5c024c7b02b5dfb9ef977163d60257b51f83d42b856719838 (two builds byte-identical), sha-verified in JOB_BUILD; docs/roadmap s5 done/s6 in_progress/status_docs_test counts done=5 in_progress=1 pending=0 percent=92 locally PASS; backups tmp/test171_diag/pre/. Postboot runs headless_ready_test (waited 2 s <=4 s, reason no display stack, mtlprobe OK), face_detection, msaa_sysmem_fault, status_docs, core_regression, metal_perf_bench --devices 1 --repeat 3 --settle 10 --tag test171_repeat3 (valid 8/8, median>=27000, elapsed<=80, no fault); rollback via nvauto-root rollback-known-good (preboot backs up test170 stack).'

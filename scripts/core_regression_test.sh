@@ -14,8 +14,10 @@
 #      the PowerPoint schedule-policy rule and the image-pool / fusion / async-upload markers.
 #   2) live driver state: debug.nvaccel_headless=1; the NVRMLegacy ioreg node publishes its table diagnostics;
 #      ctxStatus/chanStatus/tsgStatus/memStatus/vaStatus/cdV0/cdV1/virtGrowFails/dmaGrowFails/hostRoRmErr/
-#      hostRoOutErr are 0 and objGrowFails is published as 0 from boot (test99); mapCount <= kMaxMaps(4096)
-#      and hostMemCount <= kMaxHostMem(1024); no Kernel-*.panic report is newer than the current boot.
+#      hostRoOutErr are 0 and objGrowFails is published as 0 from boot (test99); test163: the map/host-import tables
+#      grow on demand from kMapInit(1024)/kHostInit(256) up to kMaxMaps(16384)/kMaxHostMem(4096), with mapCap/
+#      hostMemCap/mapLimitHits/hostMemLimitHits/mapGrowFails/hostMemGrowFails published from boot and 0; mapCount <=
+#      mapCap and hostMemCount <= hostMemCap; no Kernel-*.panic report is newer than the current boot.
 #   3) probes (outputs in $RES/core_*): hostmem_probe (NVOS02 host import), mtlprobe (compute fill + render
 #      clear/blit readback + IOSurface system-memory readback), nvmtltest (bytesNoCopy zero-copy, VA cache /
 #      copy-engine DMA, surface-in async + deferred, blit->surface fusion) - all RESULT OK and no
@@ -35,7 +37,7 @@ chk() { # $1 = test result (0 ok), $2 = message
   if [ "$1" = 0 ]; then echo "PASS: $2"; else echo "FAIL: $2"; fail=1; fi
 }
 num() { printf '%s\n' "$1" | sed -n "s/.*\"$2\" = \([0-9][0-9]*\).*/\1/p" | head -1; }
-diag() { ioreg -r -c NVRMLegacy -l -w 0 2>/dev/null | grep -E '"(objCount|objCap|objHighWater|objGrowFails|objConns|virtCount|virtCap|virtHighWater|virtGrowFails|dmaCount|dmaCap|dmaHighWater|dmaGrowFails|mapCount|mapHighWater|hostMemCount|hostMemHighWater|hostMemAllocs|hostRoImports|hostRoCopies|hostRoRmErr|hostRoOutErr|ctxStatus|chanStatus|tsgStatus|memStatus|vaStatus|cdV0|cdV1)"' || true
+diag() { ioreg -r -c NVRMLegacy -l -w 0 2>/dev/null | grep -E '"(objCount|objCap|objHighWater|objGrowFails|objConns|virtCount|virtCap|virtHighWater|virtGrowFails|dmaCount|dmaCap|dmaHighWater|dmaGrowFails|mapCount|mapCap|mapHighWater|hostMemCount|hostMemCap|hostMemHighWater|hostMemAllocs|mapLimitHits|hostMemLimitHits|mapGrowFails|hostMemGrowFails|hostRoImports|hostRoCopies|hostRoRmErr|hostRoOutErr|ctxStatus|chanStatus|tsgStatus|memStatus|vaStatus|cdV0|cdV1)"' || true
 }
 
 echo "== 1) installed artifacts vs known-good manifest =="
@@ -144,14 +146,14 @@ else
   chk 0 "NVRMLegacy ioreg node present"
 fi
 miss_keys=""
-for key in objCount objCap objHighWater objConns virtCount virtCap virtHighWater dmaCount dmaCap dmaHighWater mapCount mapHighWater hostMemCount hostMemHighWater hostMemAllocs; do
+for key in objCount objCap objHighWater objConns virtCount virtCap virtHighWater dmaCount dmaCap dmaHighWater mapCount mapCap mapHighWater hostMemCount hostMemCap hostMemHighWater hostMemAllocs mapLimitHits hostMemLimitHits mapGrowFails hostMemGrowFails; do
   v=$(num "$D0" "$key")
   if [ -z "$v" ]; then miss_keys="$miss_keys $key"; fi
 done
 if [ -z "$miss_keys" ]; then chk 0 "NVRMLegacy table diagnostics published"; else chk 1 "NVRMLegacy ioreg keys missing:$miss_keys"; fi
-for key in ctxStatus chanStatus tsgStatus memStatus vaStatus cdV0 cdV1 objGrowFails virtGrowFails dmaGrowFails hostRoRmErr hostRoOutErr; do
+for key in ctxStatus chanStatus tsgStatus memStatus vaStatus cdV0 cdV1 objGrowFails virtGrowFails dmaGrowFails mapGrowFails hostMemGrowFails mapLimitHits hostMemLimitHits hostRoRmErr hostRoOutErr; do
   v=$(num "$D0" "$key")
-  # test99: every counter, including objGrowFails, is published as 0 from boot.
+  # test99: every counter, including objGrowFails, is published as 0 from boot (test163 adds the map/host table keys).
   if [ "$v" = "0" ]; then
     chk 0 "ioreg $key=0"
   else
@@ -159,8 +161,13 @@ for key in ctxStatus chanStatus tsgStatus memStatus vaStatus cdV0 cdV1 objGrowFa
   fi
 done
 MC=$(num "$D0" mapCount); HM=$(num "$D0" hostMemCount)
-if [ -n "$MC" ] && [ "$MC" -le 4096 ]; then chk 0 "mapCount=${MC} <= kMaxMaps 4096"; else chk 1 "mapCount=${MC:-?} exceeds 4096"; fi
-if [ -n "$HM" ] && [ "$HM" -le 1024 ]; then chk 0 "hostMemCount=${HM} <= kMaxHostMem 1024"; else chk 1 "hostMemCount=${HM:-?} exceeds 1024"; fi
+MCAP=$(num "$D0" mapCap); HCAP=$(num "$D0" hostMemCap)
+# test163: on-demand tables start at kMapInit=1024 / kHostInit=256 and double on demand up to kMaxMaps=16384 /
+# kMaxHostMem=4096; occupancy can never exceed the current capacity.
+if [ -n "$MCAP" ] && [ "$MCAP" -ge 1024 ] && [ "$MCAP" -le 16384 ] && [ $((MCAP & (MCAP - 1))) = 0 ]; then chk 0 "mapCap=${MCAP} in [kMapInit 1024, kMaxMaps 16384] (power of two)"; else chk 1 "mapCap=${MCAP:-?} outside 1024..16384"; fi
+if [ -n "$HCAP" ] && [ "$HCAP" -ge 256 ] && [ "$HCAP" -le 4096 ] && [ $((HCAP & (HCAP - 1))) = 0 ]; then chk 0 "hostMemCap=${HCAP} in [kHostInit 256, kMaxHostMem 4096] (power of two)"; else chk 1 "hostMemCap=${HCAP:-?} outside 256..4096"; fi
+if [ -n "$MC" ] && [ -n "$MCAP" ] && [ "$MC" -le "$MCAP" ]; then chk 0 "mapCount=${MC} <= mapCap ${MCAP} <= kMaxMaps 16384"; else chk 1 "mapCount=${MC:-?} exceeds mapCap ${MCAP:-?}"; fi
+if [ -n "$HM" ] && [ -n "$HCAP" ] && [ "$HM" -le "$HCAP" ]; then chk 0 "hostMemCount=${HM} <= hostMemCap ${HCAP} <= kMaxHostMem 4096"; else chk 1 "hostMemCount=${HM:-?} exceeds hostMemCap ${HCAP:-?}"; fi
 echo "  tables: $(printf '%s\n' "$D0" | tr -d ' "' | tr '\n' ' ')"
 
 BASE_OBJ=$(num "$D0" objCount); BASE_CONN=$(num "$D0" objConns)

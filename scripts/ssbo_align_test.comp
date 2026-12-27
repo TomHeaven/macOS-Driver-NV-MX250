@@ -1,0 +1,16 @@
+#version 450
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) buffer InBuf { uint v[]; };
+layout(set = 0, binding = 1, std430) buffer OutBuf { uint o[]; };
+
+void main() {
+    // Data-dependent indices into a runtime array keep this binding a descriptor root (buffer address lowering
+    // leaves it as a StorageBuffer descriptor), so the descriptor offset has to be honoured by the driver.
+    uint i = v[0];
+    uint j = v[1];
+    o[0] = v[i];
+    o[1] = v[j];
+    o[2] = v[7];
+    v[0] = i + 100u;
+}

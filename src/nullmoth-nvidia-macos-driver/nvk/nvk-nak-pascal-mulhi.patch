@@ -1,0 +1,106 @@
+--- a/src/nouveau/compiler/nak/builder.rs
++++ b/src/nouveau/compiler/nak/builder.rs
+@@ -497,6 +497,62 @@
+     fn xmad_mul(&mut self, x: Src, y: Src, z: Src) -> SSAValue {
+         let dst = self.alloc_ssa(RegFile::GPR);
+         self.xmad_mul_to(dst.into(), x, y, z);
++        dst
++    }
++
++    /// High 32 bits of an unsigned 32x32 multiply on Maxwell/Pascal (SM50-SM69).
++    /// The native IMUL.HI is the same slow variable-latency path as IMAD, so build
++    /// it from four half-selected XMADs (xl*yl, xl*yh, xh*yl, xh*yh) and full-rate
++    /// ALU shifts/adds:
++    ///   high = xh*yh + ((xl*yh) >> 16) + (xh*yl >> 16)
++    ///              + (((xl*yh) & 0xffff) + ((xh*yl) & 0xffff) + ((xl*yl) >> 16)) >> 16
++    fn xmad_umul_high(&mut self, x: Src, y: Src) -> SSAValue {
++        let u = self.alloc_ssa(RegFile::GPR);
++        self.push_op(OpXmad {
++            dst: u.into(),
++            srcs: [x.clone(), y.clone(), 0.into()],
++            psl: false,
++            mrg: false,
++            cmode: 0,
++            h1: [false, false],
++        });
++        let v1 = self.alloc_ssa(RegFile::GPR);
++        self.push_op(OpXmad {
++            dst: v1.into(),
++            srcs: [x.clone(), y.clone(), 0.into()],
++            psl: false,
++            mrg: false,
++            cmode: 0,
++            h1: [false, true],
++        });
++        let v2 = self.alloc_ssa(RegFile::GPR);
++        self.push_op(OpXmad {
++            dst: v2.into(),
++            srcs: [x.clone(), y.clone(), 0.into()],
++            psl: false,
++            mrg: false,
++            cmode: 0,
++            h1: [true, false],
++        });
++        let u_hi = self.shr(u.into(), 16u32.into(), false);
++        let v1_lo = self.lop2(LogicOp2::And, v1.into(), 0xffffu32.into());
++        let v2_lo = self.lop2(LogicOp2::And, v2.into(), 0xffffu32.into());
++        let lo_sum = self.iadd(v1_lo.into(), v2_lo.into(), 0.into());
++        let lo_sum = self.iadd(lo_sum.into(), u_hi.into(), 0.into());
++        let carry = self.shr(lo_sum.into(), 16u32.into(), false);
++        let v1_hi = self.shr(v1.into(), 16u32.into(), false);
++        let v2_hi = self.shr(v2.into(), 16u32.into(), false);
++        let hi_sum = self.iadd(v1_hi.into(), v2_hi.into(), 0.into());
++        let hi_sum = self.iadd(hi_sum.into(), carry.into(), 0.into());
++        let dst = self.alloc_ssa(RegFile::GPR);
++        self.push_op(OpXmad {
++            dst: dst.into(),
++            srcs: [x, y, hi_sum.into()],
++            psl: false,
++            mrg: false,
++            cmode: 0,
++            h1: [true, true],
++        });
+         dst
+     }
+ 
+--- a/src/nouveau/compiler/nak/from_nir.rs
++++ b/src/nouveau/compiler/nak/from_nir.rs
+@@ -30,6 +30,17 @@
+ fn nak_crs_elide_enabled() -> bool {
+     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+     *ENABLED.get_or_init(|| match std::env::var_os("NVMTL_NAK_NO_CRS_ELIDE") {
++        Some(v) => v != "1",
++        None => true,
++    })
++}
++
++/* NVMTL: on SM50-69, lower umul_high to a sequence of four half-selected XMADs
++ * and full-rate ALU ops instead of the slow native IMUL.HI (~86-cycle path).
++ * NVMTL_NAK_NO_MULHI=1 restores the old codegen for A/B. */
++fn nak_mulhi_enabled() -> bool {
++    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ENABLED.get_or_init(|| match std::env::var_os("NVMTL_NAK_NO_MULHI") {
+         Some(v) => v != "1",
+         None => true,
+     })
+@@ -1618,9 +1629,17 @@
+                 b.imul_2x32_64(srcs(0), srcs(1), signed)
+             }
+             nir_op_imul_high | nir_op_umul_high => {
+-                let signed = alu.op == nir_op_imul_high;
+-                let dst64 = b.imul_2x32_64(srcs(0), srcs(1), signed);
+-                dst64[1].into()
++                if alu.op == nir_op_umul_high
++                    && self.sm.sm() >= 50
++                    && self.sm.sm() < 70
++                    && nak_mulhi_enabled()
++                {
++                    b.xmad_umul_high(srcs(0), srcs(1)).into()
++                } else {
++                    let signed = alu.op == nir_op_imul_high;
++                    let dst64 = b.imul_2x32_64(srcs(0), srcs(1), signed);
++                    dst64[1].into()
++                }
+             }
+             nir_op_ine => {
+                 if alu.get_src(0).bit_size() == 1 {

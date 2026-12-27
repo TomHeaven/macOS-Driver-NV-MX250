@@ -1,0 +1,80 @@
+JOB_ID="test170"
+JOB_MODE="nvk"
+JOB_BUILD='set -e
+ROOT=/Users/tomheaven/sys/Nvidia驱动
+TC=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+P="$ROOT/src/nullmoth-nvidia-macos-driver/nvk/nvk-nak-pascal-lea.patch"
+[ -f "$P" ] || { echo "missing lea patch"; exit 1; }
+echo "6fe8a89339c67676a1ee6fbea35abe377d6aa678d4bdffe890a043cb8bb9698a  $P" | shasum -a 256 -c -
+grep -qF "impl SM50Op for OpLea" "$P"
+grep -qF "set_bit(47, carry_out)" "$P"
+grep -qF "opt_lea_func" "$P"
+grep -qF "NVMTL_NAK_NO_LEA" "$P"
+grep -qF "overflow_is_carry" "$P"
+S="$ROOT/tmp/nvk-shheap-out/mesa/src/nouveau/compiler/nak"
+grep -qF "impl SM50Op for OpLea" "$S/sm50.rs"
+grep -qF "Op::Lea(\$x) => \$y" "$S/sm50.rs"
+grep -qF "pass!(s, opt_lea)" "$S/api.rs"
+grep -qF "mod opt_lea;" "$S/lib.rs"
+grep -qF "opt_lea_func" "$S/opt_lea.rs"
+grep -qF "overflow_is_carry" "$S/ir.rs"
+C="$ROOT/tmp/test170_diag/mesa-pc/src/nouveau/compiler/nak"
+for f in sm50.rs api.rs lib.rs ir.rs opt_lea.rs; do cmp -s "$S/$f" "$C/$f" || { echo "clean-chain $f differs from built tree"; exit 1; }; done
+grep -qF "CHAIN_OK" "$ROOT/tmp/test170_diag/sim_chain.out"
+SRC="$ROOT/tmp/test170_diag/libvulkan_nouveau.test170.dylib"
+echo "0799dae59aeb35d607f4a1f1c20bf3173c46bc1251f88b81c19c19aa817b59d5  $SRC" | shasum -a 256 -c -
+[ "$("$TC/lipo" -archs "$SRC")" = "x86_64" ]
+"$TC/otool" -l "$SRC" | grep -q "5DF287C0-D95F-317A-B5B3-E6B8BB8337B4"
+"$TC/nm" -gU "$SRC" | awk "{print \$3}" | sort > "$ROOT/tmp/test170_diag/exports_check.txt"
+[ "$(wc -l < "$ROOT/tmp/test170_diag/exports_check.txt" | tr -d " ")" -eq 2328 ]
+diff -q "$ROOT/tmp/test170_diag/exports_check.txt" "$ROOT/tmp/nvk-shheap-out/exports.txt"
+"$TC/nm" -m "$SRC" | /usr/bin/python3 "$ROOT/src/nullmoth-nvidia-macos-driver/build/check_nvk_imports.py" --ceiling-file "$ROOT/src/nullmoth-nvidia-macos-driver/nvk/WEAK_IMPORTS" | grep -q "weak dynamically looked up imports 0"
+[ "$("$TC/nm" -m "$SRC" | grep -c "__TEXT,__vkstub" || true)" -ge 2900 ]
+"$TC/otool" -l "$SRC" | grep -q "sectname __vkstub"
+strings -a "$SRC" | grep -F "no NVAccel, NVRM or NVRMLegacy service" >/dev/null
+! grep -q "warning:" "$ROOT/tmp/test170_diag/incr_build3.log"
+grep -qF "leacheck correctness: 0/" "$ROOT/tmp/test170_diag/leacheck_new.out"
+grep -qF "leacheck correctness: 0/" "$ROOT/tmp/test170_diag/leacheck_staged.out"
+mkdir -p "$STAGE/nvmtl"
+cp "$SRC" "$STAGE/nvmtl/libvulkan_nouveau.dylib"
+ls -l "$STAGE/nvmtl/libvulkan_nouveau.dylib"
+shasum -a 256 "$SRC" "$STAGE/nvmtl/libvulkan_nouveau.dylib"'
+JOB_KEXT=""
+JOB_NVK=1
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0
+bash scripts/face_detection_test.sh || rc=1
+bash scripts/msaa_sysmem_fault_test.sh || rc=1
+bash scripts/status_docs_test.sh || rc=1
+bash scripts/core_regression_test.sh || rc=1
+bash scripts/metal_perf_bench.sh --devices 1 --workloads 203,307 --cache-mode clear --tag test170_coldcache || rc=1
+bash scripts/metal_perf_bench.sh --devices 1,0 --repeat 3 --settle 10 --tag test170_repeat3 || rc=1
+/usr/bin/python3 -c "import json,sys,statistics
+d=json.load(open(sys.argv[1])); a=d[\"aggregate\"]
+assert len(d[\"runs\"][\"1\"])==3 and len(d[\"runs\"][\"0\"])==3, {k:len(v) for k,v in d[\"runs\"].items()}
+assert a[\"1\"][\"valid\"]==1 and a[\"0\"][\"valid\"]==1
+w1=a[\"1\"][\"workloads\"]; w0=a[\"0\"][\"workloads\"]
+assert len(w1)==8 and all(w[\"valid\"]==1 for w in w1)
+assert len(w0)==8 and all(w[\"valid\"]==1 for w in w0)
+assert a[\"1\"][\"score\"]>=32000, a[\"1\"][\"score\"]
+e1=[float(r[\"elapsed_s\"]) for r in d[\"runs\"][\"1\"]]; e0=[float(r[\"elapsed_s\"]) for r in d[\"runs\"][\"0\"]]
+assert statistics.median(e1)<=80.0, e1
+assert statistics.median(e1)<=statistics.median(e0)+9.0, (e1,e0)
+print(\"repeat3 nvmtl median=%d intel median=%d ratio=%.3fx factory_sum nvmtl=%.3f intel=%.3f elapsed dev1=%s dev0=%s\" % (a[\"1\"][\"score\"], a[\"0\"][\"score\"], a[\"1\"][\"score\"]/float(a[\"0\"][\"score\"]), a[\"1\"][\"factory_sum\"][\"median\"], a[\"0\"][\"factory_sum\"][\"median\"], e1, e0))
+print(\"workloads:\", [(w[\"id\"], w[\"score\"]) for w in w1])" tmp/metal_perf_bench/test170_repeat3_summary.json || rc=1
+if grep -aE "VK_ERROR_DEVICE_LOST|device lost|channel FAULTED|MMU fault|fault context|panicked at" tmp/metal_perf_bench/test170_*.log tmp/metal_perf_bench/test170_*.err > tmp/test170_faults.txt 2>/dev/null; then echo "FAIL: driver loss/fault in test170 logs"; head -5 tmp/test170_faults.txt; rc=1; fi
+if [ "$rc" = 0 ]; then echo "RESULT OK"; else echo "RESULT FAIL"; fi
+exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_TEST_TIMEOUT=900
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES='test170 s5 通用 NAK SM50-69 ISCADD/LEA 融合 (NVK patch + clean-tree build + reboot). Change: new src/nullmoth-nvidia-macos-driver/nvk/nvk-nak-pascal-lea.patch (233 lines, sha256 6fe8a893...) adds OpLea=ISCADD support for SM50-69: sm50.rs implements SM50Op for OpLea (b Reg/Zero opcode 0x5c18 bits 20..28; Imm32 i20 opcode 0x3818 bits 20..39+sign56; CBuf opcode 0x4c18 set_src_cb(20..39); a bits 8..16; 5-bit shift bits 39..44; CC carry_out bit 47; NEG bits 48/49 clear) and sm50_op_match Op::Lea; ir.rs OpLea fold handles Carry overflow dst; new nak/opt_lea.rs + lib.rs mod + api.rs pass after opt_dce then opt_dce (SM50-69 only, NVMTL_NAK_NO_LEA=1 kill switch) folds single-use OpShl(wrap, Imm32 s<32)+OpIAdd2(carry None/Carry, unmodified srcs) into OpLea{a=shl.src,b=addend,shift=s,overflow=iadd.carry_out}, preserving 64-bit address carry into Iadd2X. Motivation: 71-kernel corpus NIR has 237 shift+add sites across 68/71 kernels (iadd32(ishl32) 126/66, iadd64(base,u2u64(ishl32)) 111/47); SM61 hardware supports ISCADD (nv50_ir gm107 emitISCADD) but NAK only had SM70+ OpLea. Local evidence (tmp/test170_diag/): source tree tmp/nvk-shheap-out/mesa (16-patch clean tree matching installed NVK d87ffbac...); incremental ninja build 0 warnings (incr_build3.log); 71-kernel vkpipe_multi old test156 vs new: 71/71 PIPE_OK, 66 kernels changed 156 lea, total instr -156, static cycles -3280, GPR/warps/spills unchanged all 71, forms reg nocc 78/cbuf carry 64/reg carry 13/imm 1; NVMTL_NAK_NO_LEA=1 dump byte-identical to baseline (diff empty); GPU bit-exact: grayscale_bench fnv64 3f64a61032a9e336/CPU 0/10036224 mismatch, sobel 4d9488cfc04e9bfb, detect b5a8846f1d909f43, convolve h/v 807c8890a2cb9c09/fff2b0e2099d2e27, particle 4b978add9db63b6c, reorder cc5f79128807445d; vklooptest 10 shader RESULT OK; new leacheck (reg/cbuf/imm addend, shift 3/6/7/17/31, 64-bit carry; 1M random+edge) 0/1048576 mismatch, host-buf min 0.887->0.729 ms. Fresh chain simulation on git archive 90a959eb (tmp/test170_diag/mesa-pc, 45 patches incl lea): all patches apply, src/nouveau/compiler identical to built tree. Staged stripped dylib sha256 0799dae59aeb35d607f4a1f1c20bf3173c46bc1251f88b81c19c19aa817b59d5, LC_UUID 5DF287C0-D95F-317A-B5B3-E6B8BB8337B4, x86_64, 2328 exports identical, weak imports 0, __vkstub 2965, legacy marker. Postboot runs face_detection, msaa_sysmem_fault, status_docs, core_regression, coldcache 203,307, metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test170_repeat3 (valid 8/8, median>=32000 vs test169 baseline 33517/1.518x, elapsed<=80 and <=dev0+9, no fault); backups tmp/test170_diag/pre/.'

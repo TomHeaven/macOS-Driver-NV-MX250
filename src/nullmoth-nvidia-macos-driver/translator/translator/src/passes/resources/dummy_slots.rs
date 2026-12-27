@@ -1,7 +1,7 @@
 //! A null resource id reads and writes a dummy of the image type the shader declares.
 //!
-//! A texture handle an argument buffer holds is a gpuResourceID whose low 17 bits the shader masks to a bindless heap
-//! slot (`BINDLESS_HEAP_SLOTS`). A handle of zero, which Metal apps write for "no texture", lands on slot 0. One slot
+//! A texture handle an argument buffer holds is a gpuResourceID whose low bits the shader masks to a bindless heap
+//! slot (`BINDLESS_HEAP_SLOTS` = 16384, so the low 14 bits). A handle of zero, which Metal apps write for "no texture", lands on slot 0. One slot
 //! holds one descriptor per binding, so slot 0 can match only one image dimensionality, while the kernels of a game
 //! declare 2D, 2D array, 3D and cube-array images: an image store whose declared dimensionality differs from the
 //! descriptor's header is undefined on NVIDIA and walked off the dummy into unmapped memory. When the plugin reserves

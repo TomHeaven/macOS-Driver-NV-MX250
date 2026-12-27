@@ -1,0 +1,20 @@
+JOB_ID="test125"
+JOB_MODE="custom"
+JOB_BUILD=''
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0; bash scripts/metal_perf_bench.sh --devices 1,0 --tag test125_baseline || rc=1; bash scripts/face_detection_test.sh || rc=1; bash scripts/msaa_sysmem_fault_test.sh || rc=1; bash scripts/status_docs_test.sh || rc=1; bash scripts/core_regression_test.sh || rc=1; if [ "$rc" = 0 ]; then echo "RESULT OK"; else echo "RESULT FAIL"; fi; exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_TEST_TIMEOUT=600
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test125 automation & optimization restart kickoff for the new 2026-12-26 roadmap (auto/roadmap.json s1-s6; excluded PowerPoint/HDMI remaining optimization/verification and Settings App/real-app coverage). No driver change: inline baseline verification of test124 known-good stack (NVRMLegacy b59392c4, NVAccel a5126eb5, NVK a19cbf36, NVMTLDriver bfd81e3a/translator ac5583a2), full Geekbench 4 Metal compare (devices 1,0, tag test125_baseline), face_detection_test, msaa_sysmem_fault_test, updated status_docs_test (6-stage roadmap), core_regression_test. JOB_ACTION=agent starts headless Claude with new auto/prompts/iterate.md (s1 benchmark stability first, then s2 NAK/Translator compiler optimization). Expected RESULT OK."

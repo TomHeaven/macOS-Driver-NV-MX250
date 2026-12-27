@@ -1,0 +1,233 @@
+--- a/src/nouveau/compiler/nak/api.rs
++++ b/src/nouveau/compiler/nak/api.rs
+@@ -576,6 +576,10 @@
+         pass!(s, opt_lop);
+         pass!(s, opt_copy_prop);
+         pass!(s, opt_dce);
++        if nak.sm >= 50 && nak.sm < 70 && std::env::var_os("NVMTL_NAK_NO_LEA").is_none() {
++            pass!(s, opt_lea);
++            pass!(s, opt_dce);
++        }
+         pass!(s, opt_out);
+         pass!(s, legalize);
+         pass!(s, opt_dce);
+--- a/src/nouveau/compiler/nak/lib.rs
++++ b/src/nouveau/compiler/nak/lib.rs
+@@ -20,6 +20,7 @@
+ mod opt_instr_sched_postpass;
+ mod opt_instr_sched_prepass;
+ mod opt_jump_thread;
++mod opt_lea;
+ mod opt_lop;
+ mod opt_out;
+ mod opt_prmt;
+--- a/src/nouveau/compiler/nak/ir.rs
++++ b/src/nouveau/compiler/nak/ir.rs
+@@ -4313,7 +4313,16 @@
+         overflow |= o;
+ 
+         f.set_u32_dst(self, &self.dst, dst);
+-        f.set_pred_dst(self, &self.overflow, overflow);
++        let overflow_is_carry = match &self.overflow {
++            Dst::SSA(ssa) => ssa.file() == RegFile::Carry,
++            Dst::Reg(reg) => reg.file() == RegFile::Carry,
++            Dst::None => false,
++        };
++        if overflow_is_carry {
++            f.set_carry_dst(self, &self.overflow, overflow);
++        } else {
++            f.set_pred_dst(self, &self.overflow, overflow);
++        }
+     }
+ }
+ 
+--- a/src/nouveau/compiler/nak/sm50.rs
++++ b/src/nouveau/compiler/nak/sm50.rs
+@@ -1223,6 +1223,53 @@
+         e.set_bit(48, self.signed);
+         e.set_bit(41, self.return_shift_amount);
+         e.set_bit(47, false); /* dst.CC */
++    }
++}
++
++impl SM50Op for OpLea {
++    fn legalize(&mut self, b: &mut LegalizeBuilder) {
++        use RegFile::GPR;
++        assert!(!self.dst_high);
++        assert!(self.intermediate_mod.is_none());
++        assert!(self.a.src_mod.is_none());
++        assert!(self.b.src_mod.is_none());
++        b.copy_alu_src_if_not_reg(&mut self.a, GPR, SrcType::GPR);
++        b.copy_alu_src_if_i20_overflow(&mut self.b, GPR, SrcType::I32);
++        if let SrcRef::CBuf(cb) = &self.b.src_ref {
++            if !matches!(cb.buf, CBuf::Binding(_)) {
++                b.copy_alu_src(&mut self.b, GPR, SrcType::I32);
++            }
++        }
++    }
++
++    fn encode(&self, e: &mut SM50Encoder<'_>) {
++        let carry_out = match &self.overflow {
++            Dst::None => false,
++            Dst::Reg(reg) if reg.file() == RegFile::Carry => true,
++            dst => panic!("Invalid lea carry_out: {dst}"),
++        };
++        match &self.b.src_ref {
++            SrcRef::Zero | SrcRef::Reg(_) => {
++                e.set_opcode(0x5c18);
++                e.set_reg_src(20..28, &self.b);
++            }
++            SrcRef::Imm32(imm32) => {
++                e.set_opcode(0x3818);
++                e.set_src_imm_i20(20..39, 56, *imm32);
++                assert!(self.b.is_unmodified());
++            }
++            SrcRef::CBuf(cb) => {
++                e.set_opcode(0x4c18);
++                e.set_src_cb(20..39, cb);
++            }
++            src => panic!("Invalid lea src1: {src}"),
++        }
++        e.set_dst(&self.dst);
++        e.set_reg_src(8..16, &self.a);
++        e.set_field(39..44, u32::from(self.shift));
++        e.set_bit(47, carry_out); // .CC
++        e.set_bit(48, false); // negate addend
++        e.set_bit(49, false); // negate shifted source
+     }
+ }
+ 
+@@ -3345,6 +3392,7 @@
+             Op::DMnMx($x) => $y,
+             Op::DMul($x) => $y,
+             Op::DSetP($x) => $y,
++            Op::Lea($x) => $y,
+             Op::IAdd2($x) => $y,
+             Op::IAdd2X($x) => $y,
+             Op::Mov($x) => $y,
+--- /dev/null
++++ b/src/nouveau/compiler/nak/opt_lea.rs
+@@ -0,0 +1,123 @@
++// Copyright © 2026
++// SPDX-License-Identifier: MIT
++
++use crate::ir::*;
++
++use rustc_hash::FxHashMap;
++
++// Fuse a single-use 32-bit shift feeding an IAdd2 into OpLea (ISCADD on SM50-69):
++//   t = shl.w x, #s ; d = iadd2 y, t [cc]   ->   d = lea x, s, y [cc]
++// This covers both 32-bit shift-adds and the low word of 64-bit address
++// arithmetic lowered from iadd64(base, u2u64(ishl32(idx, s))): the carry-out
++// of the add matches the carry into the following IAdd2X.
++fn opt_lea_func(f: &mut Function) {
++    let mut use_counts: FxHashMap<SSAValue, u32> = FxHashMap::default();
++    let mut shl_info: FxHashMap<SSAValue, (Src, u8)> = FxHashMap::default();
++
++    for b in f.blocks.iter() {
++        for instr in b.instrs.iter() {
++            for src in instr.srcs() {
++                for ssa in src.iter_ssa() {
++                    *use_counts.entry(*ssa).or_insert(0) += 1;
++                }
++            }
++        }
++    }
++
++    for b in f.blocks.iter() {
++        for instr in b.instrs.iter() {
++            let Op::Shl(shl) = &instr.op else {
++                continue;
++            };
++            if !shl.wrap || !shl.shift.is_unmodified() || !shl.src.is_unmodified() {
++                continue;
++            }
++            let SrcRef::Imm32(shift) = shl.shift.src_ref else {
++                continue;
++            };
++            if shift >= 32 {
++                continue;
++            }
++            let valid_src = match &shl.src.src_ref {
++                SrcRef::Zero => true,
++                SrcRef::SSA(ssa) => {
++                    ssa.comps() == 1 && ssa.file() == RegFile::GPR
++                }
++                _ => false,
++            };
++            if !valid_src {
++                continue;
++            }
++            let Dst::SSA(dst) = &shl.dst else {
++                continue;
++            };
++            if dst.comps() != 1 || dst.file() != RegFile::GPR {
++                continue;
++            }
++            shl_info.insert(dst[0], (shl.src.clone(), shift as u8));
++        }
++    }
++
++    if shl_info.is_empty() {
++        return;
++    }
++
++    f.map_instrs(|mut instr, _| {
++        let new_op = match &instr.op {
++            Op::IAdd2(add) => {
++                let mut new_op = None;
++                for i in 0..2 {
++                    let src = &add.srcs[i];
++                    if !src.is_unmodified() {
++                        continue;
++                    }
++                    let SrcRef::SSA(ssa) = &src.src_ref else {
++                        continue;
++                    };
++                    if ssa.comps() != 1 {
++                        continue;
++                    }
++                    if use_counts.get(&ssa[0]).copied() != Some(1) {
++                        continue;
++                    }
++                    let Some((a, shift)) = shl_info.get(&ssa[0]) else {
++                        continue;
++                    };
++                    let b = &add.srcs[1 - i];
++                    if !b.is_unmodified() {
++                        continue;
++                    }
++                    new_op = Some(Op::Lea(Box::new(OpLea {
++                        dst: add.dst.clone(),
++                        overflow: add.carry_out.clone(),
++                        a: a.clone(),
++                        b: b.clone(),
++                        a_high: 0.into(),
++                        dst_high: false,
++                        shift: *shift,
++                        intermediate_mod: SrcMod::None,
++                    })));
++                    break;
++                }
++                new_op
++            }
++            _ => None,
++        };
++        if let Some(op) = new_op {
++            instr.op = op;
++        }
++        [instr].into()
++    });
++}
++
++impl Shader<'_> {
++    pub fn opt_lea(&mut self) {
++        let sm = self.sm;
++        if sm.sm() < 50 || sm.sm() >= 70 {
++            return;
++        }
++        for f in &mut self.functions {
++            opt_lea_func(f);
++        }
++    }
++}

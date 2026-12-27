@@ -15,6 +15,9 @@
 # every ~1 s (PTOPDumpVersion=3, PTOPRefreshCount, logs "ptop dump: #N" / "ptop extra: #N")
 # and republishes only on change. This script waits for a post-devinit snapshot (0x2004 not a
 # PRI error, PGRAPH clock or devinit_done bit set) before decoding.
+# test172: the change check excludes TSENS (it moves every second), so the idle snapshot stays
+# put instead of republishing/logging at ~1 Hz; section 3c checks PTOPRefreshCount is small
+# (boot/devinit transition only) and unchanged across 3 s of idle.
 #
 # This script verifies the installed NVAccel matches the staged build, waits for the dump,
 # validates its sanity (BAR0 mapping consistency) and decodes it with scripts/ptop_decode.py,
@@ -171,6 +174,27 @@ if [ "$POST_OK" = 1 ]; then
 else
   chk 1 "post-devinit PTOP snapshot not observed within 20 s (state=$POST_STATE)"
 fi
+
+echo "== 3c) idle snapshot stable (test172: no per-second republish) =="
+refresh_count() {
+  ioreg -r -c NVAccel -l -w 0 2>/dev/null | sed -n 's/.*"PTOPRefreshCount" = \{0,1\}\([0-9][0-9]*\).*/\1/p' | head -1
+}
+RC1=$(refresh_count)
+sleep 3
+RC2=$(refresh_count)
+if [ -n "$RC1" ] && [ "$RC1" = "$RC2" ]; then
+  chk 0 "PTOPRefreshCount stable across 3 s idle ($RC1 == $RC2; TSENS no longer republishes the snapshot)"
+else
+  chk 1 "PTOPRefreshCount changed across 3 s idle ($RC1 -> $RC2; 1 Hz republish still active)"
+fi
+case "$RC1" in
+  ''|*[!0-9]*) chk 1 "PTOPRefreshCount unreadable ($RC1)";;
+  *) if [ "$RC1" -le 8 ]; then
+       chk 0 "idle PTOP refresh count bounded (${RC1} <= 8; boot/devinit transition only)"
+     else
+       chk 1 "PTOPRefreshCount too high at idle ($RC1 > 8; expected <= 8)"
+     fi;;
+esac
 
 echo "== 4) validate dump and decode (0xf7a37 emulation) =="
 HAL_PATH="/Library/Extensions/NVDAGP100HalWeb.kext/Contents/MacOS/NVDAGP100HalWeb"

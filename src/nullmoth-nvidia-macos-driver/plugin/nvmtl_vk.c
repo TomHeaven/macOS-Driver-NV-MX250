@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/mman.h>
 #include <string.h>
 #include <stdint.h>
 #include <stdatomic.h>
@@ -46,6 +47,67 @@ static VkDeviceSize g_cbuf_alignment;
 static int g_cbuf_stats;
 enum { CBUF_NONE, CBUF_USED, CBUF_NO_VARIANT, CBUF_NO_TABLE, CBUF_MISSING_BUFFER,
        CBUF_OFFSET, CBUF_ALIGNMENT, CBUF_SHORT_RANGE, CBUF_RESULT_COUNT };
+static _Atomic uint64_t g_cbuf_draws[CBUF_RESULT_COUNT];
+// Parallel host copy/zero for large transfers. A 40 MiB texture upload, Managed-buffer upload or Shared zero fill
+// is split into 2-4 ranges copied by dispatch_apply workers on the global queue: 38 MiB memcpy 8.0 -> 3.8 ms and
+// zero 52.6 -> 29.8 ms (fresh pages) / 9.3 -> 4.3 ms (resident) on this machine, so texture uploads and large buffer
+// creation are about twice as fast while one core no longer bounds them. NVMTL_PAR_COPY=0 keeps every copy on the
+// calling thread (control); ranges below 1 MiB stay inline. Workers only touch the caller's disjoint byte ranges.
+static int nvmtl_par_copy_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("NVMTL_PAR_COPY");
+        on = !(e && e[0] == '0');
+        nvlog("copy: parallel host copy %s (NVMTL_PAR_COPY=%s) - copies >= 1 MiB use up to 4 workers",
+              on ? "ON" : "OFF", e ? e : "unset");
+    }
+    return on;
+}
+void nvmtl_host_copy(void *dst, const void *src, size_t n)
+{
+    if (!n) return;
+    if (n < (1u << 20) || !nvmtl_par_copy_on()) { memcpy(dst, src, n); return; }
+    uint8_t *d = (uint8_t *)dst; const uint8_t *s = (const uint8_t *)src;
+    const size_t chunks = n >= (8u << 20) ? 4 : 2;
+    const size_t chunk = ((n + chunks - 1) / chunks + 63) & ~(size_t)63;   // 64-byte aligned, no shared cache lines
+    dispatch_apply(chunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t k) {
+        const size_t lo = k * chunk; if (lo >= n) return;
+        size_t hi = lo + chunk; if (hi > n) hi = n;
+        memcpy(d + lo, s + lo, hi - lo);
+    });
+}
+void nvmtl_host_zero(void *dst, size_t n)
+{
+    if (!n) return;
+    if (n < (1u << 20) || !nvmtl_par_copy_on()) { memset(dst, 0, n); return; }
+    uint8_t *d = (uint8_t *)dst;
+    const size_t chunks = n >= (8u << 20) ? 4 : 2;
+    const size_t chunk = ((n + chunks - 1) / chunks + 63) & ~(size_t)63;
+    dispatch_apply(chunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t k) {
+        const size_t lo = k * chunk; if (lo >= n) return;
+        size_t hi = lo + chunk; if (hi > n) hi = n;
+        memset(d + lo, 0, hi - lo);
+    });
+}
+// Row copies with source/destination pitches: contiguous ranges go through nvmtl_host_copy, pitched ones split the
+// rows across workers once the payload is >= 1 MiB.
+static void nvmtl_host_copy_rows(uint8_t *dst, size_t dst_stride, const uint8_t *src, size_t src_stride,
+                                 size_t row_bytes, uint32_t rows)
+{
+    if (!rows || !row_bytes) return;
+    if (dst_stride == row_bytes && src_stride == row_bytes) { nvmtl_host_copy(dst, src, row_bytes * (size_t)rows); return; }
+    const size_t total = row_bytes * (size_t)rows;
+    if (total < (1u << 20) || !nvmtl_par_copy_on()) {
+        for (uint32_t r = 0; r < rows; r++) memcpy(dst + (size_t)r * dst_stride, src + (size_t)r * src_stride, row_bytes);
+        return;
+    }
+    const size_t chunks = total >= (8u << 20) ? 4 : 2;
+    dispatch_apply(chunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t k) {
+        const uint32_t lo = (uint32_t)((uint64_t)rows * k / chunks), hi = (uint32_t)((uint64_t)rows * (k + 1) / chunks);
+        for (uint32_t r = lo; r < hi; r++) memcpy(dst + (size_t)r * dst_stride, src + (size_t)r * src_stride, row_bytes);
+    });
+}
 static _Atomic uint64_t g_cbuf_draws[CBUF_RESULT_COUNT];
 static _Atomic uint64_t g_cbuf_pipeline_attempts, g_cbuf_pipeline_promoted;
 
@@ -263,6 +325,7 @@ static uint64_t nvmtl_vk_ws_reserve(void)
     return nvmtl_vk_vram_bytes() / 100 * 29;
 }
 static int nvmtl_vk_vram_wall(uint64_t want, uint64_t *freev_out, uint64_t *bud_out, uint64_t *used_out, int *measured_out);
+static void nvmtl_xproc_pressure_start(void);
 
 static uint64_t g_buf_vram_refused;
 static uint64_t g_heap_vram_refused;
@@ -1802,6 +1865,7 @@ static int nvmtl_vk_initialize(void)
     g_state = 1;
     nvlog("vk: UP in this Metal process — \"%s\" api %u.%u.%u, queue family %u", g_name,
           VK_VERSION_MAJOR(pp.apiVersion), VK_VERSION_MINOR(pp.apiVersion), VK_VERSION_PATCH(pp.apiVersion), g_qfam);
+    nvmtl_xproc_pressure_start();
     return 0;
 }
 static pthread_once_t g_vk_once = PTHREAD_ONCE_INIT;
@@ -1844,6 +1908,7 @@ int nvmtl_vk_init(void) {
     pthread_once(&g_vk_once, nvmtl_vk_initialize_once);
     return g_state == 1 ? 0 : -1;
 }
+int nvmtl_vk_coop_matrix_supported(void) { return nvmtl_vk_init() ? 0 : g_coop_matrix; }
 const char *nvmtl_vk_device_name(void) { return g_state == 1 ? g_name : "(vulkan down)"; }
 void nvmtl_vk_limits(uint32_t *layers, uint32_t *shared_bytes, uint32_t wg[3], uint32_t *wg_inv, uint32_t *sm) {
     int up = g_state == 1;
@@ -1893,6 +1958,10 @@ static int memtype(uint32_t bits, VkMemoryPropertyFlags want)
    zero-fill. The old policy freed every empty block past two per kind, which made PowerPoint free and reallocate its
    slide working set on every switch. NVMTL_POOL_RETAIN=0 restores that two-block keep. */
 #define NVMTL_POOL_IDLE_NS (30ull * 1000 * 1000 * 1000)
+/* test164: the idle deadline is enforced by a background reaper thread, not only on the process's next pool call: an
+   app that parks a target and then goes idle used to keep those VRAM blocks (up to the per-kind caps) for its whole
+   life, and no other process could release them. The reaper wakes at the earliest empty block deadline (or when a
+   block empties again), frees every empty block past NVMTL_POOL_IDLE_S and logs what it released. */
 static size_t g_bar1_bytes; static int g_bar1_off;
 static int bar1_on(void)
 {
@@ -1928,6 +1997,7 @@ static int  private_pool_on(void);
 static int  private_pool_buffer_create(size_t size, nvk_buffer *out);
 static int  image_pool_bind(nvk_image *out);
 static void image_pool_release(nvk_image *out);
+static size_t nvmtl_pool_trim_empty(void);   /* parked empty pool blocks released back to VRAM (defined with the pools) */
 #define NVMTL_BUFPARK_N     32
 #define NVMTL_BUFPARK_BYTES (1024ull << 20)
 #define NVMTL_BUFPARK_MAX1  (512ull << 20)
@@ -1987,19 +2057,170 @@ static int bpark_take(size_t size, int host_visible, nvk_buffer *out)
     atomic_fetch_add(&g_bpark_reused, 1); bpark_census("reuse");
     return 0;
 }
-static void bpark_drain_private(void)
+static size_t bpark_drain_private(uint32_t *n_out)
 {
-    nvk_buffer out[NVMTL_BUFPARK_N]; unsigned nout = 0;
+    nvk_buffer out[NVMTL_BUFPARK_N]; unsigned nout = 0; size_t bytes = 0;
     pthread_mutex_lock(&g_bpark_lock);
     unsigned w = 0;
     for (unsigned k = 0; k < g_bpark_n; k++) {
-        if (bpark_kind(&g_bpark[k]) == 0) { g_bpark_bytes -= g_bpark[k].alloc; out[nout++] = g_bpark[k]; }
+        if (bpark_kind(&g_bpark[k]) == 0) { g_bpark_bytes -= g_bpark[k].alloc; bytes += g_bpark[k].alloc; out[nout++] = g_bpark[k]; }
         else g_bpark[w++] = g_bpark[k]; }
     g_bpark_n = w;
     pthread_mutex_unlock(&g_bpark_lock);
     for (unsigned k = 0; k < nout; k++) bpark_free(&out[k]);
     if (nout) { atomic_fetch_add(&g_bpark_drained, nout);
         nvlog("buffer park: VRAM wall refused - drained %u parked Private buffers", nout); }
+    if (n_out) *n_out = nout;
+    return bytes;
+}
+/* test165: VRAM-pressure reclaim. An allocation the soft VRAM gate refused or the RM refused (NV_STATUS 0x51) first
+   frees what the driver is only caching - parked empty image/MSAA/large-image/private pool blocks and parked
+   device-local Private buffers in the buffer park - and retries once before a res3 stable-address Private buffer falls
+   back to system memory or a plain Private buffer is handed to the caller for a system-memory placement. Must not be
+   called with g_pool_lock or g_bpark_lock held. NVMTL_NO_PRESSURE_RECLAIM=1 turns the reclaim off (A/B control). */
+static int nvmtl_pressure_reclaim_off(void)
+{
+    static int off = -1;
+    if (off < 0) { const char *e = getenv("NVMTL_NO_PRESSURE_RECLAIM"); off = e && e[0] == '1'; }
+    return off;
+}
+/* test167: cross-process VRAM-pressure reclaim. A process whose allocation is at the VRAM wall (and has no parked
+   cache of its own to release) broadcasts a Darwin notification; every other NVMTL process that is only caching
+   parked empty pool blocks or parked device-local Private buffers in its buffer park frees them and replies on the
+   ack notification, so the allocating process retries into VRAM instead of falling back to system memory. Plain
+   userland notifications (no filesystem state, sandbox-safe). The sender waits a short bounded time for the ack
+   (NVMTL_XPROC_WAIT_MS, default 300 ms) and rate-limits attempts (NVMTL_XPROC_COOLDOWN_MS, default 1000 ms) so a
+   failing-allocation loop cannot stall. NVMTL_NO_XPROC_RECLAIM=1 (or NVMTL_NO_PRESSURE_RECLAIM=1) turns the
+   cross-process path off (A/B control). */
+#define NVMTL_XPROC_REQ_NAME "com.nullmoth.nvmtl.vram.pressure"
+#define NVMTL_XPROC_ACK_NAME "com.nullmoth.nvmtl.vram.pressure.ack"
+static int nvmtl_xproc_off(void)
+{
+    static int off = -1;
+    if (off < 0) {
+        const char *e = getenv("NVMTL_NO_XPROC_RECLAIM");
+        off = (e && e[0] == '1') || nvmtl_pressure_reclaim_off();
+    }
+    return off;
+}
+static uint64_t nvmtl_xproc_env_ms(const char *name, uint64_t dflt)
+{
+    const char *e = getenv(name);
+    if (!e || !*e) return dflt;
+    long v = atol(e);
+    if (v < 0) return dflt;
+    if (v > 10000) v = 10000;
+    return (uint64_t)v;
+}
+static int g_xproc_started, g_xproc_token, g_xproc_ack_token;
+static _Atomic uint64_t g_xproc_last_tx_ns;
+static _Atomic uint64_t g_xproc_rx_requests, g_xproc_rx_freed, g_xproc_rx_bytes;
+static _Atomic uint64_t g_xproc_tx_signals, g_xproc_tx_acks;
+static void nvmtl_xproc_on_request(void)
+{
+    if (g_state != 1 || nvmtl_xproc_off()) return;
+    atomic_fetch_add(&g_xproc_rx_requests, 1);
+    const size_t poolb = nvmtl_pool_trim_empty();
+    uint32_t pn = 0;
+    const size_t parkb = bpark_drain_private(&pn);
+    const size_t freed = poolb + parkb;
+    if (!freed && !pn) return;
+    g_budget_stale = 1;
+    atomic_fetch_add(&g_xproc_rx_bytes, freed);
+    const unsigned long long k = atomic_fetch_add(&g_xproc_rx_freed, 1) + 1;
+    if (k <= 16 || (k & 1023) == 0)
+        nvlog("vk: cross-process pressure reclaim: another NVMTL process is at the VRAM wall - freed %llu MB (%zu MB parked empty pool blocks, %u parked Private buffers)",
+              (unsigned long long)(freed >> 20), poolb >> 20, pn);
+    if (g_xproc_ack_token) {
+        notify_set_state(g_xproc_ack_token, (uint64_t)freed);
+        notify_post(NVMTL_XPROC_ACK_NAME);
+    }
+}
+static void nvmtl_xproc_pressure_start(void)
+{
+    if (g_xproc_started) return;
+    g_xproc_started = 1;
+    if (nvmtl_xproc_off()) {
+        nvlog("vk: cross-process pressure reclaim: OFF (NVMTL_NO_XPROC_RECLAIM=1 or NVMTL_NO_PRESSURE_RECLAIM=1)");
+        return;
+    }
+    int t = 0, a = 0;
+    const int rt = notify_register_dispatch(NVMTL_XPROC_REQ_NAME, &t, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(int tok) {
+        (void)tok;
+        nvmtl_xproc_on_request();
+    });
+    const int ra = notify_register_check(NVMTL_XPROC_ACK_NAME, &a);
+    if (rt == NOTIFY_STATUS_OK) g_xproc_token = t;
+    if (ra == NOTIFY_STATUS_OK) g_xproc_ack_token = a;
+    if (g_xproc_token && g_xproc_ack_token)
+        nvlog("vk: cross-process pressure reclaim: ON (Darwin notifications %s + .ack; a process at the VRAM wall asks other NVMTL processes for their parked cache; wait %llu ms, cooldown %llu ms; NVMTL_NO_XPROC_RECLAIM=1 turns it off)",
+              NVMTL_XPROC_REQ_NAME, (unsigned long long)nvmtl_xproc_env_ms("NVMTL_XPROC_WAIT_MS", 300),
+              (unsigned long long)nvmtl_xproc_env_ms("NVMTL_XPROC_COOLDOWN_MS", 1000));
+    else
+        nvlog("vk: cross-process pressure reclaim: OFF (notification registration failed: request %d, check %d)", rt, ra);
+}
+static size_t nvmtl_xproc_reclaim_signal(size_t want, const char *what)
+{
+    if (!g_xproc_started || !g_xproc_token || nvmtl_xproc_off()) return 0;
+    const uint64_t wait_ms = nvmtl_xproc_env_ms("NVMTL_XPROC_WAIT_MS", 300);
+    const uint64_t cool_ns = nvmtl_xproc_env_ms("NVMTL_XPROC_COOLDOWN_MS", 1000) * 1000000ull;
+    const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    uint64_t prev = atomic_load(&g_xproc_last_tx_ns);
+    if (prev && now - prev < cool_ns) return 0;
+    if (!atomic_compare_exchange_strong(&g_xproc_last_tx_ns, &prev, now)) return 0;
+    if (g_xproc_ack_token) { int ch = 0; notify_check(g_xproc_ack_token, &ch); }   /* clear a stale ack */
+    atomic_fetch_add(&g_xproc_tx_signals, 1);
+    notify_post(NVMTL_XPROC_REQ_NAME);
+    const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    const uint64_t deadline = t0 + wait_ms * 1000000ull;
+    size_t remote = 0;
+    for (;;) {
+        int ch = 0;
+        if (g_xproc_ack_token && notify_check(g_xproc_ack_token, &ch) == NOTIFY_STATUS_OK && ch) {
+            uint64_t st = 0;
+            if (notify_get_state(g_xproc_ack_token, &st) == NOTIFY_STATUS_OK) remote = (size_t)st;
+            if (!remote) remote = 1;   /* acked: trigger the retry even without a byte count */
+            atomic_fetch_add(&g_xproc_tx_acks, 1);
+            break;
+        }
+        const uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (t >= deadline) break;
+        struct timespec ts = { 0, 1000000 };   /* 1 ms poll */
+        nanosleep(&ts, NULL);
+    }
+    if (remote) {
+        static _Atomic unsigned long long said;
+        const unsigned long long k = atomic_fetch_add(&said, 1) + 1;
+        if (k <= 16 || (k & 1023) == 0) {
+            const uint64_t el = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1000000ull;
+            nvlog("vk: cross-process pressure reclaim: signaled other NVMTL processes; freed %llu MB in another process after %llu ms for a %zu-byte %s",
+                  (unsigned long long)(remote >> 20), (unsigned long long)el, want, what);
+        }
+    }
+    return remote;
+}
+static size_t nvmtl_vk_reclaim_parked_vram(size_t want, const char *what, uint32_t *park_n_out)
+{
+    if (park_n_out) *park_n_out = 0;
+    if (nvmtl_pressure_reclaim_off()) return 0;
+    const size_t poolb = nvmtl_pool_trim_empty();
+    uint32_t park_n = 0;
+    const size_t parkb = bpark_drain_private(&park_n);
+    if (park_n_out) *park_n_out = park_n;
+    size_t freed = poolb + parkb;
+    if (freed || park_n) {
+        g_budget_stale = 1;
+        static _Atomic unsigned long long said;
+        const unsigned long long k = atomic_fetch_add(&said, 1) + 1;
+        if (k <= 16 || (k & 1023) == 0)
+            nvlog("vk: pressure reclaim: freed %llu MB (%zu MB parked empty pool blocks, %u parked Private buffers) for a %zu-byte %s",
+                  (unsigned long long)(freed >> 20), poolb >> 20, park_n, want, what);
+        return freed;
+    }
+    /* Nothing local to release: ask the other NVMTL processes for their parked cache and wait briefly. */
+    const size_t remote = nvmtl_xproc_reclaim_signal(want, what);
+    if (remote) { g_budget_stale = 1; freed += remote; }
+    return freed;
 }
 static int nvmtl_vk_buffer_create_body(size_t size, int host_visible, nvk_buffer *out);
 static pthread_mutex_t nvmtl_submit_mutex;
@@ -2111,8 +2332,28 @@ static int nvmtl_vk_buffer_create_sparse(size_t size, nvk_buffer *out)
     VkMemoryAllocateFlagsInfo mafi = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, NULL, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, 0 };
     VkMemoryAllocateInfo mai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &mafi, mr.size, 0 };
     VkDeviceMemory m = VK_NULL_HANDLE; VkResult ar = VK_ERROR_OUT_OF_DEVICE_MEMORY;
-    if (!sys) { int mt = memtype(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-                if (mt >= 0) { mai.memoryTypeIndex = (uint32_t)mt; ar = pvkAllocateMemory(g_dev, &mai, NULL, &m); } }
+    const int mtv = memtype(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (!sys && mtv >= 0) { mai.memoryTypeIndex = (uint32_t)mtv; ar = pvkAllocateMemory(g_dev, &mai, NULL, &m); }
+    if (ar != VK_SUCCESS && mtv >= 0) {
+        uint32_t pn = 0;
+        const size_t freed = nvmtl_vk_reclaim_parked_vram(size, "sparse private buffer", &pn);
+        if (freed || pn) {
+            m = VK_NULL_HANDLE; mai.memoryTypeIndex = (uint32_t)mtv;
+            const VkResult r2 = pvkAllocateMemory(g_dev, &mai, NULL, &m);
+            static unsigned said;
+            if (r2 == VK_SUCCESS) {
+                ar = VK_SUCCESS; sys = 0;
+                if (said++ < 8 || said % 1024 == 0)
+                    nvlog("vk: pressure reclaim: %zu-byte sparse private buffer retried into VRAM after freeing parked cache (%llu MB freed, %u parked buffers)",
+                          size, (unsigned long long)(freed >> 20), pn);
+            } else {
+                ar = r2; m = VK_NULL_HANDLE;
+                if (said++ < 8 || said % 1024 == 0)
+                    nvlog("vk: pressure reclaim: %zu-byte sparse private buffer still refused after freeing parked cache (%llu MB, %d) - falling back to system memory",
+                          size, (unsigned long long)(freed >> 20), (int)r2);
+            }
+        }
+    }
     if (ar != VK_SUCCESS) { int mt = nvmtl_vk_sysmem_type(mr.memoryTypeBits); sys = 1;
                             if (mt >= 0) { mai.memoryTypeIndex = (uint32_t)mt; ar = pvkAllocateMemory(g_dev, &mai, NULL, &m); } }
     if (ar != VK_SUCCESS || nvmtl_vk_sparse_bind(b, 0, m, mr.size)) {
@@ -2148,6 +2389,8 @@ int nvmtl_vk_buffer_create(size_t size, int host_visible, nvk_buffer *out)
     nvmtl_perf_note(r == 0 && out->pool ? NVP_BUFPOOL : NVP_BUFNEW, t0, size);
     return r;
 }
+static int nvmtl_host_import_on(void);
+static int nvmtl_vk_buffer_import_owned_body(size_t size, nvk_buffer *out, int track, size_t guard);
 static int nvmtl_vk_buffer_create_body(size_t size, int host_visible, nvk_buffer *out)
 {
     if (nvmtl_vk_init()) return -1;
@@ -2161,6 +2404,24 @@ static int nvmtl_vk_buffer_create_body(size_t size, int host_visible, nvk_buffer
     memset(out, 0, sizeof *out); out->size = size;
     if (!host_visible && size >= (1u << 20) && nvmtl_vk_sparse_on() && nvmtl_vk_buffer_create_sparse(size, out) == 0) return 0;
     memset(out, 0, sizeof *out); out->size = size;
+    /* Large host-visible buffers (> NVMTL_POOL_MAX = 4 MiB) are driver-owned mmap pages imported as device memory
+     * (VK_EXT_external_memory_host), the same path Managed buffer shadows have used since test136. A 40 MB Shared
+     * buffer or a 40 MB texture-upload staging buffer costs the legacy 387 RM a system-memory vkAllocateMemory +
+     * MapMemory (measured ~140-180 ms), while importing freshly mapped pages costs ~25-45 ms; the anonymous pages
+     * are guaranteed zero-filled by the VM and own_pages is munmapped once the import is freed. A compute
+     * out-of-bounds read up to nvmtl_buf_guard() past the end lands in the imported guard tail instead of unmapped
+     * memory, matching the RM path's extra allocated guard. Shared-in-VRAM (NVMTL_SHARED_VRAM=1) keeps its BAR1
+     * attempt first, and NVMTL_NO_HOST_IMPORT=1 restores the RM allocation (A/B control). */
+    if (host_visible && size > NVMTL_POOL_MAX && !(host_visible == 2 && bar1_on()) && nvmtl_host_import_on()) {
+        if (nvmtl_vk_buffer_import_owned_body(size, out, 0, (size_t)nvmtl_buf_guard()) == 0) {
+            static unsigned said;
+            if (said++ < 8)
+                nvlog("vk: large host-visible buffer of %zu bytes imported as driver-owned pages (%zu aligned) at %p - mmap + host import%s",
+                      size, out->alloc, out->map, said == 8 ? " (further ones quiet)" : "");
+            return 0;
+        }
+        memset(out, 0, sizeof *out); out->size = size;
+    }
     VkBufferCreateInfo bci = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, size,
         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
         VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
@@ -2195,18 +2456,35 @@ static int nvmtl_vk_buffer_create_body(size_t size, int host_visible, nvk_buffer
         VkResult br = bgate ? VK_ERROR_OUT_OF_DEVICE_MEMORY
                             : nvmtl_opaque_AllocateMemory(g_dev, &mai, NULL, &out->mem);
         if (br != VK_SUCCESS) {
-            g_buf_vram_refused++;
-            bpark_drain_private();
-            nvlog("vk: private buffer of %zu bytes REFUSED VRAM (%s) -> %d: %llu MB free, %llu MB headroom, "
-                  "heapUsage %llu of budget %llu MB (%s), %llu buffers live, %llu refused so far "
-                  "- the caller places it in system memory",
-                  size, bgate ? "our soft gate" : "RM refused it", br,
-                  (unsigned long long)(bfree >> 20), (unsigned long long)(nvmtl_vk_headroom_eff(bbud, bmeas) >> 20),
-                  (unsigned long long)(bused >> 20), (unsigned long long)(bbud >> 20),
-                  bmeas ? "measured" : "estimated",
-                  (unsigned long long)(g_buf_made - g_buf_gone),
-                  (unsigned long long)g_buf_vram_refused);
-            return -1;
+            uint32_t pn = 0;
+            const size_t freed = nvmtl_vk_reclaim_parked_vram(size, "private buffer", &pn);
+            if (freed || pn) {
+                out->mem = NULL;
+                br = nvmtl_opaque_AllocateMemory(g_dev, &mai, NULL, &out->mem);
+                static unsigned said;
+                if (said++ < 8 || said % 1024 == 0) {
+                    if (br == VK_SUCCESS)
+                        nvlog("vk: pressure reclaim: %zu-byte private buffer retried into VRAM after freeing parked cache (%llu MB freed, %u parked buffers)",
+                              size, (unsigned long long)(freed >> 20), pn);
+                    else
+                        nvlog("vk: pressure reclaim: %zu-byte private buffer still refused after freeing parked cache (%llu MB, %d) - falling back to system memory",
+                              size, (unsigned long long)(freed >> 20), (int)br);
+                }
+                if (br != VK_SUCCESS) out->mem = NULL;
+            }
+            if (br != VK_SUCCESS) {
+                g_buf_vram_refused++;
+                nvlog("vk: private buffer of %zu bytes REFUSED VRAM (%s) -> %d: %llu MB free, %llu MB headroom, "
+                      "heapUsage %llu of budget %llu MB (%s), %llu buffers live, %llu refused so far "
+                      "- the caller places it in system memory",
+                      size, bgate ? "our soft gate" : "RM refused it", br,
+                      (unsigned long long)(bfree >> 20), (unsigned long long)(nvmtl_vk_headroom_eff(bbud, bmeas) >> 20),
+                      (unsigned long long)(bused >> 20), (unsigned long long)(bbud >> 20),
+                      bmeas ? "measured" : "estimated",
+                      (unsigned long long)(g_buf_made - g_buf_gone),
+                      (unsigned long long)g_buf_vram_refused);
+                return -1;
+            }
         }
     } else VKCK(nvmtl_opaque_AllocateMemory(g_dev, &mai, NULL, &out->mem), "vkAllocateMemory(buffer)");
     out->alloc = mr.size; out->mtype1 = mt + 1;
@@ -2250,7 +2528,7 @@ const char *nvmtl_image_ident(const void *addr, char *out, size_t n)
     return out;
 }
 
-int nvmtl_vk_buffer_import_host(void *ptr, size_t size, nvk_buffer *out)
+static int nvmtl_vk_buffer_import_host_body(void *ptr, size_t size, nvk_buffer *out, int track)
 {
     if (nvmtl_vk_init()) return -1;
     memset(out, 0, sizeof *out);
@@ -2295,8 +2573,71 @@ int nvmtl_vk_buffer_import_host(void *ptr, size_t size, nvk_buffer *out)
         out->buf = NULL; out->mem = NULL; return -1; }
     out->map = ptr; out->alloc = size; out->imported = 1; out->mtype1 = mt + 1;
     g_alloc_bytes += size; g_buf_made++;
-    nvmtl_live_add(out, NVMTL_LV_IMPORTED);
+    if (track) nvmtl_live_add(out, NVMTL_LV_IMPORTED);
     { static int said; if (!said++) nvlog("vk: imported the caller's pages as device memory — %zu bytes at %p, memory type %d", size, ptr, mt); }
+    return 0;
+}
+
+int nvmtl_vk_buffer_import_host(void *ptr, size_t size, nvk_buffer *out)
+{
+    return nvmtl_vk_buffer_import_host_body(ptr, size, out, 1);
+}
+
+/* A host-visible buffer whose pages the driver allocates itself (mmap) and imports as device memory
+ * (VK_EXT_external_memory_host). Used for Managed buffer shadows (since test136) and for every large host-visible
+ * buffer (> NVMTL_POOL_MAX, including Shared buffers and the texture-upload staging buffers). The shadow is only a
+ * CPU copy that the GPU copies to/from the VRAM backing; a large Shared buffer or staging buffer is host memory the
+ * GPU reads or writes directly, both on the same importable system-memory type. On the legacy 387 RM a 64 MB system
+ * allocation plus its MapMemory (two page-walk passes in the kext) measured ~140 ms, while importing freshly mapped
+ * pages costs ~25-45 ms; the imported pages are guaranteed zero-filled by the VM, and the buffer keeps its own_pages
+ * so the destroy path unmaps them once the import is freed. `guard` reserves extra mapped tail bytes (the compute
+ * out-of-bounds guard); `track` adds the buffer to the device-loss live registry (the caller of buffer_create adds
+ * it as a normal buffer, so the internal path passes 0). */
+static int nvmtl_vk_buffer_import_owned_body(size_t size, nvk_buffer *out, int track, size_t guard)
+{
+    if (nvmtl_vk_init()) return -1;
+    memset(out, 0, sizeof *out);
+    if (!g_host_import || !pvkGetMemoryHostPointerPropertiesEXT || !g_host_align || !size || size >= (1ull << 32)) return -1;
+    const size_t al = g_host_align;
+    if (al < 4096 || (al & (al - 1)) || size > SIZE_MAX - al - 1) return -1;
+    if (guard > SIZE_MAX - size) return -1;
+    const size_t need = size + guard;
+    if (need > SIZE_MAX - al - 1) return -1;
+    size_t asz = (need + al - 1) & ~(al - 1);
+    if (asz < need || asz >= (1ull << 32)) return -1;
+    const size_t total = asz + al;
+    void *base = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (base == MAP_FAILED) return -1;
+    const uintptr_t up = ((uintptr_t)base + al - 1) & ~(uintptr_t)(al - 1);
+    if (nvmtl_vk_buffer_import_host_body((void *)up, asz, out, track)) { munmap(base, total); memset(out, 0, sizeof *out); return -1; }
+    out->size = size;   /* Metal's length/allocatedSize: the requested size, not the aligned import extent */
+    out->own_pages = base; out->own_pages_len = total;
+    return 0;
+}
+
+static int nvmtl_host_import_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("NVMTL_NO_HOST_IMPORT");
+        on = !(e && e[0] == '1');
+        if (on) nvlog("vk: large host-visible buffers (> %u MiB) are imported as driver-owned host pages (NVMTL_NO_HOST_IMPORT=unset)", NVMTL_POOL_MAX >> 20);
+        else nvlog("vk: large host-visible buffers use the system-memory allocation (NVMTL_NO_HOST_IMPORT=1)");
+    }
+    return on;
+}
+
+int nvmtl_vk_buffer_import_owned(size_t size, nvk_buffer *out)
+{
+    if (nvmtl_vk_init()) return -1;
+    memset(out, 0, sizeof *out);
+    { static int off = -1;
+      if (off < 0) { off = getenv("NVMTL_NO_HOST_SHADOW") != NULL;
+          if (off) nvlog("vk: managed buffer shadows use the system-memory allocation (NVMTL_NO_HOST_SHADOW)"); }
+      if (off) return -1; }
+    if (size <= NVMTL_POOL_MAX) return -1;   /* pooled host buffers keep the shared pool block */
+    if (nvmtl_vk_buffer_import_owned_body(size, out, 1, 0)) return -1;
+    { static int said; if (!said++) nvlog("vk: driver-owned host pages imported for a %zu-byte buffer (%zu aligned) at %p - mmap + host import", size, out->alloc, out->map); }
     return 0;
 }
 
@@ -2746,13 +3087,14 @@ static VkResult nvmtl_vk_alloc_image_mem(const VkMemoryRequirements *mr, VkDevic
         }
     }
     if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
-        const size_t freed = nvmtl_pool_trim_empty();
-        if (freed) {
+        uint32_t pn = 0;
+        const size_t freed = nvmtl_vk_reclaim_parked_vram(mr->size, what, &pn);
+        if (freed || pn) {
             mai.memoryTypeIndex = (uint32_t)mt;
             r = pvkAllocateMemory(g_dev, &mai, NULL, mem);
             { static unsigned said; if (said++ < 8 || said % 4096 == 0)
-                nvlog("vk: reclaimed %llu MB from parked empty pool blocks for a %llu MB %s image -> %s",
-                      (unsigned long long)(freed >> 20), (unsigned long long)(mr->size >> 20), what,
+                nvlog("vk: reclaimed %llu MB from parked empty pool blocks and %u parked Private buffers for a %llu MB %s image -> %s",
+                      (unsigned long long)(freed >> 20), pn, (unsigned long long)(mr->size >> 20), what,
                       r == VK_SUCCESS ? "VRAM" : "still refused"); }
         }
     }
@@ -3148,7 +3490,15 @@ int nvmtl_vk_image_create(uint32_t w, uint32_t h, nvk_image *out) { return nvmtl
 #define NVMTL_GL_UNIFORM_BINDING 641
 #define NVMTL_BINDING_NUMBER(i) ((i) == NVMTL_ADDRESS_BINDING ? NVMTL_ADDRESS_BINDING_NUMBER : \
                                  (i) >= NVMTL_STEX_BASE ? NVMTL_STEX_BINDING_NUMBER + ((i) - NVMTL_STEX_BASE) : (i))
-#define NVMTL_SSBO_ALIGN 16
+/* Storage-buffer descriptor offsets must be a multiple of the device's minStorageBufferOffsetAlignment.
+ * NVK reports 4 (the upstream nvk_ssbo_align_4b mode) so Metal's 4-byte buffer offsets (MPSMatrix binds
+ * pivot index sub-buffers at +4, for one) bind the real buffer through the descriptor; only an offset the
+ * device's alignment cannot serve falls back to the dummy (address-table accesses are unaffected). */
+static size_t nvmtl_ssbo_align(void)
+{
+    const size_t a = g_lim.minStorageBufferOffsetAlignment;
+    return a ? a : 16u;
+}
 #define NVMTL_NSTEX 128
 #define NVMTL_STEX_BASE (NVMTL_ADDRESS_BINDING + 1)
 #define NVMTL_STEX_BINDING_NUMBER 480
@@ -3423,12 +3773,21 @@ static VkDescriptorSetLayout g_setLayout;
 static VkDescriptorSetLayout g_glUniformLayout;
 #define NVMTL_MAX_POOLS 64
 static VkDescriptorPool      g_descPools[NVMTL_MAX_POOLS];
-static unsigned              g_ndescPools;
+static unsigned              g_ndescPools, g_desc_sets_total;
 static pthread_mutex_t       g_desc_lock = PTHREAD_MUTEX_INITIALIZER;
 static unsigned              g_peak_sets, g_peak_fbs;
 static nvk_buffer            g_dummyBuf;
 static nvk_image             g_dummyImg;
-#define NVMTL_BINDLESS_SLOTS      131072
+/* The bindless heap's descriptor set is one UPDATE_AFTER_BIND set of NVMTL_BINDLESS_SLOTS elements per binding. NVK
+   allocates that pool's descriptor memory host-mapped through RM and the plugin prefills every slot on the first
+   compute pipeline of each process; both costs are linear in the slot count (raw NVK probe, 5-binding layout:
+   131072 slots = 16.1 ms for pool + sampled update + storage update, 16384 = 2.1 ms). 16384 live slots covers the
+   ordinary-user map share (3/4 of NVRMLegacy's kMaxMaps=16384 hard cap = 12288 maps; the service table grows on
+   demand from 1024), recycled through the 1024-slot quarantine once a texture dies,
+   and if it is ever exhausted nvmtl_vk_bindless_put falls back to the existing lookup-token path. Must match the
+   translator's reflect::BINDLESS_HEAP_SLOTS: a shader masks the handle's low word with slots - 1, so this must be a
+   power of two. */
+#define NVMTL_BINDLESS_SLOTS      16384
 #define NVMTL_BINDLESS_QUARANTINE 1024
 #define NVMTL_BINDLESS_SAMPLER_SLOTS 2048   /* the translator's reflect::BINDLESS_SAMPLER_SLOTS; slot 0 stays the dummy */
 static VkDescriptorSetLayout g_heapLayout; static VkDescriptorPool g_heapPool; static VkDescriptorSet g_heapSet;
@@ -3451,6 +3810,24 @@ static int g_heap_typed_dummies;
 int nvmtl_typed_dummies_wanted(void) { static int on = -1; if (on < 0) { const char *e = getenv("NVMTL_TYPED_DUMMIES"); on = !(e && e[0] == '0'); } return on; }
 int nvmtl_vk_heap_typed_dummies(void) { return g_heap_typed_dummies; }
 static VkSampler             g_dummySampler;
+/* The six 1x1 dummy images are created by the first compute pipeline of every Metal process (ensure_descriptors),
+   even in an app that never creates a texture. Pooling them opened the optimal image pool's 32 MiB tiled VRAM block
+   and its zero fill on every first pipeline (measured 10-35 ms and 32 MiB held for six 1x1 images; Geekbench's full
+   run creates no other small optimal image, so the block stayed empty). They bypass both image pools and take their
+   own VRAM (measured ~5 ms total); an app that never creates a small texture never opens an optimal-image block.
+   NVMTL_DUMMY_IMAGE_POOL=1 restores the pooled behaviour (A/B control). */
+static __thread int t_dummy_image_bypass;
+static int nvmtl_dummy_image_pool_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("NVMTL_DUMMY_IMAGE_POOL");
+        on = e && e[0] == '1';
+        if (on) nvlog("vk: driver dummy images use the image pools (NVMTL_DUMMY_IMAGE_POOL=1)");
+        else nvlog("vk: driver dummy images bypass the image pools (1x1 dummies allocate their own VRAM; NVMTL_DUMMY_IMAGE_POOL=1 pools them)");
+    }
+    return on;
+}
 
 #define NVMTL_SAMPLER_INTERN_CAP 4096u
 #define NVMTL_SAMPLER_INTERN_BUCKETS 8192u
@@ -3681,30 +4058,59 @@ static void nvmtl_uniform_cbuf_stats_draw(nvk_cmdbuf *c)
            (unsigned long long)atomic_load_explicit(&g_cbuf_pipeline_promoted, memory_order_relaxed));
 }
 
+/* A descriptor set here carries all NVMTL_NBIND bindings (322 descriptors), and NVK allocates host memory for every
+ * descriptor in a pool when it is created: the 4096-set pool cost ~20 MB and ~40-50 ms on the first draw of every
+ * process, while most apps keep only a few sets live at once (Geekbench's commit high-water is 2-3 sets; descriptor
+ * sets are freed when their command buffer retires). Pool 0 therefore starts at NVMTL_DESC_POOL_FIRST sets and each
+ * later pool doubles up to NVMTL_MAX_SETS: a frame that needs more opens the next pool on demand (the allocation loop
+ * already falls through to a fresh pool), so capacity still grows to the same steady-state pool size while a light
+ * process pays 1/16 of the memory and ~2-4 ms instead of ~40-50 ms. NVMTL_DESC_POOL_GROW=0 restores the fixed
+ * 4096-set pool from pool 0 (A/B control). */
+#define NVMTL_DESC_POOL_FIRST 256u
+static unsigned nvmtl_desc_pool_sets(unsigned idx)
+{
+    static int grow = -1;
+    if (grow < 0) {
+        const char *e = getenv("NVMTL_DESC_POOL_GROW");
+        grow = !(e && e[0] == '0');
+        if (grow) nvlog("vk: descriptor pools start at %u sets and double up to %u on demand (NVMTL_DESC_POOL_GROW=0 restores %u)",
+                        NVMTL_DESC_POOL_FIRST, NVMTL_MAX_SETS, NVMTL_MAX_SETS);
+        else nvlog("vk: descriptor pools stay %u sets (NVMTL_DESC_POOL_GROW=0)", NVMTL_MAX_SETS);
+    }
+    if (!grow) return NVMTL_MAX_SETS;
+    uint32_t n = NVMTL_DESC_POOL_FIRST;
+    for (unsigned i = 0; i < idx && n < NVMTL_MAX_SETS; i++) n <<= 1;
+    return n > NVMTL_MAX_SETS ? NVMTL_MAX_SETS : n;
+}
 static int nvmtl_desc_pool_open(void)
 {
     if (g_ndescPools == NVMTL_MAX_POOLS) {
-        nvlog("vk: descriptor pool CEILING: %u pools x %d sets all live in one frame — draws are being skipped", g_ndescPools, NVMTL_MAX_SETS);
+        nvlog("vk: descriptor pool CEILING: %u pools, %u sets total all live in one frame — draws are being skipped", g_ndescPools, g_desc_sets_total);
         return -1;
     }
+    const uint32_t nsets = nvmtl_desc_pool_sets(g_ndescPools);
     VkDescriptorPoolSize sizes[5] = {
-        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, (g_glUniformLayout ? 2u : 1u) * NVMTL_MAX_SETS },
-        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, (NVMTL_NBUF + 1) * NVMTL_MAX_SETS },
-        { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  NVMTL_NTEX  * NVMTL_MAX_SETS },
-        { VK_DESCRIPTOR_TYPE_SAMPLER,        NVMTL_NSAMP * NVMTL_MAX_SETS },
-        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  NVMTL_NSTEX * NVMTL_MAX_SETS } };
+        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, (g_glUniformLayout ? 2u : 1u) * nsets },
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, (NVMTL_NBUF + 1) * nsets },
+        { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  NVMTL_NTEX  * nsets },
+        { VK_DESCRIPTOR_TYPE_SAMPLER,        NVMTL_NSAMP * nsets },
+        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  NVMTL_NSTEX * nsets } };
     VkDescriptorPoolCreateInfo pci = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL,
-        VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT, NVMTL_MAX_SETS, 5, sizes };
+        VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT, nsets, 5, sizes };
     static const VkDescriptorType mut4[4] = { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
                                               VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER };
     VkMutableDescriptorTypeListEXT plists[5] = { { 0, NULL }, { 0, NULL }, { 4, mut4 }, { 0, NULL }, { 4, mut4 } };
     VkMutableDescriptorTypeCreateInfoEXT pmi = { VK_STRUCTURE_TYPE_MUTABLE_DESCRIPTOR_TYPE_CREATE_INFO_EXT, NULL, 5, plists };
     if (g_mutable_layout) { sizes[2].type = VK_DESCRIPTOR_TYPE_MUTABLE_EXT; sizes[4].type = VK_DESCRIPTOR_TYPE_MUTABLE_EXT; pci.pNext = &pmi; }
     VKCK(pvkCreateDescriptorPool(g_dev, &pci, NULL, &g_descPools[g_ndescPools]), "vkCreateDescriptorPool");
+    const unsigned before = g_desc_sets_total;
+    g_desc_sets_total += nsets;
+    if (g_ndescPools)
+        nvlog("vk: descriptor pool %u opened with %u sets (%u total) — one frame needed more than %u sets (%u draws)",
+              g_ndescPools, nsets, g_desc_sets_total, before, before / 2);
+    else
+        nvlog("vk: descriptor pool 0 opened with %u sets", nsets);
     g_ndescPools++;
-    if (g_ndescPools > 1)
-        nvlog("vk: descriptor pool %u opened — one frame needed more than %u sets (%u draws)",
-              g_ndescPools, (g_ndescPools - 1) * NVMTL_MAX_SETS, (g_ndescPools - 1) * NVMTL_MAX_SETS / 2);
     return 0;
 }
 
@@ -3746,7 +4152,9 @@ static int ensure_descriptors_locked(void)
     }
     if (nvmtl_desc_pool_open()) return -1;
     if (nvmtl_vk_buffer_create(256, 1, &g_dummyBuf)) return -1;
-    if (nvmtl_vk_image_create_fmt(1, 1, 0, &g_dummyImg)) return -1;
+    const int dummy_bypass_saved = t_dummy_image_bypass;
+    t_dummy_image_bypass = !nvmtl_dummy_image_pool_on();
+    if (nvmtl_vk_image_create_fmt(1, 1, 0, &g_dummyImg)) { t_dummy_image_bypass = dummy_bypass_saved; return -1; }
     if (nvmtl_vk_image_create_ex2(1, 1, VK_FORMAT_R8G8B8A8_UNORM, 4, 0, 1, 1, &g_dummyStex) || !g_dummyStex.storage) {
         nvlog("vk: NO storage dummy image (RGBA8 storage refused) — a declared-but-unbound storage texture stays unwritten");
         g_dummyStex.view = NULL;
@@ -3772,6 +4180,7 @@ static int ensure_descriptors_locked(void)
             }
         }
     }
+    t_dummy_image_bypass = dummy_bypass_saved;
     if (g_mutable && nvmtl_vk_texel_view_create(&g_dummyBuf, 0, 256, VK_FORMAT_R8G8B8A8_UNORM, 1, &g_dummyTexAlias, &g_dummyTexView, NULL)) {
         nvlog("vk: par3 NO texel dummy — texture buffers are turned OFF for this process (the layout stays mutable)"); g_mutable = 0; }
     /* The sampler a shader gets at a slot nothing was bound to. A Metal constexpr sampler defaults to mip_filter::none,
@@ -4717,10 +5126,10 @@ static VkDescriptorSet nvmtl_snapshot_set_md(nvk_cmdbuf *c, uint32_t which, uint
         const VkDescriptorBufferInfo *pb = NULL; const VkDescriptorImageInfo *pi = NULL;
         if (ty == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER || ty == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC) {
             if (i == NVMTL_ADDRESS_BINDING) pb = &addressInfo;
-            else if (sl && sl->kind == NVMTL_SLOT_BUF && (sl->off % NVMTL_SSBO_ALIGN) == 0) {
+            else if (sl && sl->kind == NVMTL_SLOT_BUF && (sl->off % nvmtl_ssbo_align()) == 0) {
                 bi[i] = (VkDescriptorBufferInfo){ (VkBuffer)sl->h, sl->off, VK_WHOLE_SIZE }; pb = &bi[i];
             } else {
-                if (sl && sl->kind == NVMTL_SLOT_BUF) { static int said; if (!said++) nvlog("vk: buffer slot %u is bound at offset %zu, not a multiple of %d — reachable only through the address table", i, sl->off, NVMTL_SSBO_ALIGN); }
+                if (sl && sl->kind == NVMTL_SLOT_BUF) { static int said; if (!said++) nvlog("vk: buffer slot %u is bound at offset %zu, not a multiple of %zu — kept buffer descriptors see the dummy; address-table accesses are unaffected", i, sl->off, nvmtl_ssbo_align()); }
                 pb = &dummyB;
             }
         } else if (ty == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) {
@@ -7288,7 +7697,7 @@ static void nvmtl_fault_file_write(nvk_cmdbuf *c)
         nvmtl_sl_census(&g_sl, &g_im, &g_vw, &d, nvmtl_fx_emit_both, f);
         if (lk) pthread_mutex_unlock(&g_sl_lock);
     }
-    nvmtl_loss_section(f, "slot census (all 131072 slots)");
+    nvmtl_loss_section(f, "slot census (all bindless heap slots)");
     {   // the barriers between this command buffer's last dispatches (the record covers both hazard modes)
         const uint32_t first = fx->total > nd ? fx->total - nd : 0;
         lk = nvmtl_loss_mutex_lock(&g_fx_lock, "g_fx_lock");
@@ -9042,6 +9451,7 @@ static void nvmtl_vk_buffer_destroy_body(nvk_buffer *b)
     }
     if (!b->placed && b->mem) { pvkFreeMemory(g_dev, (VkDeviceMemory)b->mem, NULL); g_alloc_bytes -= b->alloc;
                                 if (was_charged) nvmtl_vk_budget_discharge(b->alloc); }
+    if (b->own_pages) { munmap(b->own_pages, b->own_pages_len); b->own_pages = NULL; b->own_pages_len = 0; }
     memset(b, 0, sizeof *b);
 }
 
@@ -9567,18 +9977,96 @@ static void nvmtl_host_pages_done(nvk_buffer *cache, nvk_buffer *hb)
     if (leased) t_hp_leased = NULL;
     nvmtl_host_pages_release(*hb, 1, leased);
 }
+/* Reusable host staging buffers for asynchronous texture uploads (replaceRegion). One async upload borrows a
+ * staging buffer, copies the caller's bytes into it, submits the copy and returns; the reaper thread waits for the
+ * fence and hands the buffer back here instead of freeing it. Creating a 40 MB host-visible buffer costs a mmap +
+ * host import (~30-70 ms), so allocating one per async upload made the deferred copy slower than the synchronous
+ * wait; a recycled buffer turns every following upload into memcpy + submit only. Idle buffers are kept up to
+ * NVMTL_TEXSTAGE_MAX entries / NVMTL_TEXSTAGE_BYTES bytes, and at most NVMTL_TEXSTAGE_MAX_INFLIGHT are borrowed at
+ * once: a burst that would need more falls back to the synchronous per-thread staging path instead of allocating
+ * unbounded pinned host memory. */
+#define NVMTL_TEXSTAGE_MAX 2
+#define NVMTL_TEXSTAGE_BYTES (128ull << 20)
+#define NVMTL_TEXSTAGE_MAX_INFLIGHT 2
+typedef struct nvmtl_texstage { nvk_buffer b; struct nvmtl_texstage *next; } nvmtl_texstage;
+static pthread_mutex_t g_texstage_lock = PTHREAD_MUTEX_INITIALIZER;
+static nvmtl_texstage *g_ts_free;
+static int g_ts_nfree, g_ts_out;
+static size_t g_ts_bytes;
+static _Atomic uint64_t g_ts_created, g_ts_reused, g_ts_freed;
+static int nvmtl_texstage_take(size_t bytes, nvk_buffer *out)
+{
+    memset(out, 0, sizeof *out);
+    nvmtl_texstage *pick = NULL, *prev = NULL;
+    int nfree, nout; size_t idle;
+    pthread_mutex_lock(&g_texstage_lock);
+    for (nvmtl_texstage *e = g_ts_free, *p = NULL; e; p = e, e = e->next)
+        if (e->b.size >= bytes && (!pick || e->b.size < pick->b.size)) { pick = e; prev = p; }
+    if (!pick && g_ts_out >= NVMTL_TEXSTAGE_MAX_INFLIGHT) {
+        pthread_mutex_unlock(&g_texstage_lock);
+        return -1;   // bounded: the caller falls back to the synchronous path instead of allocating more staging
+    }
+    if (pick) {
+        if (prev) prev->next = pick->next; else g_ts_free = pick->next;
+        g_ts_nfree--; g_ts_bytes -= pick->b.alloc;
+        nvk_buffer b = pick->b; free(pick);
+        g_ts_out++;
+        nfree = g_ts_nfree; nout = g_ts_out; idle = g_ts_bytes;
+        pthread_mutex_unlock(&g_texstage_lock);
+        *out = b;
+        const uint64_t n = atomic_fetch_add(&g_ts_reused, 1) + 1;
+        if (!(n & (n - 1)))
+            nvlog("vk: texture upload staging pool: reused a %zu-byte buffer (%llu reused, %llu created, %llu freed; %d idle, %zu MB, %d in flight)",
+                  b.size, (unsigned long long)n, (unsigned long long)atomic_load(&g_ts_created),
+                  (unsigned long long)atomic_load(&g_ts_freed), nfree, idle >> 20, nout);
+        return 0;
+    }
+    g_ts_out++;   // reserve an in-flight slot before creating outside the lock (keeps the bound exact)
+    pthread_mutex_unlock(&g_texstage_lock);
+    if (nvmtl_vk_buffer_create(bytes, 1, out)) {
+        pthread_mutex_lock(&g_texstage_lock); if (g_ts_out) g_ts_out--; pthread_mutex_unlock(&g_texstage_lock);
+        memset(out, 0, sizeof *out);
+        return -1;
+    }
+    const uint64_t n = atomic_fetch_add(&g_ts_created, 1) + 1;
+    if (n <= 8 || !(n & (n - 1)))
+        nvlog("vk: texture upload staging pool: created a %zu-byte host staging buffer (%llu created, %llu reused)",
+              out->size, (unsigned long long)n, (unsigned long long)atomic_load(&g_ts_reused));
+    return 0;
+}
+static void nvmtl_texstage_put(nvk_buffer *b)
+{
+    if (!b || !b->buf) return;
+    if (g_state != 1) {
+        nvmtl_vk_buffer_destroy(b);
+        atomic_fetch_add(&g_ts_freed, 1);
+        pthread_mutex_lock(&g_texstage_lock); if (g_ts_out) g_ts_out--; pthread_mutex_unlock(&g_texstage_lock);
+        return;
+    }
+    nvmtl_texstage *e = NULL; int keep = 0;
+    pthread_mutex_lock(&g_texstage_lock);
+    if (g_ts_nfree < NVMTL_TEXSTAGE_MAX && g_ts_bytes + b->alloc <= NVMTL_TEXSTAGE_BYTES) {
+        e = (nvmtl_texstage *)malloc(sizeof *e);
+        if (e) { e->b = *b; e->next = g_ts_free; g_ts_free = e; g_ts_nfree++; g_ts_bytes += b->alloc; keep = 1; memset(b, 0, sizeof *b); }
+    }
+    if (g_ts_out) g_ts_out--;
+    pthread_mutex_unlock(&g_texstage_lock);
+    if (!keep) { nvmtl_vk_buffer_destroy(b); atomic_fetch_add(&g_ts_freed, 1); }
+}
+
 // Async upload handle: one in flight per image, recorded in nvk_image.up_token. The staging-upload form
-// (nvmtl_vk_image_write_region_level_layer) is finished lazily by the next consumer. The host-pages surface-in form
-// (host_async) is submitted without waiting and handed to a reaper thread: the reaper waits for its fence on its own
-// thread, releases the source import (when it is not the surface's cache) and calls done_cb (the caller releases the
-// IOSurface read lock there), then marks the handle done. A consumer (readback, surface-out, migration, destroy or the
-// next upload) takes the token and waits for the reaper, so the pages stay pinned and read-locked until the copy engine
-// has finished reading them, without the render thread ever waiting for the GPU copy.
+// (nvmtl_vk_image_write_region_level_layer: stage_recycle) and the host-pages surface-in form (host_async) are both
+// submitted without waiting and handed to a reaper thread: the reaper waits for the fence on its own thread, returns a
+// borrowed staging buffer to the pool (or releases the source import when it is not the surface's cache) and calls
+// done_cb (the caller releases the IOSurface read lock there), then marks the handle done. A consumer (readback,
+// surface-out, migration, destroy or the next upload) takes the token and waits for the reaper, so the copied bytes
+// stay untouched until the copy engine has finished reading them, without the caller ever waiting for the GPU copy.
 typedef struct nvmtl_asyncup {
     nvmtl_inflight infl;
-    nvk_buffer stage;          /* staging upload: own staging buffer; host upload: the host import to release */
+    nvk_buffer stage;          /* staging upload: borrowed host staging buffer; host upload: the host import to release */
     nvk_cmdbuf cb;
     int host_async;            /* submitted without wait: the reaper finishes it and runs done_cb */
+    int stage_recycle;         /* staging upload: the reaper finishes it and returns stage to the staging pool */
     int done;                  /* reaper finished the fence wait and cleanup (guarded by g_arcv_mutex) */
     int host_owned, host_leased;
     void (*done_cb)(void *); void *done_ctx;
@@ -9602,8 +10090,14 @@ static void *nvmtl_arcv_main(void *arg)
         if (!g_arcv_head) g_arcv_tail = NULL;
         pthread_mutex_unlock(&g_arcv_mutex);
         nvmtl_vk_submit_finish(&au->infl);
-        nvmtl_host_pages_release(au->stage, au->host_owned, au->host_leased);
-        memset(&au->stage, 0, sizeof au->stage);
+        if (au->stage_recycle) {
+            nvk_buffer sb = au->stage;
+            memset(&au->stage, 0, sizeof au->stage);
+            nvmtl_texstage_put(&sb);
+        } else {
+            nvmtl_host_pages_release(au->stage, au->host_owned, au->host_leased);
+            memset(&au->stage, 0, sizeof au->stage);
+        }
         void (*cb)(void *) = au->done_cb; void *ctx = au->done_ctx;
         au->done_cb = NULL; au->done_ctx = NULL;
         if (cb) cb(ctx);
@@ -9651,7 +10145,7 @@ static void nvmtl_asyncup_finish(uint64_t token)
 {
     if (!token) return;
     nvmtl_asyncup *au = (nvmtl_asyncup *)(uintptr_t)token;
-    if (au->host_async) {   // the reaper owns the fence wait: wait until its cleanup is done, then free the handle
+    if (au->host_async || au->stage_recycle) {   // the reaper owns the fence wait: wait until its cleanup is done, then free the handle
         pthread_mutex_lock(&g_arcv_mutex);
         while (!au->done) pthread_cond_wait(&g_arcv_done, &g_arcv_mutex);
         pthread_mutex_unlock(&g_arcv_mutex);
@@ -9872,8 +10366,7 @@ int nvmtl_vk_image_read(nvk_queue *q, nvk_image *img, void *dst, size_t row_byte
     const uint64_t vc_t1 = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
     const uint8_t *src = (const uint8_t *)stage.map;
     const size_t vc_tight = (size_t)cols * bpp;
-    if (row_bytes == vc_tight) memcpy(dst, src, vc_tight * (size_t)rows);
-    else for (uint32_t y = 0; y < rows; y++) memcpy((uint8_t *)dst + y * row_bytes, src + (size_t)y * vc_tight, vc_tight);
+    nvmtl_host_copy_rows((uint8_t *)dst, row_bytes, src, vc_tight, vc_tight, rows);
     nvmtl_vc_rb(0, vc_tight * (size_t)rows, vc_t1 - vc_t0, clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - vc_t1);
     return 0;
 }
@@ -10049,22 +10542,23 @@ int nvmtl_vk_cmd_prepare_sampled_image(nvk_cmdbuf *c, nvk_image *img, int storag
     return 0;
 }
 
-// Asynchronous texture upload (NVMTL_ASYNC_TEX_UPLOAD, default OFF). replaceRegion otherwise submits a copy
-// and drains the GPU before returning, so a GL app that uploads many textures per frame stalls once per
-// upload. With the flag on, a region upload gets its OWN staging buffer and command buffer, is submitted
-// without waiting, and its handle is kept on the image (nvk_image.up_token). The handle is finished (fence
-// waited, staging freed) before anything overwrites, reads back or frees that image's memory -- see
-// plugin/nvmtl_tex_upload.h for the invariants (unit-tested in tools/test_tex_upload.c). An earlier attempt
-// (community PR #96) deferred the wait without this lifetime guard and corrupted IOSurface textures that are
-// uploaded then destroyed; the guard below is what makes it safe, and it is a no-op on the synchronous path
-// because up_token is only ever set here.
+// Asynchronous texture upload (on by default for applications, NVMTL_ASYNC_TEX_UPLOAD=0 disables; WindowServer keeps
+// the synchronous path). replaceRegion otherwise submits a copy and drains the GPU before returning, so an app that
+// uploads many textures stalls once per upload. With async on, the caller's bytes are still copied before the call
+// returns (Metal's synchronous source contract), into a pooled host staging buffer; the copy is submitted without
+// waiting and its handle is kept on the image (nvk_image.up_token). The reaper thread waits for the fence and returns
+// the staging buffer to the pool. The handle is finished (fence waited) before anything overwrites, reads back, blits
+// or frees that image's memory -- see plugin/nvmtl_tex_upload.h for the invariants (unit-tested in
+// tools/test_tex_upload.c). An earlier attempt (community PR #96) deferred the wait without this lifetime guard and
+// corrupted IOSurface textures that are uploaded then destroyed; the guard below is what makes it safe, and it is a
+// no-op on the synchronous path because up_token is only ever set here.
 static int nvmtl_async_tex_upload(void)
 {
     static int on = -1;
     if (on < 0) {
-        const char *e = getenv("NVMTL_ASYNC_TEX_UPLOAD");
-        on = e && e[0] == '1';
-        nvlog("vk: async texture upload %s (NVMTL_ASYNC_TEX_UPLOAD)", on ? "ON" : "OFF (default)");
+        const char *e = getenv("NVMTL_ASYNC_TEX_UPLOAD"), *me = getprogname();
+        on = e ? e[0] == '1' : !(me && !strcmp(me, "WindowServer"));
+        nvlog("vk: async texture upload %s (NVMTL_ASYNC_TEX_UPLOAD=%s)", on ? "ON" : "OFF", e ? e : "unset");
     }
     return on;
 }
@@ -10085,19 +10579,22 @@ int nvmtl_vk_image_write_region_level_layer(nvk_queue *q, nvk_image *img, const 
     if (img->bw > 1 && ((x % img->bw) || (y % img->bh))) { nvlog("image_write_region: origin (%u,%u) is not block-aligned (%ux%u blocks)", x, y, img->bw, img->bh); return -1; }
     if (row_bytes < (size_t)cols * bpp) { nvlog("image_write_region: bytesPerRow %zu < %u blocks * %zu B", row_bytes, cols, bpp); return -1; }
     const size_t bytes = (size_t)cols * rows * bpp;
-    // Decide sync vs async. Async gives the upload its own staging buffer + command buffer so the submission
-    // can be left in flight; sync keeps the shared per-thread staging buffer and waits (the default path).
+    // Decide sync vs async. Async borrows a pooled staging buffer (bounded by NVMTL_TEXSTAGE_MAX_INFLIGHT) and a
+    // command buffer so the submission can be left in flight; sync keeps the shared per-thread staging buffer and
+    // waits. A burst past the borrow bound (or a missing reaper) takes the sync path.
+    const int want_async = nvmtl_async_tex_upload() || g_up_force_async;
+    const int async_ready = want_async && nvmtl_arcv_ensure();
     nvmtl_up_state upst = { img->up_token };
     uint64_t finish_first = 0;
-    const nvmtl_up_submit mode = nvmtl_up_before_upload(&upst, nvmtl_async_tex_upload() || g_up_force_async, &finish_first);
+    const nvmtl_up_submit mode = nvmtl_up_before_upload(&upst, async_ready, &finish_first);
     nvmtl_asyncup *au = NULL;
     nvk_buffer *stageb, stage_sync;
     nvk_cmdbuf local_cb, *c;
+    // a prior async upload to THIS image must land before we overwrite the texture or its staging
+    if (finish_first) nvmtl_asyncup_finish(nvmtl_asyncup_take(img));
     if (mode == NVMTL_UP_SUBMIT_ASYNC) {
-        // a prior async upload to THIS image must land before we overwrite the texture or its staging
-        if (finish_first) nvmtl_asyncup_finish(nvmtl_asyncup_take(img));
         au = (nvmtl_asyncup *)calloc(1, sizeof *au);
-        if (!au || nvmtl_vk_buffer_create(bytes, 1, &au->stage)) { free(au); au = NULL; }   // fall back to sync
+        if (!au || nvmtl_texstage_take(bytes, &au->stage)) { if (au) free(au); au = NULL; }   // fall back to sync
     }
     if (au) { stageb = &au->stage; c = &au->cb; }
     else {
@@ -10105,19 +10602,27 @@ int nvmtl_vk_image_write_region_level_layer(nvk_queue *q, nvk_image *img, const 
         stageb = &stage_sync; c = &local_cb;
     }
     uint8_t *dst = (uint8_t *)stageb->map;
-    for (uint32_t r = 0; r < rows; r++) memcpy(dst + (size_t)r * cols * bpp, (const uint8_t *)src + (size_t)r * row_bytes, (size_t)cols * bpp);
-    if (nvmtl_vk_cmd_begin(q, c)) { if (au) { nvmtl_vk_buffer_destroy(&au->stage); free(au); } return -1; }
-    img_to(c, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
-           VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    nvmtl_host_copy_rows(dst, (size_t)cols * bpp, (const uint8_t *)src, row_bytes, (size_t)cols * bpp, rows);
+    if (nvmtl_vk_cmd_begin(q, c)) { if (au) { nvmtl_texstage_put(&au->stage); free(au); } return -1; }
+    img_to(c, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+           nvmtl_surfin_ordered_on() ? (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_SHADER_READ_BIT) : 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+           nvmtl_surfin_ordered_on() ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
     VkBufferImageCopy bic = { 0, 0, 0, { nvmtl_copy_aspect(img), level, img->mtl_type == 7 ? 0u : layer, 1 }, { (int32_t)x, (int32_t)y, img->mtl_type == 7 ? (int32_t)layer : 0 }, { w, h, 1 } };
     pvkCmdCopyBufferToImage(c->cb, (VkBuffer)stageb->buf, (VkImage)img->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bic);
     img_to(c, img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-           VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+           VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     if (au) {
         // submit without waiting; queue order + the SHADER_READ barrier above order the copy before any later
-        // draw that samples this image, and the handle is finished before a readback, destroy or re-upload.
-        if (nvmtl_vk_submit_begin_at(c, &au->infl, "tex upload async")) { nvmtl_vk_buffer_destroy(&au->stage); free(au); return -1; }
+        // draw or dispatch that samples this image, and the handle is finished before a readback, destroy or
+        // re-upload. The reaper waits for the fence and returns the staging buffer to the pool.
+        if (nvmtl_vk_submit_begin_at(c, &au->infl, "tex upload async")) { nvmtl_texstage_put(&au->stage); free(au); return -1; }
+        au->stage_recycle = 1;
         nvmtl_asyncup_store(img, (uint64_t)(uintptr_t)au);
+        pthread_mutex_lock(&g_arcv_mutex);
+        if (g_arcv_tail) g_arcv_tail->rnext = au; else g_arcv_head = au;
+        g_arcv_tail = au;
+        pthread_cond_signal(&g_arcv_work);
+        pthread_mutex_unlock(&g_arcv_mutex);
         return 0;
     }
     return nvmtl_vk_submit_wait(c);
@@ -10146,7 +10651,7 @@ int nvmtl_vk_image_read_region_level_layer(nvk_queue *q, nvk_image *img, void *d
     pvkCmdCopyImageToBuffer(c.cb, (VkImage)img->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, (VkBuffer)stage.buf, 1, &bic);
     if (nvmtl_vk_submit_wait(&c)) return -1;
     const uint8_t *src = (const uint8_t *)stage.map;
-    for (uint32_t r = 0; r < rows; r++) memcpy((uint8_t *)dst + (size_t)r * row_bytes, src + (size_t)r * cols * bpp, (size_t)cols * bpp);
+    nvmtl_host_copy_rows((uint8_t *)dst, row_bytes, src, (size_t)cols * bpp, (size_t)cols * bpp, rows);
     return 0;
 }
 
@@ -11954,6 +12459,82 @@ static void pool_reap_idle_locked(pool_block **head, const pool_block *keep)
         else pp = &p->next;
     }
 }
+/* test164: background idle reaper for parked empty pool blocks. All state and the condition variable use
+   g_pool_lock, so a block that empties signals the reaper without any lock-order inversion: the reaper never holds
+   another lock while waiting, and every pool mutation already runs under g_pool_lock. Counters are guarded by it. */
+static pthread_cond_t g_pool_idle_cv = PTHREAD_COND_INITIALIZER;
+static pthread_once_t g_pool_idle_once = PTHREAD_ONCE_INIT;
+static uint64_t g_pool_idle_runs, g_pool_idle_reaped_blocks, g_pool_idle_reaped_bytes;
+static void pool_parked_stats_locked(uint32_t *nblocks, size_t *nbytes)
+{
+    pool_block **heads[6] = { &g_pool, &g_vpool, &g_private_pool, &g_image_pool, &g_ms_pool, &g_limg_pool };
+    uint32_t nb = 0; size_t by = 0;
+    for (int h = 0; h < 6; h++)
+        for (pool_block *p = *heads[h]; p; p = p->next)
+            if (!p->nlive && p->empty_ns) { nb++; by += p->heap.size; }
+    if (nblocks) *nblocks = nb; if (nbytes) *nbytes = by;
+}
+static void *pool_idle_reaper_main(void *arg)
+{
+    (void)arg;
+    pthread_mutex_lock(&g_pool_lock);
+    for (;;) {
+        if (g_state != 1) break;
+        const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        const uint64_t idle = pool_idle_ns();
+        uint64_t next = 0;
+        uint32_t rblocks = 0; size_t rbytes = 0;
+        pool_block **heads[6] = { &g_pool, &g_vpool, &g_private_pool, &g_image_pool, &g_ms_pool, &g_limg_pool };
+        for (int h = 0; h < 6; h++) {
+            for (pool_block **pp = heads[h]; *pp; ) {
+                pool_block *p = *pp;
+                if (!p->nlive && p->empty_ns) {
+                    const uint64_t due = p->empty_ns + idle;
+                    if (idle && now >= due) { *pp = p->next; rbytes += p->heap.size; rblocks++; pool_block_free(p); continue; }
+                    if (idle && (!next || due < next)) next = due;
+                }
+                pp = &p->next;
+            }
+        }
+        if (rblocks) {
+            uint32_t sn = 0; size_t sb = 0; pool_parked_stats_locked(&sn, &sb);
+            g_pool_idle_runs++; g_pool_idle_reaped_blocks += rblocks; g_pool_idle_reaped_bytes += rbytes;
+            if (g_pool_idle_runs <= 8 || (g_pool_idle_runs & 63) == 0)
+                nvlog("vk: pool idle reaper: freed %u parked empty blocks (%zu MB) after %llu s idle; %u blocks (%zu MB) still parked; ever %llu blocks (%llu MB) in %llu run(s)",
+                      rblocks, rbytes >> 20, (unsigned long long)(idle / 1000000000ull), sn, sb >> 20,
+                      (unsigned long long)g_pool_idle_reaped_blocks, (unsigned long long)(g_pool_idle_reaped_bytes >> 20),
+                      (unsigned long long)g_pool_idle_runs);
+        }
+        if (idle && next) {
+            const uint64_t now2 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            const uint64_t wait = next > now2 ? next - now2 : 0;
+            if (wait == 0) continue;
+            struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
+            ts.tv_sec += (time_t)(wait / 1000000000ull);
+            ts.tv_nsec += (long)(wait % 1000000000ull);
+            if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+            pthread_cond_timedwait(&g_pool_idle_cv, &g_pool_lock, &ts);
+        } else {
+            pthread_cond_wait(&g_pool_idle_cv, &g_pool_lock);
+        }
+    }
+    pthread_mutex_unlock(&g_pool_lock);
+    return NULL;
+}
+static void pool_idle_reaper_start_once(void)
+{
+    pthread_t th;
+    if (pthread_create(&th, NULL, pool_idle_reaper_main, NULL) == 0) {
+        pthread_detach(th);
+        nvlog("vk: pool idle reaper: background thread started (reaps parked empty pool blocks after %llu s idle)",
+              (unsigned long long)(pool_idle_ns() / 1000000000ull));
+    }
+}
+static void pool_idle_reaper_ensure(void)
+{
+    if (!pool_retain_on() || !pool_idle_ns()) return;
+    pthread_once(&g_pool_idle_once, pool_idle_reaper_start_once);
+}
 /* Parked empty blocks are a performance cache, not a reason to spill a multisample target into system memory. Under VRAM
    pressure (an allocation failed) free every empty image-pool block so the retry has room, then let the caller retry. */
 static size_t nvmtl_pool_trim_empty_locked(void)
@@ -12017,6 +12598,50 @@ static int vpool_heap_create(size_t size, nvk_heap *out)
     g_alloc_bytes += size; g_bar1_bytes += size;
     return 0;
 }
+/* The first system-RAM buffer-pool block is sized to the request that creates it instead of the 32 MiB steady-state
+ * block. A process's first pooled buffer is usually tiny (ensure_descriptors' 256-byte descriptor dummy, or a few small
+ * app buffers): a fixed 32 MiB block makes the 387 RM allocate and map 32 MiB of system memory (measured ~77 ms in
+ * Geekbench's first pipeline) and wipes it with a host memset (~17 ms) before the first dispatch. A process that only
+ * touches a few small buffers pays 1 MiB (or 4x its first request, up to 32 MiB). NVMTL_POOL_FIRST_32M=1 restores the
+ * fixed 32 MiB first block (A/B control). */
+static size_t nvmtl_pool_first_block(size_t len)
+{
+    static int fixed = -1;
+    if (fixed < 0) {
+        const char *e = getenv("NVMTL_POOL_FIRST_32M");
+        fixed = e && e[0] == '1';
+        if (fixed) nvlog("vk: the first buffer-pool block stays %u MiB (NVMTL_POOL_FIRST_32M=1)", NVMTL_POOL_BLOCK >> 20);
+    }
+    if (fixed || len >= NVMTL_POOL_BLOCK / 4) return NVMTL_POOL_BLOCK;
+    size_t sz = len * 4;
+    if (sz < (1u << 20)) sz = 1u << 20;
+    sz = (sz + 65535u) & ~(size_t)65535u;
+    return sz > NVMTL_POOL_BLOCK ? NVMTL_POOL_BLOCK : sz;
+}
+/* Later system-RAM buffer-pool blocks grow progressively too instead of jumping straight to the fixed 32 MiB
+ * NVMTL_POOL_BLOCK. A process whose live pooled buffers outgrow the small first block (Geekbench's full run holds
+ * 15 pooled buffers in 1.66 MB when it opens the second block) previously paid the 387 RM allocate+map and host
+ * zero-fill of 32 MiB (~77 ms + ~34 ms measured) for 1.66 MB of live data. Each new block is at least 2x the largest
+ * existing block and 4x the requesting buffer, rounded to 64 KiB, capped at NVMTL_POOL_BLOCK; once a 32 MiB block
+ * exists the steady state is unchanged. NVMTL_POOL_GROW=0 restores the fixed 32 MiB later blocks (A/B control). */
+static size_t nvmtl_pool_later_block(size_t len, size_t prevmax)
+{
+    static int grow = -1;
+    if (grow < 0) {
+        const char *e = getenv("NVMTL_POOL_GROW");
+        grow = !(e && e[0] == '0');
+        if (grow) nvlog("vk: later buffer-pool blocks grow from 2x the largest block (and 4x the request) up to %u MiB (NVMTL_POOL_GROW=0 keeps %u MiB)",
+                        NVMTL_POOL_BLOCK >> 20, NVMTL_POOL_BLOCK >> 20);
+        else nvlog("vk: later buffer-pool blocks stay %u MiB (NVMTL_POOL_GROW=0)", NVMTL_POOL_BLOCK >> 20);
+    }
+    if (!grow) return NVMTL_POOL_BLOCK;
+    size_t sz = len * 4;
+    const size_t dbl = prevmax > NVMTL_POOL_BLOCK / 2 ? NVMTL_POOL_BLOCK : prevmax * 2;
+    if (dbl > sz) sz = dbl;
+    if (sz < (1u << 20)) sz = 1u << 20;
+    sz = (sz + 65535u) & ~(size_t)65535u;
+    return sz > NVMTL_POOL_BLOCK ? NVMTL_POOL_BLOCK : sz;
+}
 static int pool_buffer_create_in(int vram, size_t size, nvk_buffer *out)
 {
     size_t al = pool_align(), len = (size + al - 1) / al * al; if (!len) len = al;
@@ -12026,7 +12651,16 @@ static int pool_buffer_create_in(int vram, size_t size, nvk_buffer *out)
     for (; blk; blk = blk->next) if (pool_block_take(blk, len, &off)) { got = 1; break; }
     if (!got) {
         pool_block *nb = calloc(1, sizeof *nb);
-        if (!nb || (vram ? vpool_heap_create(NVMTL_VPOOL_BLOCK, &nb->heap) : nvmtl_vk_heap_create(NVMTL_POOL_BLOCK, 1, &nb->heap))) { free(nb); pthread_mutex_unlock(&g_pool_lock); return -1; }
+        size_t blk_sz = NVMTL_POOL_BLOCK;
+        if (!vram) {
+            if (!*head) blk_sz = nvmtl_pool_first_block(len);
+            else {
+                size_t prevmax = 0;
+                for (const pool_block *p = *head; p; p = p->next) if (p->heap.size > prevmax) prevmax = p->heap.size;
+                blk_sz = nvmtl_pool_later_block(len, prevmax);
+            }
+        }
+        if (!nb || (vram ? vpool_heap_create(NVMTL_VPOOL_BLOCK, &nb->heap) : nvmtl_vk_heap_create(blk_sz, 1, &nb->heap))) { free(nb); pthread_mutex_unlock(&g_pool_lock); return -1; }
         nb->vram = vram; nb->next = *head; *head = nb; g_pool_blocks++; if (vram) g_vpool_blocks++;
         nvmtl_vk_heap_zero(&nb->heap, vram ? "buffer pool (VRAM through BAR1)" : "buffer pool");   // mapped: a host memset, no submit under the pool lock
         nvlog("buffer pool: block #%llu mapped (%zu MiB, %s; %llu VRAM blocks, memory type %u); %llu pooled buffers live in %llu bytes of ranges",
@@ -12063,9 +12697,11 @@ static void pool_buffer_release(nvk_buffer *b)
         if (pool_retain_on()) {
             if (empties > NVMTL_POOL_KEEP && ebytes > pool_empty_cap(blk->vram)) pool_destroy_block_locked(head, blk);
             else pool_reap_idle_locked(head, blk);
+            pool_idle_reaper_ensure();
         } else if (empties > NVMTL_POOL_KEEP) {
             pool_destroy_block_locked(head, blk);
         }
+        pthread_cond_signal(&g_pool_idle_cv);   // the reaper recomputes its earliest deadline
     }
     pthread_mutex_unlock(&g_pool_lock);
     b->pool = NULL;
@@ -12262,6 +12898,7 @@ static int image_pool_bind(nvk_image *out)
                       e ? e : "unset", NVMTL_POOL_MAX >> 10, NVMTL_POOL_BLOCK >> 20, nvmtl_image_pool_cap() >> 20);
         else nvlog("vk: optimal image pool OFF (NVMTL_IMAGE_POOL=0): every optimal image of up to %u KB allocates its own VRAM", NVMTL_POOL_MAX >> 10); }
     if (!on) return -1;
+    if (t_dummy_image_bypass && !nvmtl_dummy_image_pool_on()) return -1;
     VkMemoryDedicatedRequirements dedicated = { VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS };
     VkMemoryRequirements2 requirements = { VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, &dedicated };
     VkImageMemoryRequirementsInfo2 info = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2, NULL, (VkImage)out->img };
@@ -12350,6 +12987,7 @@ static int limg_pool_on(void)
 }
 static int nvmtl_limg_pool_bind(nvk_image *out, const VkMemoryRequirements *mr, int a8, uint32_t mips, uint32_t layers, uint32_t mtl_type)
 {
+    if (t_dummy_image_bypass && !nvmtl_dummy_image_pool_on()) return -1;
     if (!out || !out->img || !mr || !limg_pool_on()) return -1;
     if (a8 || out->bw != 1 || mtl_type != 2 || layers != 1 || mips != 1) return -1;
     if (nvmtl_large_pool_bind_kind(out, mr, 5, "large image") != 0) return -1;

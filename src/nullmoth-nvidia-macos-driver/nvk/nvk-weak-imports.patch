@@ -1,0 +1,202 @@
+NVMTL: stop paying thousands of Mach-O weak-import lookups at dlopen time.
+
+Mesa's Vulkan entrypoint tables reference every entrypoint weakly so that unimplemented ones
+resolve to NULL.  On Mach-O an unresolved weak import makes dyld search every loaded image for
+the symbol during dlopen; NVK had 2964 of them, costing 400-600 ms per process that loads
+libvulkan_nouveau.dylib (a large share of the fixed startup cost of every NVK/NVMTL process and
+of the pure-Vulkan probes).  Emit weak hidden stub definitions for every entrypoint into a
+dedicated __TEXT,__vkstub section instead: real implementations elsewhere in the image override
+the weak definition, and the dispatch-table builders and the instance GetInstanceProcAddr
+direct lookups skip pointers into __vkstub, so unimplemented entrypoints still resolve to NULL
+exactly as before (vkGetInstanceProcAddr / vkGetDeviceProcAddr results are identical for every
+Vulkan entrypoint, verified by diffing an old/new enumeration of all 793 names).  Weak
+dynamically looked up imports drop from 2964 to 0 and dlopen drops from ~500-680 ms to
+~10-25 ms on the installed dylib.
+
+--- a/src/vulkan/util/vk_entrypoints_gen.py
++++ b/src/vulkan/util/vk_entrypoints_gen.py
+@@ -158,6 +158,53 @@
+ #define VK_ENTRY_USE_WEAK 1
+ #include "${header}"
+ 
++/* NVMTL: on Mach-O, unresolved weak imports make dyld search every loaded image for each entrypoint
++ * symbol at dlopen time (thousands of symbols, hundreds of milliseconds per process). Define every
++ * entrypoint weakly into one section instead; a real implementation elsewhere in the image overrides
++ * the weak definition, and the dispatch table builders skip pointers into __vkstub, so unimplemented
++ * entrypoints still resolve to NULL. */
++#if defined(__APPLE__)
++VKAPI_ATTR void VKAPI_CALL vk_entrypoint_stub(void);
++% if gen_weak:
++% for p in instance_prefixes:
++% for e in instance_entrypoints:
++% if e.guard is not None:
++#ifdef ${e.guard}
++% endif
++__attribute__((weak, visibility("hidden"), section("__TEXT,__vkstub")))
++VKAPI_ATTR ${e.return_type} VKAPI_CALL ${p}_${e.name}(${e.decl_params()}) { __builtin_trap(); }
++% if e.guard is not None:
++#endif
++% endif
++% endfor
++% endfor
++% for p in physical_device_prefixes:
++% for e in physical_device_entrypoints:
++% if e.guard is not None:
++#ifdef ${e.guard}
++% endif
++__attribute__((weak, visibility("hidden"), section("__TEXT,__vkstub")))
++VKAPI_ATTR ${e.return_type} VKAPI_CALL ${p}_${e.name}(${e.decl_params()}) { __builtin_trap(); }
++% if e.guard is not None:
++#endif
++% endif
++% endfor
++% endfor
++% for p in device_prefixes:
++% for e in device_entrypoints:
++% if e.guard is not None:
++#ifdef ${e.guard}
++% endif
++__attribute__((weak, visibility("hidden"), section("__TEXT,__vkstub")))
++VKAPI_ATTR ${e.return_type} VKAPI_CALL ${p}_${e.name}(${e.decl_params()}) { __builtin_trap(); }
++% if e.guard is not None:
++#endif
++% endif
++% endfor
++% endfor
++% endif
++#endif
++
+ /* Weak aliases for all potential implementations. These will resolve to
+  * NULL if they're not defined, which lets the resolve_entrypoint() function
+  * either pick the correct entry point.
+@@ -209,7 +256,7 @@
+     % endif
+     .${e.name} = ${p}_${e.name},
+     % if e.guard is not None:
+-#elif defined(_MSC_VER)
++#elif defined(_MSC_VER) || defined(__APPLE__)
+     .${e.name} = (PFN_vkVoidFunction)vk_entrypoint_stub,
+ #endif // ${e.guard}
+     % endif
+@@ -226,7 +273,7 @@
+     % endif
+     .${e.name} = ${tmpl_prefix}_${e.name}${v},
+     % if e.guard is not None:
+-#elif defined(_MSC_VER)
++#elif defined(_MSC_VER) || defined(__APPLE__)
+     .${e.name} = (PFN_vkVoidFunction)vk_entrypoint_stub,
+ #endif // ${e.guard}
+     % endif
+--- a/src/vulkan/util/vk_dispatch_table_gen.py
++++ b/src/vulkan/util/vk_dispatch_table_gen.py
+@@ -69,6 +69,10 @@
+ VKAPI_ATTR void VKAPI_CALL vk_entrypoint_stub(void);
+ #endif
+ 
++#if defined(__APPLE__)
++bool vk_function_is_stub(PFN_vkVoidFunction func);
++#endif
++
+ <%def name="dispatch_table(entrypoints)">
+ % for e in entrypoints:
+   % if e.alias:
+@@ -564,8 +568,60 @@
+ % endfor
+    default:
+       return false;
++   }
++}
++
++#if defined(__APPLE__)
++/* NVMTL: the entrypoint generators emit hidden weak stub definitions of every entrypoint into the
++ * __TEXT,__vkstub section so that Mach-O has no unresolved weak imports at dlopen time (each one
++ * costs a slow dyld lookup across all loaded images). Pointers into that section are stubs and must
++ * not enter a dispatch table, exactly like the MSVC alternatename stubs are skipped there. */
++#include <dlfcn.h>
++#include <mach-o/loader.h>
++#include <pthread.h>
++
++VKAPI_ATTR void VKAPI_CALL vk_entrypoint_stub(void);
++
++__attribute__((section("__TEXT,__vkstub"), used))
++VKAPI_ATTR void VKAPI_CALL vk_entrypoint_stub(void)
++{
++   UNREACHABLE("Entrypoint not implemented");
++}
++
++static uintptr_t g_vk_stub_lo, g_vk_stub_hi;
++
++static void vk_stub_range_init(void)
++{
++   Dl_info di;
++   if (!dladdr((const void *)&vk_stub_range_init, &di) || !di.dli_fbase)
++      return;
++   const struct mach_header_64 *mh = (const struct mach_header_64 *)di.dli_fbase;
++   if (mh->magic != MH_MAGIC_64)
++      return;
++   const struct load_command *lc = (const struct load_command *)(mh + 1);
++   for (uint32_t i = 0; i < mh->ncmds; i++) {
++      if (lc->cmd == LC_SEGMENT_64) {
++         const struct segment_command_64 *seg = (const struct segment_command_64 *)lc;
++         const struct section_64 *sec = (const struct section_64 *)(seg + 1);
++         for (uint32_t j = 0; j < seg->nsects; j++, sec++) {
++            if (!strncmp(sec->sectname, "__vkstub", sizeof(sec->sectname))) {
++               g_vk_stub_lo = (uintptr_t)di.dli_fbase + (uintptr_t)sec->addr;
++               g_vk_stub_hi = g_vk_stub_lo + (uintptr_t)sec->size;
++            }
++         }
++      }
++      lc = (const struct load_command *)((const char *)lc + lc->cmdsize);
+    }
++}
++
++bool vk_function_is_stub(PFN_vkVoidFunction func)
++{
++   static pthread_once_t once = PTHREAD_ONCE_INIT;
++   pthread_once(&once, vk_stub_range_init);
++   uintptr_t p = (uintptr_t)func;
++   return g_vk_stub_hi && p >= g_vk_stub_lo && p < g_vk_stub_hi;
+ }
++#endif
+ 
+ #ifdef _MSC_VER
+ VKAPI_ATTR void VKAPI_CALL vk_entrypoint_stub(void)
+@@ -612,6 +668,8 @@
+ #ifdef _MSC_VER
+             assert(entry[i] != NULL);
+             if (vk_function_is_stub(entry[i]))
++#elif defined(__APPLE__)
++            if (entry[i] == NULL || vk_function_is_stub(entry[i]))
+ #else
+             if (entry[i] == NULL)
+ #endif
+@@ -626,6 +684,8 @@
+ #ifdef _MSC_VER
+             assert(entry[i] != NULL);
+             if (disp[disp_index] == NULL && !vk_function_is_stub(entry[i]))
++#elif defined(__APPLE__)
++            if (disp[disp_index] == NULL && entry[i] != NULL && !vk_function_is_stub(entry[i]))
+ #else
+             if (disp[disp_index] == NULL)
+ #endif
+--- a/src/vulkan/runtime/vk_instance.c
++++ b/src/vulkan/runtime/vk_instance.c
+@@ -307,9 +307,18 @@
+    if (name == NULL)
+       return NULL;
+ 
++#if defined(__APPLE__)
++/* NVMTL: weak entrypoint stubs are real pointers in the table; an unimplemented entrypoint must
++ * still read as NULL here, as it did when the unresolved weak import was zero. */
+ #define LOOKUP_VK_ENTRYPOINT(entrypoint) \
++   if (strcmp(name, "vk" #entrypoint) == 0) { \
++      PFN_vkVoidFunction func = (PFN_vkVoidFunction)entrypoints->entrypoint; \
++      return func != NULL && !vk_function_is_stub(func) ? func : NULL; }
++#else
++#define LOOKUP_VK_ENTRYPOINT(entrypoint) \
+    if (strcmp(name, "vk" #entrypoint) == 0) \
+       return (PFN_vkVoidFunction)entrypoints->entrypoint
++#endif
+ 
+    LOOKUP_VK_ENTRYPOINT(EnumerateInstanceExtensionProperties);
+    LOOKUP_VK_ENTRYPOINT(EnumerateInstanceLayerProperties);

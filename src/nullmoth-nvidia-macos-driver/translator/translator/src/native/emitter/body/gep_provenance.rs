@@ -269,6 +269,10 @@ impl Emitter {
             None
         };
         let was_composed = composed.is_some();
+        // compose_followup_gep already merged the base pointer's indices into `indices` (and replaced the base with
+        // prev.root). The workgroup helpers below would merge `provenance.indices` a second time, counting the base
+        // offset twice (e.g. local_histogram[lid + i] became [2*lid + i] in MPS's image_r_histogram_local_atomics_2x2).
+        let helper_provenance = if was_composed { None } else { provenance.as_ref() };
         let previous_root_is_indexed_container = provenance
             .as_ref()
             .is_some_and(|prev| prev.root_is_indexed_container);
@@ -412,7 +416,7 @@ impl Emitter {
             base_storage,
             base_pointee.as_ref(),
             base_is_param,
-            provenance.as_ref(),
+            helper_provenance,
             &source_ty,
             &indices,
             instructions,
@@ -426,7 +430,7 @@ impl Emitter {
             base_storage,
             base_pointee.as_ref(),
             base_is_param,
-            provenance.as_ref(),
+            helper_provenance,
             &source_ty,
             &indices,
             instructions,

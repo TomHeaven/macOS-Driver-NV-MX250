@@ -1,0 +1,60 @@
+--- a/src/nouveau/compiler/nak/from_nir.rs
++++ b/src/nouveau/compiler/nak/from_nir.rs
+@@ -3567,19 +3567,45 @@
+                 };
+                 let addr = self.get_src(&srcs[0]);
+                 let uaddr = self.get_src(&srcs[1]);
+-                let pred = self.get_src(&srcs[2]);
+-                let dst = b.alloc_ssa_vec(RegFile::GPR, size_B.div_ceil(4));
++                // SM50-69 has no load returning zero on a false source predicate:
++                // guard the load with the instruction predicate (no access when
++                // false) and select zero over each destination register.
++                let pred_is_true = srcs[2]
++                    .as_load_const()
++                    .is_some_and(|lc| unsafe { lc.values()[0].b });
++                if self.sm.sm() < 70 && !pred_is_true {
++                    let cond = self.get_ssa(srcs[2].as_def())[0];
++                    let loaded = b.alloc_ssa_vec(RegFile::GPR, size_B.div_ceil(4));
++                    b.predicate(cond.into()).push_op(OpLd {
++                        dst: loaded.clone().into(),
++                        addr: addr,
++                        uniform_addr: uaddr,
++                        pred: true.into(),
++                        offset: intrin.base(),
++                        stride: OffsetStride::X1,
++                        access: access,
++                    });
++                    let mut vals = Vec::with_capacity(loaded.len());
++                    for v in loaded.iter() {
++                        vals.push(b.sel(cond.into(), (*v).into(), Src::ZERO));
++                    }
++                    let dst = SSARef::try_from(vals).unwrap();
++                    self.set_dst(&intrin.def, dst);
++                } else {
++                    let pred = self.get_src(&srcs[2]);
++                    let dst = b.alloc_ssa_vec(RegFile::GPR, size_B.div_ceil(4));
+ 
+-                b.push_op(OpLd {
+-                    dst: dst.clone().into(),
+-                    addr: addr,
+-                    uniform_addr: uaddr,
+-                    pred: pred,
+-                    offset: intrin.base(),
+-                    stride: OffsetStride::X1,
+-                    access: access,
+-                });
+-                self.set_dst(&intrin.def, dst);
++                    b.push_op(OpLd {
++                        dst: dst.clone().into(),
++                        addr: addr,
++                        uniform_addr: uaddr,
++                        pred: pred,
++                        offset: intrin.base(),
++                        stride: OffsetStride::X1,
++                        access: access,
++                    });
++                    self.set_dst(&intrin.def, dst);
++                }
+             }
+             nir_intrinsic_ldtram_nv => {
+                 let ShaderIoInfo::Fragment(io) = &mut self.info.io else {

@@ -160,9 +160,15 @@ static constexpr UInt32   kNvPtopExtraWords = sizeof(kNvPtopExtraOffsets) / size
 // (NVRMLegacy starts ~5 s before the 387 RM init): that read returned 0x2004 with
 // a GPU PRI error (0xbad0da00) and bit1 of 0x2240c still 0. Re-read the same
 // read-only registers once per second (every 4 temperature ticks, 250 ms each)
-// and republish only when something changed, for the first 10 minutes.
+// and republish only when the PTOP table/sweep/extra changed, for the first 10 minutes.
+// test172: TSENS changes every second, so comparing it republished the unchanged
+// PTOP snapshot ~1/s for 10 minutes (600 publishes, 4 OSData allocations and 4
+// setProperty calls plus 2 log lines each). TSENS is still captured in the
+// published PTOPDumpMeta, but it is excluded from the change key; a separate scan
+// budget keeps the read-only polling window at ~10 minutes.
 static constexpr unsigned kPtopRefreshTicks    = 4;
 static constexpr UInt32   kPtopRefreshMax      = 600;
+static constexpr UInt32   kPtopScanMax         = 600;   // scans at ~1 s (10 min window)
 #ifndef NMX_ACCEL   // read only by the NVIDIA build's utilisation publisher
 static constexpr uint64_t kNvUtilMaxAgeNs    = 5000000000ULL;
 #endif
@@ -408,6 +414,7 @@ public:
     bool                fPtopSkip   = false;   // BAR0 map too small/unavailable (test110)
     unsigned            fPtopTick   = 0;       // refresh cadence counter (test114)
     UInt32              fPtopRefresh = 0;      // snapshots published (test114)
+    UInt32              fPtopScans   = 0;      // register scans performed (test172)
     UInt32              fPtopWordsLast[kNvPtopWords] = {};
     UInt32              fPtopMetaLast[4] = {};
     UInt32              fPtopSweepLast[kNvPtopSweepMax] = {};
@@ -559,6 +566,21 @@ public:
         }
         return false;
     }
+    // true when the card was claimed by the legacy RM: NVRMLegacy is a client of this PCI device and NVRM never marked
+    // the device with nvrm-probe. NVRM writes nvrm-claimed and nvrm-probe="started" together before NVAccel's start
+    // handshake can pass, so a legacy claim is known as soon as the accelerator runs.
+    static bool headlessLegacyRm(IOService *pci) {
+        if (!pci || pci->getProperty("nvrm-probe")) return false;
+        bool legacy = false;
+        if (OSIterator *it = pci->getClientIterator()) {
+            while (OSObject *o = it->getNextObject()) {
+                IOService *s = OSDynamicCast(IOService, o);
+                if (s && !s->isInactive() && s->metaCast("NVRMLegacy")) { legacy = true; break; }
+            }
+            it->release();
+        }
+        return legacy;
+    }
     // true when an accelerator that names a Metal plugin sits under this PCI device (two levels covers the accelerators
     // macOS's own GPU drivers publish: the accelerator is a child of the PCI device or of its framebuffer controller)
     static bool gpuHasMetalAccelerator(IORegistryEntry *pci) {
@@ -654,8 +676,8 @@ public:
             headlessDisplayOwner(owner, sizeof owner, &other);
             const bool noDisplayHere = other && headlessNoDisplayHere();
             const bool stackPresent = noDisplayHere ? true : (other ? headlessDisplayStackPresent() : true);
-            const bool early = nvrmHeadlessEarlyExit(other, noDisplayHere, stackPresent, me->fHeadlessWaited,
-                                                     kHeadlessNoStackGraceSec);
+            const unsigned grace = nvrmHeadlessNoStackGraceSec(headlessLegacyRm(me->fPCI));
+            const bool early = nvrmHeadlessEarlyExit(other, noDisplayHere, stackPresent, me->fHeadlessWaited, grace);
             if (!early && me->fHeadlessWaited < me->fHeadlessDeadlineSec) {
                 uint64_t when = 0;
                 clock_interval_to_deadline(kHeadlessPollSec, kSecondScale, &when);
@@ -1092,13 +1114,18 @@ public:
     // Read-only snapshot of the PTOP registers the 387 GP100HAL FIFO uses to
     // enumerate engines (see kNvPtopBaseOffset) plus the devinit/env registers in
     // PTOPExtra. Runs on the temperature timer's work loop through the already-mapped
-    // BAR0, exactly like the TSENS read. Refreshed once per second and republished
-    // when it changes so the post-devinit values are captured (test114). No
-    // register is written and no RM call/escape is involved.
+    // BAR0, exactly like the TSENS read. Refreshed once per second for the first
+    // 10 minutes (kPtopScanMax scans) and republished when the PTOP table, boot0/
+    // count/sweepN, sweep or extra words change so the post-devinit values are
+    // captured (test114). TSENS is stored in PTOPDumpMeta at publish time but is not
+    // part of the change key: it moves every second, and comparing it republished an
+    // unchanged snapshot ~1/s (test172). No register is written and no RM call or
+    // escape is involved.
     void refreshPtopRegisters() {
         if (fPtopSkip || !fTempRegs || !fTempMap) return;
-        if (fPtopRefresh >= kPtopRefreshMax) return;
-        if (fPtopRefresh > 0 && (fPtopTick++ % kPtopRefreshTicks) != 0) return;
+        if (fPtopScans >= kPtopScanMax || fPtopRefresh >= kPtopRefreshMax) return;
+        if (fPtopScans > 0 && (fPtopTick++ % kPtopRefreshTicks) != 0) return;
+        fPtopScans++;
         const IOByteCount need = (IOByteCount)(kNvPtopBaseOffset + kNvPtopWords * 4);
         if (fTempMap->getLength() < need) {
             fPtopSkip = true;
@@ -1117,11 +1144,13 @@ public:
         for (UInt32 i = 0; i < kNvPtopSweepMax; i++)
             sweep[i] = i < sweepN ? fTempRegs[(kNvPtopSweepOffset / 4) + i] : 0;
         const UInt32 meta[4] = { boot0, countWord, tsens, sweepN };
+        const UInt32 metaKey[3] = { meta[0], meta[1], meta[3] };   // without TSENS (moves every second)
+        const UInt32 metaLastKey[3] = { fPtopMetaLast[0], fPtopMetaLast[1], fPtopMetaLast[3] };
         UInt32 extra[kNvPtopExtraWords];
         for (UInt32 i = 0; i < kNvPtopExtraWords; i++) extra[i] = fTempRegs[kNvPtopExtraOffsets[i] / 4];
         if (fPtopRefresh > 0 &&
             memcmp(ptop, fPtopWordsLast, sizeof ptop) == 0 &&
-            memcmp(meta, fPtopMetaLast, sizeof meta) == 0 &&
+            memcmp(metaKey, metaLastKey, sizeof metaKey) == 0 &&
             memcmp(sweep, fPtopSweepLast, sizeof sweep) == 0 &&
             memcmp(extra, fPtopExtraLast, sizeof extra) == 0)
             return;

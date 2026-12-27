@@ -74,25 +74,124 @@ int nvmtl_vk_lost(void);
 static char gXlateTag[NVMTL_SPVCACHE_TAG_MAX] = "untagged";
 // The translator build alone, without the mode suffixes (-u2, -p5, ...) gXlateTag adds: the stale-entry sweep keys on it.
 static char gXlateBuildTag[NVMTL_SPVCACHE_TAG_MAX] = "untagged";
+static NSString *nvmtl_aircache_dir(void);   // defined with the AIR cache folder below
+// The translator build tag is the SHA-256 of libnvmtl_translate.dylib (16.8 MB): hashing it costs ~120 ms of CPU in
+// every process that loads a Metal library, before its first shader can be translated. Keep the digest in a small record
+// beside the AIR cache, keyed by the file's identity (device, inode, size, mtime, ctime, flags) and a SHA-256 of the
+// file's first and last 64 KiB (the edge check of the library-key memo): a stat + edge match answers the tag in under
+// a millisecond, a changed, touched or replaced translator re-hashes, and any failure to read or validate the record
+// falls back to hashing. NVMTL_NO_XLATE_TAG_CACHE=1 restores hashing every process as an A/B control.
+typedef struct {
+    char magic[8];                             /* "NVXTAG1\0" */
+    uint32_t version, digest_len;
+    uint64_t dev, ino, size;
+    int64_t mts, mtn, cts, ctn;
+    uint32_t flags, reserved;
+    uint8_t edge[32], digest[32];
+} nvmtl_xtag_rec;
+static int nvmtl_xtag_edge_fd(int fd, uint64_t size, uint8_t out[32]) {
+    CC_SHA256_CTX h; CC_SHA256_Init(&h); CC_SHA256_Update(&h, &size, sizeof size);
+    const uint64_t e = size < 65536 ? size : 65536;
+    uint8_t buf[65536];
+    if (e) { ssize_t n = pread(fd, buf, (size_t)e, 0); if (n != (ssize_t)e) return -1; CC_SHA256_Update(&h, buf, (CC_LONG)e); }
+    { ssize_t n = pread(fd, buf, (size_t)e, (off_t)(size - e)); if (n != (ssize_t)e) return -1; CC_SHA256_Update(&h, buf, (CC_LONG)e); }
+    CC_SHA256_Final(out, &h);
+    return 0;
+}
+static int nvmtl_xtag_path(const char *path, char *out, size_t n) {
+    NSString *dir = nvmtl_aircache_dir();
+    if (!dir || !dir.length) return 0;
+    uint8_t ph[CC_SHA256_DIGEST_LENGTH]; CC_SHA256(path, (CC_LONG)strlen(path), ph);
+    NSString *p = [dir stringByAppendingPathComponent:[NSString stringWithFormat:
+        @"xt1-%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x.bin", ph[0], ph[1], ph[2], ph[3], ph[4], ph[5], ph[6], ph[7], ph[8], ph[9], ph[10], ph[11]]];
+    return [p getFileSystemRepresentation:out maxLength:n] ? 1 : 0;
+}
+static int nvmtl_xtag_write_file(const char *path, const void *data, size_t len) {
+    int f = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (f < 0) return -1;
+    const uint8_t *p = data; size_t left = len; int ok = 1;
+    while (left) {
+        ssize_t n = write(f, p, left);
+        if (n > 0) { p += n; left -= (size_t)n; continue; }
+        if (n < 0 && errno == EINTR) continue;
+        ok = 0; break;
+    }
+    if (close(f) != 0) ok = 0;
+    return ok ? 0 : -1;
+}
 static void nvmtl_translator_cache_tag(const char *path, char *tag, size_t capacity) {
+    const char *no_cache = getenv("NVMTL_NO_XLATE_TAG_CACHE");
+    const int cache_on = !(no_cache && *no_cache && *no_cache != '0');
+    const uint64_t t0 = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
     int fd = open(path, O_RDONLY | O_CLOEXEC);
-    CC_SHA256_CTX context; CC_SHA256_Init(&context);
-    BOOL complete = fd >= 0; uint8_t buffer[65536];
-    if (fd >= 0) {
-        for (;;) {
-            ssize_t n = read(fd, buffer, sizeof buffer);
-            if (n > 0) { CC_SHA256_Update(&context, buffer, (CC_LONG)n); continue; }
-            if (n == 0) break;
-            if (errno == EINTR) continue;
-            complete = NO; break;
+    struct stat st; memset(&st, 0, sizeof st);
+    const int have_stat = fd >= 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
+    uint8_t edge[32]; edge[0] = 0;
+    const int have_edge = have_stat && nvmtl_xtag_edge_fd(fd, (uint64_t)st.st_size, edge) == 0;
+    char cpath[PATH_MAX]; cpath[0] = 0;
+    if (have_edge && cache_on && nvmtl_xtag_path(path, cpath, sizeof cpath)) {
+        int cf = open(cpath, O_RDONLY | O_CLOEXEC);
+        if (cf >= 0) {
+            nvmtl_xtag_rec r; const ssize_t got = read(cf, &r, sizeof r); close(cf);
+            if (got == (ssize_t)sizeof r && !memcmp(r.magic, "NVXTAG1\0", 8) && r.version == 1 &&
+                r.digest_len == CC_SHA256_DIGEST_LENGTH && r.dev == (uint64_t)st.st_dev && r.ino == (uint64_t)st.st_ino &&
+                r.size == (uint64_t)st.st_size && r.mts == (int64_t)st.st_mtimespec.tv_sec && r.mtn == (int64_t)st.st_mtimespec.tv_nsec &&
+                r.cts == (int64_t)st.st_ctimespec.tv_sec && r.ctn == (int64_t)st.st_ctimespec.tv_nsec &&
+                r.flags == (uint32_t)st.st_flags && !memcmp(r.edge, edge, sizeof edge)) {
+                char hex[2 * CC_SHA256_DIGEST_LENGTH + 1];
+                for (size_t i = 0; i < CC_SHA256_DIGEST_LENGTH; ++i) snprintf(hex + 2*i, 3, "%02x", r.digest[i]);
+                snprintf(tag, capacity, "sha256-%s", hex);
+                if (fd >= 0) close(fd);
+                nvlog("translator cache: build tag from cached digest (stat+edge match, %llu B translator not re-hashed, %.2f ms)",
+                      (unsigned long long)st.st_size, (double)(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - t0) / 1e6);
+                return;
+            }
         }
+    }
+    CC_SHA256_CTX context; CC_SHA256_Init(&context);
+    uint8_t digest[CC_SHA256_DIGEST_LENGTH]; BOOL complete = NO;
+    if (fd >= 0) {
+        if (lseek(fd, 0, SEEK_SET) >= 0) {
+            complete = YES; uint8_t buffer[65536];
+            for (;;) {
+                ssize_t n = read(fd, buffer, sizeof buffer);
+                if (n > 0) { CC_SHA256_Update(&context, buffer, (CC_LONG)n); continue; }
+                if (n == 0) break;
+                if (errno == EINTR) continue;
+                complete = NO; break;
+            }
+        }
+        if (complete) CC_SHA256_Final(digest, &context);
         close(fd);
     }
+    const double ms = (double)(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - t0) / 1e6;
     if (complete) {
-        uint8_t digest[CC_SHA256_DIGEST_LENGTH]; CC_SHA256_Final(digest, &context);
         char hex[2 * CC_SHA256_DIGEST_LENGTH + 1];
         for (size_t i = 0; i < sizeof digest; ++i) snprintf(hex + 2*i, 3, "%02x", digest[i]);
         snprintf(tag, capacity, "sha256-%s", hex);
+        const char *why = NULL;
+        if (!cache_on) why = "NVMTL_NO_XLATE_TAG_CACHE";
+        else if (!have_stat || !have_edge) why = "translator file not stat-able as a regular file";
+        else if (!cpath[0]) why = "no cache folder";
+        else {
+            nvmtl_xtag_rec r; memset(&r, 0, sizeof r);
+            memcpy(r.magic, "NVXTAG1\0", 8); r.version = 1; r.digest_len = CC_SHA256_DIGEST_LENGTH;
+            r.dev = (uint64_t)st.st_dev; r.ino = (uint64_t)st.st_ino; r.size = (uint64_t)st.st_size;
+            r.mts = (int64_t)st.st_mtimespec.tv_sec; r.mtn = (int64_t)st.st_mtimespec.tv_nsec;
+            r.cts = (int64_t)st.st_ctimespec.tv_sec; r.ctn = (int64_t)st.st_ctimespec.tv_nsec;
+            r.flags = (uint32_t)st.st_flags; memcpy(r.edge, edge, sizeof edge); memcpy(r.digest, digest, sizeof digest);
+            [[NSFileManager defaultManager] createDirectoryAtPath:nvmtl_aircache_dir() withIntermediateDirectories:YES attributes:nil error:nil];
+            char tmp[PATH_MAX];
+            const int tn = snprintf(tmp, sizeof tmp, "%s.%d.tmp", cpath, (int)getpid());
+            if (tn > 0 && (size_t)tn < sizeof tmp && nvmtl_xtag_write_file(tmp, &r, sizeof r) == 0 && rename(tmp, cpath) == 0) why = NULL;
+            else { unlink(tmp); why = "digest cache could not be written"; }
+        }
+        if (why)
+            nvlog("translator cache: build tag computed (%llu B hashed in %.2f ms) - digest not cached: %s",
+                  (unsigned long long)st.st_size, ms, why);
+        else
+            nvlog("translator cache: build tag computed (%llu B hashed in %.2f ms) - digest cached",
+                  (unsigned long long)st.st_size, ms);
     } else {
         snprintf(tag, capacity, "private-%d-%llx", getpid(),
                  (unsigned long long)clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW));
@@ -2470,9 +2569,12 @@ NSUInteger nvmtl_air_max_tg(NVMTLFunction *fn)
     NSString *ll = fn ? fn->_air : nil, *fname = fn ? fn->_fname : nil;
     if (!ll.length || !fname.length) return 0;
     // The scan walks the whole module; a pipeline state is made for the same function on every VideoToolbox transfer,
-    // so the answer is kept on the module text by function name.
+    // so the answer is kept on the module text by function name. Any immutable text nvmtl_air_to_text made carries
+    // associated state (NVMTL_AIR_TEXT_MIN_CACHED, 256 chars); the old 4096 floor made every small module - the
+    // upload kernels' AIR is often ~1-3 KB - rescan its text with CFStringFind on every pipeline create (sampled:
+    // nvmtl_air_max_tg was the top frame of a compute pipeline cache hit, ~30 us of its 34 us in a tight loop).
     NSMutableDictionary *memo = nil;
-    if (ll.length >= 4096 && objc_getAssociatedObject(ll, NVMTL_AIRTEXT_KEY)) @synchronized (ll) {
+    if (nvmtl_air_text_cacheable(ll)) @synchronized (ll) {
         memo = objc_getAssociatedObject(ll, NVMTL_AIRTG_KEY);
         if (!memo) { memo = [NSMutableDictionary new]; objc_setAssociatedObject(ll, NVMTL_AIRTG_KEY, memo, OBJC_ASSOCIATION_RETAIN); }
         NSNumber *known = memo[fname];

@@ -1,0 +1,170 @@
+--- a/src/nouveau/compiler/nak/legalize.rs
++++ b/src/nouveau/compiler/nak/legalize.rs
+@@ -691,7 +691,62 @@
+ // NVMTL_NAK_NOIMMHOIST=1 is the same-binary negative control (the per-iteration mov must come back).
+ const IMM_HOIST_MAX: usize = 4;
+ 
+-fn hoist_loop_imm_copies(f: &mut Function) {
++fn imm_copy_key(
++    instr: &Instr,
++    vec_used: &FxHashSet<SSAValue>,
++) -> Option<(u32, SSAValue)> {
++    let Op::Copy(op) = &instr.op else {
++        return None;
++    };
++    let (Dst::SSA(d), SrcRef::Imm32(u)) = (&op.dst, &op.src.src_ref) else {
++        return None;
++    };
++    if d.comps() == 1
++        && op.src.is_unmodified()
++        && instr.pred.is_true()
++        && d[0].file() == RegFile::GPR
++        && !vec_used.contains(&d[0])
++    {
++        Some((*u, d[0]))
++    } else {
++        None
++    }
++}
++
++#[allow(clippy::too_many_arguments)]
++fn hoist_imm_in_block(
++    f: &mut Function,
++    bi: usize,
++    h: usize,
++    p: usize,
++    vec_used: &FxHashSet<SSAValue>,
++    hoisted: &mut FxHashMap<(usize, u32), SSAValue>,
++    per_loop: &mut FxHashMap<usize, usize>,
++    moves: &mut Vec<(usize, Instr)>,
++    remap: &mut FxHashMap<SSAValue, SSAValue>,
++) {
++    let old = std::mem::take(&mut f.blocks[bi].instrs);
++    let mut keep = Vec::with_capacity(old.len());
++    for instr in old {
++        if let Some((u, dv)) = imm_copy_key(&instr, vec_used) {
++            if let Some(&hv) = hoisted.get(&(h, u)) {
++                remap.insert(dv, hv);
++                continue;
++            }
++            let n = per_loop.entry(h).or_insert(0);
++            if *n < IMM_HOIST_MAX {
++                *n += 1;
++                hoisted.insert((h, u), dv);
++                moves.push((p, instr));
++                continue;
++            }
++        }
++        keep.push(instr);
++    }
++    f.blocks[bi].instrs = keep;
++}
++
++fn hoist_loop_imm_copies(f: &mut Function, allow_cond: bool) {
+     if std::env::var_os("NVMTL_NAK_NOIMMHOIST").is_some() || !f.blocks.has_loop() {
+         return;
+     }
+@@ -730,40 +785,61 @@
+         if !every_iter {
+             continue;
+         }
+-        let old = std::mem::take(&mut f.blocks[bi].instrs);
+-        let mut keep = Vec::with_capacity(old.len());
+-        for instr in old {
+-            let mut key = None;
+-            if let Op::Copy(op) = &instr.op {
+-                if let (Dst::SSA(d), SrcRef::Imm32(u)) =
+-                    (&op.dst, &op.src.src_ref)
+-                {
+-                    if d.comps() == 1
+-                        && op.src.is_unmodified()
+-                        && instr.pred.is_true()
+-                        && d[0].file() == RegFile::GPR
+-                        && !vec_used.contains(&d[0])
+-                    {
+-                        key = Some((*u, d[0]));
+-                    }
+-                }
++        hoist_imm_in_block(
++            f, bi, h, p, &vec_used, &mut hoisted, &mut per_loop,
++            &mut moves, &mut remap,
++        );
++    }
++    // NVMTL test130: SM50-69 compute kernels also rematerialize immediates inside conditional blocks of a loop
++    // (e.g. GB Particle's per-interaction force block: 3 mov-imm per inner iteration). A pure Imm32 copy is
++    // loop-invariant there too; hoist from the single block per loop that has at least 2 eligible copies, shared
++    // with the strict budget above. One block per loop bounds the added live registers, which keeps the v2
++    // relooper regression (many per-state constants) out.
++    if allow_cond {
++        let mut best: FxHashMap<usize, (usize, usize)> = Default::default();
++        for bi in 0..f.blocks.len() {
++            let Some(h) = f.blocks.loop_header_index(bi) else {
++                continue;
++            };
++            if f.blocks.dom_parent_index(h).is_none() {
++                continue;
+             }
+-            if let Some((u, dv)) = key {
+-                if let Some(&hv) = hoisted.get(&(h, u)) {
+-                    remap.insert(dv, hv);
++            let every_iter = f.blocks.pred_indices(h).iter().all(|&l| {
++                !f.blocks.dominates(h, l) || f.blocks.dominates(bi, l)
++            });
++            if every_iter {
++                continue;
++            }
++            let cnt = f.blocks[bi]
++                .instrs
++                .iter()
++                .filter(|i| imm_copy_key(i, &vec_used).is_some())
++                .count();
++            if cnt < 2 {
++                continue;
++            }
++            let e = best.entry(h).or_insert((0, bi));
++            if cnt > e.0 {
++                *e = (cnt, bi);
++            }
++        }
++        if !best.is_empty() {
++            let mut offered: FxHashSet<usize> = Default::default();
++            for bi in 0..f.blocks.len() {
++                let Some(h) = f.blocks.loop_header_index(bi) else {
+                     continue;
++                };
++                if best.contains_key(&h) && offered.insert(h) {
++                    let target = best[&h].1;
++                    if let Some(p) = f.blocks.dom_parent_index(h) {
++                        hoist_imm_in_block(
++                            f, target, h, p, &vec_used, &mut hoisted,
++                            &mut per_loop, &mut moves, &mut remap,
++                        );
++                    }
+                 }
+-                let n = per_loop.entry(h).or_insert(0);
+-                if *n < IMM_HOIST_MAX {
+-                    *n += 1;
+-                    hoisted.insert((h, u), dv);
+-                    moves.push((p, instr));
+-                    continue;
+-                }
+             }
+-            keep.push(instr);
+         }
+-        f.blocks[bi].instrs = keep;
+     }
+     for (p, instr) in moves {
+         // Before the block's tail: its branch and the PhiSrcs that must stay next to it.
+@@ -833,7 +909,11 @@
+                 b.instrs = instrs;
+             }
+             cse_block_imm_copies(f);
+-            hoist_loop_imm_copies(f);
++            hoist_loop_imm_copies(
++                f,
++                sm.sm() < 70
++                    && matches!(self.info.stage, ShaderStageInfo::Compute(_)),
++            );
+         }
+     }
+ }

@@ -1,0 +1,48 @@
+--- a/src/nouveau/vulkan/nvk_heap.c
++++ b/src/nouveau/vulkan/nvk_heap.c
+@@ -13,14 +13,44 @@
+ #include "nv_push.h"
+ #include "nv_push_cl90b5.h"
+ 
++#include <stdio.h>
++#include <stdlib.h>
++
++/* NVMTL: the legacy 387 RM's NV50_MEMORY_VIRTUAL allocator costs time proportional to the VA range
++ * size, at alloc and again at free, so the 4 GiB contiguous reservation of the pre-Volta shader heap
++ * dominates VkCreateDevice/VkDestroyDevice. NVK_SHADER_HEAP_MB sets the reservation in MiB (a power of
++ * two in 1..4096; 4096 restores the old 4 GiB arena). */
++static uint64_t
++nvk_shader_heap_max_B(void)
++{
++   static uint64_t size_B;
++   if (size_B)
++      return size_B;
++   unsigned mb = 256;
++   const char *env = getenv("NVK_SHADER_HEAP_MB");
++   if (env && env[0]) {
++      char *end = NULL;
++      unsigned long v = strtoul(env, &end, 10);
++      if (end && *end == '\0' && v >= 1 && v <= 4096 && (v & (v - 1)) == 0)
++         mb = (unsigned)v;
++      else
++         fprintf(stderr, "nvk: NVK_SHADER_HEAP_MB=%s ignored (want a power of two in 1..4096)\n", env);
++   }
++   fprintf(stderr, "nvk: shader heap VA reservation %u MiB (NVK_SHADER_HEAP_MB=%u; 4096 restores the 4 GiB arena)\n",
++           mb, mb);
++   size_B = (uint64_t)mb << 20;
++   return size_B;
++}
++
+ VkResult
+ nvk_heap_init(struct nvk_device *dev, struct nvk_heap *heap,
+               enum nvkmd_mem_flags mem_flags,
+               enum nvkmd_mem_map_flags map_flags,
+               uint32_t overalloc, bool contiguous)
+ {
++   const uint64_t max_size_B = contiguous ? nvk_shader_heap_max_B() : NVK_MEM_ARENA_MAX_SIZE;
+    VkResult result = nvk_mem_arena_init(dev, &heap->arena, mem_flags, map_flags,
+-                                        contiguous, NVK_MEM_ARENA_MAX_SIZE);
++                                        contiguous, max_size_B);
+    if (result != VK_SUCCESS)
+       return result;
+ 

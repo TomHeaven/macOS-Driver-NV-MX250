@@ -39,6 +39,8 @@ int main() {
     CHECK("a legacy build without NVRM/NVRMDisplay/NVRMFB waits only the grace",
           !nvrmHeadlessEarlyExit(true, false, false, 4, 6) && nvrmHeadlessEarlyExit(true, false, false, 6, 6));
     CHECK("a legacy build still waits for the grace even when no display stack exists", !nvrmHeadlessEarlyExit(true, false, false, 2, 6));
+    CHECK("the legacy RM shortens the no-display-stack grace to one 2 s poll", nvrmHeadlessNoStackGraceSec(true) == 2 && nvrmHeadlessEarlyExit(true, false, false, 2, nvrmHeadlessNoStackGraceSec(true)));
+    CHECK("a non-legacy build keeps the 6 s no-display-stack grace", nvrmHeadlessNoStackGraceSec(false) == 6 && !nvrmHeadlessEarlyExit(true, false, false, 2, nvrmHeadlessNoStackGraceSec(false)));
     CHECK("unplaced BAR1 waits 100 s by default", nvrmAutoGoSettleMs(false, false, false, 0) == 100000);
     CHECK("placed BAR1 on Turing waits 10 s, on others 0.5 s", nvrmAutoGoSettleMs(true, true, false, 0) == 10000 && nvrmAutoGoSettleMs(true, false, false, 0) == 500);
     CHECK("nvrmsettle=10000 overrides the 100 s default on an unplaced BAR1", nvrmAutoGoSettleMs(false, false, true, 10000) == 10000);
@@ -84,6 +86,8 @@ arm("NVAccel places the headless deadline after the published settle delay", "nv
 arm("NVAccel no longer compares against the fixed 60 s constant", "me->fHeadlessWaited < kHeadlessDeadlineSec" not in accel)
 arm("NVAccel uses the shared headless early-exit policy", "nvrmHeadlessEarlyExit(" in accel)
 arm("NVAccel handles a build with no NVRM/NVRMDisplay/NVRMFB display stack", "headlessDisplayStackPresent" in accel and "kHeadlessNoStackGraceSec" in accel)
+arm("NVAccel detects the legacy NVRMLegacy RM claim (no nvrm-probe) to shorten the grace",
+    "headlessLegacyRm" in accel and '"nvrm-probe"' in accel and "nvrmHeadlessNoStackGraceSec(" in accel)
 arm("NVRM publishes its settle delay on the PCI device for NVAccel", 'fPCI->setProperty("nvrm-autogo-settle-ms"' in nvrm)
 arm("NVRM takes its settle delay from the policy (nvrmsettle override included)", "nvrmAutoGoSettleMs(" in nvrm)
 arm("auto-go stops waiting for heads when no connector carries a display", "nvrmNoDisplayAnywhere()" in nvrm and "not waiting for heads" in nvrm)

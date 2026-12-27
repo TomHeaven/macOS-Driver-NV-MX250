@@ -38,6 +38,7 @@ mod psb;
 mod ptr_phi_load;
 mod ptr_table_offsets;
 mod psb_value_select;
+pub(crate) mod prune;
 pub(crate) mod ray_intersection;
 mod reloop_nest;
 mod relooper;
@@ -58,6 +59,8 @@ use crate::spirv_module::Instruction;
 use crate::spirv_module::Module;
 use crate::spirv_module::Operand;
 pub(crate) fn lower_air_text(san_ll: &str) -> std::borrow::Cow<'_, str> {
+    let pruned = prune::prune_unreachable_air(san_ll);
+    let san_ll = pruned.as_deref().unwrap_or(san_ll);
     // first: older toolchains write a constexpr sampler as an integer in the call, which reflection and the sampler pass
     // only know in the metadata form
     let san_ll = sampler_table::lower_global_sampler_tables(san_ll);
@@ -126,6 +129,7 @@ fn lower_air_text_rest_inner(san_ll: &str) -> std::borrow::Cow<'_, str> {
 }
 
 pub(crate) fn lower_air_text_owned(san_ll: String) -> String {
+    let san_ll = prune::prune_unreachable_air(&san_ll).unwrap_or(san_ll);
     let san_ll = match sampler_table::lower_global_sampler_tables(&san_ll) {
         std::borrow::Cow::Borrowed(_) => san_ll,
         std::borrow::Cow::Owned(lowered) => lowered,
@@ -268,6 +272,10 @@ pub(crate) fn requires_device_address_model_for_source(
 /// See inline::inline_and_forward_object_fields: the retry form of a module that failed as written.
 pub(crate) fn inline_and_forward_object_fields(san_ll: &str) -> Option<String> {
     inline::inline_and_forward_object_fields(san_ll)
+}
+
+pub(crate) fn prune_unreachable_air(san_ll: &str) -> Option<String> {
+    prune::prune_unreachable_air(san_ll)
 }
 
 /// See stencil_export: a fragment stencil export lowered to a per-bit discard the driver replays.

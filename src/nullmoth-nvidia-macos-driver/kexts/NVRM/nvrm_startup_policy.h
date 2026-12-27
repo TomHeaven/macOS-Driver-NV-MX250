@@ -45,6 +45,15 @@ static inline bool nvrmHeadlessEarlyExit(bool otherGpuDesktop, bool noDisplayOnA
     return !displayStackPresent && waitedSec >= noStackGraceSec;
 }
 
+// No-display-stack grace before MetalPluginName is restored on a build without NVRM/NVRMDisplay/NVRMFB. NVAccel only
+// starts after nvrm-claimed is set, and NVRM marks the same PCI device with nvrm-probe="started" while NVRMLegacy does
+// not. Once the legacy RM is known to have claimed the card no display stack kext can appear, so one 2 s poll suffices;
+// every other build keeps the 6 s grace in case NVRM is still coming up.
+static inline unsigned nvrmHeadlessNoStackGraceSec(bool legacyRm)
+{
+    return legacyRm ? 2u : 6u;
+}
+
 // Settle delay before auto-go brings the display up. nvrmsettle (milliseconds) overrides the default when present.
 static inline unsigned nvrmAutoGoSettleMs(bool bar1Placed, bool turing, bool haveArg, unsigned argMs)
 {

@@ -38,7 +38,7 @@ static inline void nvmtl_buf_settle(NVMTLBuffer *b) {
     if (!__atomic_load_n(&b->_zshadow, __ATOMIC_ACQUIRE)) return;
     int owed = 1;
     if (__atomic_compare_exchange_n(&b->_zshadow, &owed, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-        if (b->_shadow.map) memset(b->_shadow.map, 0, b->_shadow.size);
+        if (b->_shadow.map) nvmtl_host_zero(b->_shadow.map, b->_shadow.size);
         __atomic_store_n(&b->_zshadow, 0, __ATOMIC_RELEASE); return; }
     while (__atomic_load_n(&b->_zshadow, __ATOMIC_ACQUIRE) == 2) sched_yield();
 }
@@ -208,6 +208,11 @@ extern id gNVMTLMainDevice;
 @interface NVMTLComputePipelineState : NSObject <MTLComputePipelineState> { @public nvk_pipeline _p; NVMTLFunction *_function; NSMutableDictionary *_samplerVariants;
     BOOL _icb;
 } @end
+/* Threadgroup memory lengths of one compute encoder or one indirect compute command: bytes per index 0..31 (the
+ * translator sizes 32 windows), n = the number of nonzero entries. A plain array: WAS an NSMutableDictionary keyed by
+ * @(i).stringValue, whose three NSNumber/NSString allocations per setThreadgroupMemoryLength cost ~12 us a call under
+ * Geekbench's encoder pattern (15796 calls, 124 ms). */
+typedef struct { uint32_t lens[32]; uint32_t n; } nvmtl_tgmem;
 @interface NVMTLIndirectCommand : NSObject <MTLIndirectRenderCommand, MTLIndirectComputeCommand> {
   @public id _ps; NSMutableArray *_vbufs; NSMutableArray *_fbufs;
   MTLPrimitiveType _type; NSUInteger _start, _count, _instances, _baseInstance;
@@ -218,7 +223,8 @@ extern id gNVMTLMainDevice;
   MTLTriangleFillMode _fill; BOOL _hasFill;
   MTLDepthClipMode _clip; BOOL _hasClip;
   id _ds; float _bias, _slope, _clamp; BOOL _hasBias;
-  id _cps; NSMutableArray *_kbufs; MTLSize _grid, _tg; BOOL _isCompute;
+  id _cps; NSMutableArray *_kbufs; MTLSize _grid, _tg, _threads; BOOL _isCompute, _useThreads;
+  nvmtl_tgmem _tgl;
 } @end
 @interface NVMTLIndirectCommandBuffer : NSObject <MTLIndirectCommandBuffer> {
   @public NSMutableArray<NVMTLIndirectCommand *> *_cmds; id<MTLDevice> _dev; NSString *_label;
@@ -234,7 +240,7 @@ int nvmtl_gpu_icb_on(void);
 #endif
 @interface NVMTLComputeCommandEncoder : NSObject <MTLComputeCommandEncoder> {
   @public NVMTLCommandBuffer *_cb; NVMTLComputePipelineState *_ps; NSMutableArray *_scratch; NSMutableDictionary *_samplers;
-  NSMutableDictionary *_tgLen;
+  nvmtl_tgmem _tg;
   // The binding table, by Metal buffer index: the buffer, its offset and, for setBytes, the inline length and base.
   // Plain arrays: WAS an NSMutableDictionary of NSArrays, three allocations on every setBuffer (a large part of the
   // ~2.5 us of host time per dispatch against Apple's ~0.3 us). _baN: 0 unbound, 2 = buffer+offset, 4 = setBytes form.

@@ -1,0 +1,155 @@
+JOB_ID="test160"
+JOB_MODE="custom"
+JOB_BUILD='set -e
+R=src/nullmoth-nvidia-macos-driver/translator/translator/src/native/emitter/body/reinterpret_pointer.rs
+test -f "$R"
+grep -qF "A generic pointer field of a struct that lives in Function memory is a 64-bit device address" "$R"
+grep -qF "matches!(pointee, LlType::Int(64) | LlType::Ptr(0))" "$R"
+grep -qF "!self.local_pointer_fields.contains_key(&key)" "$R"
+T=src/nullmoth-nvidia-macos-driver/translator/translator/src/native/tests/buffers.rs
+grep -qF "fn native_helper_generic_pointer_field_load_reads_the_stored_address()" "$T"
+grep -qF "the pointer field must be loaded as a 64-bit address" "$T"
+grep -qF "mpsgraph_matmul_f32" scripts/mps_corpus_probe.m
+grep -qF "mpsgraph_fft_f32" scripts/mps_corpus_probe.m
+grep -qF "MetalPerformanceShadersGraph" scripts/mps_corpus_probe.m
+grep -qF "pass=37 fail=0" scripts/mps_corpus_test.sh
+grep -qF "ndArrayFFTRadix16" scripts/mps_corpus_test.sh
+grep -qF "mpsgraph_fft_f32" scripts/mps_corpus_test.sh
+test -f src/nullmoth-nvidia-macos-driver/translator/translator/src/native/prune.rs
+! test -e src/nullmoth-nvidia-macos-driver/translator/translator/examples/validate_spv.rs
+STAGE="$STAGE" bash scripts/build_nvmtl_plugin_auto.sh
+STAGE="$STAGE" bash scripts/build_xlate_auto.sh
+B="$STAGE/plugin/NVMTLDriver.bundle"
+M="$B/Contents/MacOS/NVMTLDriver"
+X="$B/Contents/MacOS/libnvmtl_translate.dylib"
+codesign --verify --deep --strict "$B"
+[ "$(lipo -archs "$M")" = "x86_64" ] && [ "$(lipo -archs "$X")" = "x86_64" ]
+echo "b1d5a196cdbc27da9d20b3ddc9befa703c15e99825c3ae28ec8323a97625d3ed  $M" | shasum -a 256 -c -
+echo "68a1b8dc7e03e4e0fcce48ac7f230af658251ae4e1db98968bb4a2e44edef7a7  $X" | shasum -a 256 -c -
+T2="$ROOT/tmp/test160_build_strings.txt"
+strings -a "$M" > "$T2"
+grep -q "NVMTL_FLAVOR=release" "$T2"
+! grep -q "NVMTL_FLAVOR=dev" "$T2"
+grep -q "Microsoft PowerPoint" "$T2"
+! grep -q "nvmtl-dump-request" "$T2" && ! grep -q "nvmtl-trace-request" "$T2" && ! grep -q "nvmtl-noseed" "$T2"
+[ ! -s "$ROOT/tmp/nvmtl-build/out/build.err" ]
+[ ! -s "$ROOT/tmp/translator_wrapper_build.log" ] || ! grep -q "warning:" "$ROOT/tmp/translator_wrapper_build.log"
+ls -l "$M" "$X"
+shasum -a 256 "$M" "$X"
+cat "$STAGE/plugin/NVMTLDriver.sha256" "$STAGE/plugin/libnvmtl_translate.sha256"'
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=1
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0
+xcrun clang -arch x86_64 -O2 -o tmp/test160_xlate_fc tmp/test157_diag/xlate_fc.c || rc=1
+if [ -x tmp/test160_xlate_fc ]; then
+  codesign -s - -f tmp/test160_xlate_fc >/dev/null 2>&1 || true
+  XL=/Library/GPUBundles/NVMTLDriver.bundle/Contents/MacOS/libnvmtl_translate.dylib
+  o=$(auto/bin/run_timeout.py 60 tmp/test160_xlate_fc "$XL" tmp/test160_diag/fft_linked.ll tmp/test160_diag/fft_fc.txt tmp/test160_fft.spv 2>&1) || rc=1
+  echo "offline fft: $o"
+  echo "$o" | grep -q "^OK " || { echo "FAIL: offline fft translate ($o)"; rc=1; }
+  first=$(printf "%s\n" "$o" | head -1)
+  read -r tag ms msunit bytes bunit <<< "$first"
+  msi=${ms%.*}
+  [ -n "$msi" ] && [ "$msi" -le 15000 ] || { echo "FAIL: offline fft slow ($ms ms)"; rc=1; }
+  [ "$bytes" = "80440" ] || { echo "FAIL: offline fft size $bytes"; rc=1; }
+  h=$(shasum -a 256 tmp/test160_fft.spv 2>/dev/null | cut -d" " -f1)
+  [ "$h" = "7d25ae06e3327899ad4eee24e144c22954333887c29e2be50588fe993d08f968" ] || { echo "FAIL: offline fft sha $h"; rc=1; }
+  o=$(auto/bin/run_timeout.py 60 tmp/test160_xlate_fc "$XL" tmp/test158_diag/fcdump/fc-5997-0.ll tmp/test158_diag/fcdump/fc-5997-0.txt tmp/test160_copy.spv 2>&1) || rc=1
+  echo "offline copy: $o"
+  echo "$o" | grep -q "^OK " || { echo "FAIL: offline copy translate"; rc=1; }
+  first=$(printf "%s\n" "$o" | head -1)
+  read -r tag ms msunit bytes bunit <<< "$first"
+  msi=${ms%.*}
+  [ -n "$msi" ] && [ "$msi" -le 8000 ] || { echo "FAIL: offline copy slow ($ms ms)"; rc=1; }
+  [ "$bytes" = "36704" ] || { echo "FAIL: offline copy size $bytes"; rc=1; }
+  h=$(shasum -a 256 tmp/test160_copy.spv 2>/dev/null | cut -d" " -f1)
+  [ "$h" = "89e76fb6b358314e0c90f260025bfec2fc6119aa50409a9caf3846c3b5244bbe" ] || { echo "FAIL: offline copy sha $h"; rc=1; }
+  o=$(auto/bin/run_timeout.py 60 tmp/test160_xlate_fc "$XL" tmp/test157_diag/air1/fc-4363-0.ll tmp/test157_diag/air1/fc-4363-0.txt tmp/test160_matmul.spv 2>&1) || rc=1
+  echo "offline matmul: $o"
+  echo "$o" | grep -q "^OK " || { echo "FAIL: offline matmul translate"; rc=1; }
+  first=$(printf "%s\n" "$o" | head -1)
+  read -r tag ms msunit bytes bunit <<< "$first"
+  msi=${ms%.*}
+  [ -n "$msi" ] && [ "$msi" -le 8000 ] || { echo "FAIL: offline matmul slow ($ms ms)"; rc=1; }
+  [ "$bytes" = "34916" ] || { echo "FAIL: offline matmul size $bytes"; rc=1; }
+  h=$(shasum -a 256 tmp/test160_matmul.spv 2>/dev/null | cut -d" " -f1)
+  [ "$h" = "7b084445d8d103e87d206b8dd3f0886dd4230832634cfbee6ed1dddd386ab0cf" ] || { echo "FAIL: offline matmul sha $h"; rc=1; }
+  check_synth() {
+    name=$1
+    sha=$2
+    out=$(auto/bin/run_timeout.py 30 tmp/test160_xlate_fc "$XL" "tmp/test159_diag/synth/$name.ll" tmp/test159_diag/synth/empty_fc.txt "tmp/test160_${name}.spv" 2>&1) || { echo "FAIL: synth $name rc"; rc=1; return; }
+    echo "$out" | grep -q "^OK " || { echo "FAIL: synth $name translate: $out"; rc=1; return; }
+    h=$(shasum -a 256 "tmp/test160_${name}.spv" 2>/dev/null | cut -d" " -f1)
+    [ "$h" = "$sha" ] || { echo "FAIL: synth $name sha $h"; rc=1; }
+  }
+  check_synth branch 1a717c5784dd169f21f6126a1a7493af9b41eb9f614e33089aed465d93d777da
+  check_synth static_init 7d4d637865a778f98cfda718e6e25b2ee54a193b1cebe11674deef682864824f
+  check_synth entry_phi a6626e9f2a1292c8cef9ca382ceeff8117a77721b9209c37939787a072270ac9
+  out=$(auto/bin/run_timeout.py 30 tmp/test160_xlate_fc "$XL" tmp/test159_diag/synth/switch_phi.ll tmp/test159_diag/synth/empty_fc.txt tmp/test160_switch_phi.spv 2>&1) || rc=1
+  echo "synth switch_phi: $out"
+  echo "$out" | grep -q "^OK .* 572 B" || { echo "FAIL: synth switch_phi expected 572 B: $out"; rc=1; }
+else
+  rc=1
+fi
+t0=$(date +%s)
+bash scripts/mps_corpus_test.sh || rc=1
+t1=$(date +%s)
+dt=$((t1 - t0))
+echo "mps_corpus_test seconds=$dt"
+[ "$dt" -le 330 ] || { echo "FAIL: mps_corpus_test cold/warm too slow ($dt s)"; rc=1; }
+grep -q "CASE mpsgraph_matmul_f32 status=PASS " tmp/mps_corpus_test/default.out || { echo "FAIL: default missing mpsgraph_matmul_f32 PASS"; rc=1; }
+grep -q "CASE mpsgraph_fft_f32 status=PASS " tmp/mps_corpus_test/default.out || { echo "FAIL: default missing mpsgraph_fft_f32 PASS"; rc=1; }
+grep -q "CASE mpsgraph_fft_f32 status=PASS " tmp/mps_corpus_test/quiet.out || { echo "FAIL: quiet missing mpsgraph_fft_f32 PASS"; rc=1; }
+bash scripts/metal3_features_test.sh || rc=1
+bash scripts/face_detection_test.sh || rc=1
+bash scripts/msaa_sysmem_fault_test.sh || rc=1
+bash scripts/status_docs_test.sh || rc=1
+bash scripts/core_regression_test.sh || rc=1
+bash scripts/metal_perf_bench.sh --devices 1,0 --repeat 3 --settle 10 --tag test160_repeat3 || rc=1
+/usr/bin/python3 -c "import json,sys,statistics
+d=json.load(open(sys.argv[1])); a=d[\"aggregate\"]
+assert len(d[\"runs\"][\"1\"])==3 and len(d[\"runs\"][\"0\"])==3, {k:len(v) for k,v in d[\"runs\"].items()}
+assert a[\"1\"][\"valid\"]==1 and a[\"0\"][\"valid\"]==1
+assert len(a[\"1\"][\"workloads\"])==8 and all(w[\"valid\"]==1 for w in a[\"1\"][\"workloads\"])
+assert len(a[\"0\"][\"workloads\"])==8 and all(w[\"valid\"]==1 for w in a[\"0\"][\"workloads\"])
+assert a[\"1\"][\"score\"]>=27000, a[\"1\"][\"score\"]
+e1=[float(r[\"elapsed_s\"]) for r in d[\"runs\"][\"1\"]]; e0=[float(r[\"elapsed_s\"]) for r in d[\"runs\"][\"0\"]]
+assert statistics.median(e1)<=80.0, e1
+assert statistics.median(e1)<=statistics.median(e0)+9.0, (e1,e0)
+print(\"repeat3 nvmtl median=%d intel median=%d ratio=%.3fx factory_sum nvmtl=%.3f intel=%.3f elapsed dev1=%s dev0=%s\" % (a[\"1\"][\"score\"], a[\"0\"][\"score\"], a[\"1\"][\"score\"]/float(a[\"0\"][\"score\"]), a[\"1\"][\"factory_sum\"][\"median\"], a[\"0\"][\"factory_sum\"][\"median\"], e1, e0))" tmp/metal_perf_bench/test160_repeat3_summary.json || rc=1
+for r in 1 2 3; do
+  L=tmp/metal_perf_bench/test160_repeat3_r${r}_dev1.err
+  [ -f "$L" ] || { echo "FAIL: missing $L"; rc=1; continue; }
+  grep -q "nvrm: wait backoff yield-polls the fence for a short wait, then usleep(200) (NVRM_WAIT_SPIN_MS=100)" "$L" || { echo "FAIL: $L missing yield-poll wait marker"; rc=1; }
+  if grep -q "NVRM_WAIT_SPIN_MS=0" "$L"; then echo "FAIL: $L used spin0 control"; rc=1; fi
+  N=tmp/metal_perf_bench/test160_repeat3_r${r}_dev1.nvmtl.log
+  [ -f "$N" ] || { echo "FAIL: missing $N"; rc=1; continue; }
+  grep -q "compute pipeline cache: ON (NVMTL_CPIPE_CACHE=unset)" "$N" || { echo "FAIL: $N missing compute pipeline cache ON marker"; rc=1; }
+  grep -Eq "compute pipeline cache: (64|128|256|512) hits" "$N" || { echo "FAIL: $N missing compute pipeline cache hit line"; rc=1; }
+  grep -q "BINDLESS heap ready - set 2, 16384 sampled images" "$N" || { echo "FAIL: $N missing 16384-slot bindless heap marker"; rc=1; }
+  if grep -aq "BINDLESS heap FULL\|resid: NO SLOT" "$N"; then echo "FAIL: $N reports heap FULL or NO SLOT"; rc=1; fi
+  nkeys=$(grep -a -c "pipeline key: kernel" "$N" || true)
+  [ "$nkeys" -le 96 ] || { echo "FAIL: $N logged $nkeys pipeline key lines"; rc=1; }
+  grep -q "vk: async texture upload ON (NVMTL_ASYNC_TEX_UPLOAD=unset)" "$N" || { echo "FAIL: $N missing async texture upload ON marker"; rc=1; }
+  grep -q "texture upload staging pool: reused a" "$N" || { echo "FAIL: $N missing staging pool reuse line"; rc=1; }
+  grep -q "copy: parallel host copy ON (NVMTL_PAR_COPY=unset)" "$N" || { echo "FAIL: $N missing parallel host copy ON marker"; rc=1; }
+done
+if grep -aE "VK_ERROR_DEVICE_LOST|device lost|channel FAULTED|MMU fault|fault context|panicked at" tmp/metal_perf_bench/test160_repeat3_*.log tmp/metal_perf_bench/test160_repeat3_*.err tmp/mps_corpus_test/*.log tmp/mps_corpus_test/*.err tmp/test160_*.spv > tmp/test160_faults.txt 2>/dev/null; then
+  echo "FAIL: driver loss/fault in test logs"; head -5 tmp/test160_faults.txt; rc=1
+fi
+if [ "$rc" = 0 ]; then echo "RESULT OK"; else echo "RESULT FAIL"; fi
+exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_TEST_TIMEOUT=1800
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_ENSURE_WIFI=1
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_NOTES='test160 s3 MPSGraph FFT compatibility: new MPSGraph corpus (mps_corpus_probe.m cases mpsgraph_matmul_f32 + mpsgraph_fft_f32; mps_corpus_test.sh 37 cases, links MetalPerformanceShadersGraph, timeout 300s, requires ndArrayFFTRadix16 pipeline key) exposed MPSGraph FFT on NVMTL: GPU MMU fault compute shader VA 0x0 -> VK_ERROR_DEVICE_LOST (MPSGraph matmul works). Root cause: in ndArrayFFTRadix16 AIR the _MPSNDArrays/_MPSKernelInOut aggregate fields (generic ptr, including buffers array_ref<void> data pointer) are stored as 64-bit addresses under the BDA model; ndArrayFFTImpl/radix16FFT are multi-block internal functions emitted as separate functions before the emitted inliner, and radix16FFT loading _buffers.data from field GEP [0,0,0] of its struct pointer parameter hit emit_pointer_from_local_field_load -> emit_pointer_from_local_field_key stored=None branch, which produced an unmodeled Private byte pointer placeholder plus a local_pointer_field_loads fact; store-side facts wrote zero markers whose source type (Private ptr) differed from the marker (ulong) so materialize_inlined_local_pointer_field_stores could not replace them, and recover_inlined_local_pointer_fields only accepts TypePointer sources (here the source is a TypeInt ulong device address), so the copies fields held 0 and the inlined prefixPrimary_f helper load of ulong from the copy field got 0 -> device access at VA 0. Fix (translator src/nullmoth-nvidia-macos-driver/translator/translator/src/native/emitter/body/reinterpret_pointer.rs emit_pointer_from_local_field_load): when bda_device_pointers, result_ty Ptr(0), pointee Int(64)|Ptr(0) and the function has no stored object for the key, emit_bda_address_from_field (OpLoad %ulong from the Function memory field and register it as a device address in bda_direct_addresses/raw_offsets). Local evidence: offline xlate_fc replay of ndArrayFFTRadix16 (tmp/test160_diag/fft_linked.ll + fft_fc.txt) 77488 -> 80440 B, sha256 7d25ae06e3327899ad4eee24e144c22954333887c29e2be50588fe993d08f968, spirv-val VALID (in-process tools::spirv_val_bytes), all 34 _buffers.data field stores now load a 64-bit address (previously 16 stored %ulong_0); existing fixtures copyNDArrayData 36704 B sha 89e76fb6… and NDArrayVectorMatrixMultiply_5_8 34916 B sha 7b084445… and synth branch/static_init/entry_phi/switch_phi (572 B) byte-identical. Added unit test native::tests::buffers::native_helper_generic_pointer_field_load_reads_the_stored_address (multi-block helper two-level field load: old 2672 B wrong, new 2976 B with OpLoad ulong + guarded load, spirv-val OK). cargo test --release: buffers 289, local_pointer 15, device_buffer_array 5, emitted_inline 23 all pass; full suite 2263 passed/22 failed (all pre-existing env/pipeline: psb_value_select 3 needs PATH spirv-val, owned_cfg 2 spirv-val version behavior, control_flow 15 no-pointer CFG text assertions, static_init 2). Staged build deterministic (verified twice locally): main b1d5a196cdbc27da9d20b3ddc9befa703c15e99825c3ae28ec8323a97625d3ed, translator 68a1b8dc7e03e4e0fcce48ac7f230af658251ae4e1db98968bb4a2e44edef7a7; codesign deep strict x86_64 release markers build.err empty no translator warnings. Backups tmp/test160_diag/pre/{reinterpret_pointer.rs.pre,access_provenance.rs.pre}; diagnostics tmp/test160_diag/. Postboot expectations: offline fixtures unchanged plus fft 80440 B sha 7d25ae06… <=15000ms; mps_corpus_test 37/37 <=330s (mpsgraph_fft_f32 PASS default+quiet, ndArrayFFTRadix16 key); metal3_features_test, face_detection_test, msaa_sysmem_fault_test, status_docs_test, core_regression_test PASS; metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test160_repeat3 valid=8/8 median>=27000 elapsed<=dev0+9s and <=80s markers present no faults; output RESULT OK.'

@@ -1,0 +1,103 @@
+--- a/src/nouveau/compiler/nak/api.rs
++++ b/src/nouveau/compiler/nak/api.rs
+@@ -594,6 +594,11 @@
+             pass!(s, opt_jump_thread);
+         } else {
+             pass!(s, opt_crs);
++            // NVMTL: thread trivial branch-only blocks on SM50-69 too (the pass
++            // is now CRS-target aware). NVMTL_NAK_NO_JUMPTHREAD=1 disables it.
++            if std::env::var_os("NVMTL_NAK_NO_JUMPTHREAD").is_none() {
++                pass!(s, opt_jump_thread);
++            }
+         }
+ 
+         s.remove_annotations();
+--- a/src/nouveau/compiler/nak/opt_jump_thread.rs
++++ b/src/nouveau/compiler/nak/opt_jump_thread.rs
+@@ -4,7 +4,7 @@
+ use crate::ir::*;
+ 
+ use compiler::cfg::CFGBuilder;
+-use rustc_hash::{FxBuildHasher, FxHashMap};
++use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+ 
+ fn clone_branch(op: &Op) -> Op {
+     match op {
+@@ -34,6 +34,33 @@
+     // enable a later optimization that converts branches to fallthrough.
+     let mut progress = false;
+ 
++    // NVMTL: SM50-69 structured control flow uses legacy CRS instructions
++    // (SSy/Sync/Brk/Cont/PCnt/PBk/BSSy) whose target labels encode
++    // reconvergence PCs.  Those targets must keep their blocks, and a block
++    // that executes a CRS branch (Sync/Brk/Cont) must not be jumped over.
++    let mut crs_targets: FxHashSet<Label> = Default::default();
++    for block in func.blocks.iter() {
++        for instr in block.instrs.iter() {
++            match &instr.op {
++                Op::SSy(OpSSy { target })
++                | Op::Sync(OpSync { target })
++                | Op::Brk(OpBrk { target })
++                | Op::PBk(OpPBk { target })
++                | Op::Cont(OpCont { target })
++                | Op::PCnt(OpPCnt { target }) => {
++                    crs_targets.insert(*target);
++                }
++                Op::BSSy(bssy) => {
++                    crs_targets.insert(bssy.target);
++                }
++                Op::Nop(OpNop { label: Some(label) }) => {
++                    crs_targets.insert(*label);
++                }
++                _ => (),
++            }
++        }
++    }
++
+     // A branch to label can be replaced with Op
+     let mut replacements: FxHashMap<Label, Op> = Default::default();
+ 
+@@ -71,14 +98,26 @@
+ 
+         // Is this block trivial?
+         let block_label = func.blocks[i].label;
++        if crs_targets.contains(&block_label) {
++            continue;
++        }
+         match &func.blocks[i].instrs[..] {
+             [instr] => {
+-                if instr.is_branch_always_taken() {
++                // Only plain unconditional OpBra/OpExit blocks are trivial.
++                // CRS branches (Sync/Brk/Cont) have reconvergence side effects
++                // and must stay in place.
++                if instr.pred.is_true()
++                    && instr.is_branch_always_taken()
++                    && matches!(&instr.op, Op::Bra(_) | Op::Exit(_))
++                {
+                     // Upholds invariant 2 because we updated the branch above
+                     replacements.insert(block_label, clone_branch(&instr.op));
+                 }
+             }
+             [] => {
++                if i + 1 >= func.blocks.len() {
++                    continue;
++                }
+                 // Empty block - falls through
+                 // Our successor might be trivial, so we need to
+                 // apply the rewrite map to uphold invariant 2
+@@ -126,6 +165,15 @@
+                 Op::Bra(bra) => {
+                     builder.add_edge(block.label, bra.target);
+                 }
++                Op::Sync(sync) => {
++                    builder.add_edge(block.label, sync.target);
++                }
++                Op::Brk(brk) => {
++                    builder.add_edge(block.label, brk.target);
++                }
++                Op::Cont(cont) => {
++                    builder.add_edge(block.label, cont.target);
++                }
+                 Op::Exit(_) => (),
+                 _ => unreachable!(),
+             };

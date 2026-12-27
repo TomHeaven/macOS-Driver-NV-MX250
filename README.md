@@ -3,6 +3,8 @@
 本目录是华为 MateBook X Pro 2020（Hackintosh，macOS 15.7.5 / Darwin 24.6.0，Intel iGPU + NVIDIA MX250）上
 **NullMoth legacy-RM 离线 Metal 加速驱动**的开发、测试与自动化工作区。
 
+> **最新状态（2026-12-27）**：`test174` PASS，路线图 s1–s6 全部完成，自动化按规则 PAUSE；Geekbench Metal median **34269**（8 项 valid=1），完整分层回归 14/14 PASS。完整开发历程、问题/解决思路与走过的弯路见 [DEVELOPMENT_HISTORY.md](DEVELOPMENT_HISTORY.md)。
+
 - dGPU：`10de:1d52`（GP108BM GeForce MX250，subsystem `1e83:3e21`，PCI class `030200` 3D controller，**显示引擎硬件熔丝关闭/floorswept**）
 - 桌面与内屏始终由 Intel iGPU（Iris Plus Graphics 655）驱动；**不点亮 NVIDIA framebuffer**。
 - 目标：让 dGPU 作为**离屏 Metal 设备**可用：NVRMLegacy（NVIDIA 387.10.10.10.40.140 Web Driver RM 桥）→ NVAccel

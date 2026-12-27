@@ -6,10 +6,13 @@
 // image and its memory at once, and IOSurface-backed textures are uploaded then destroyed, so a deferred
 // copy could land in freed GPU memory.
 //
-// This is the decision logic for doing it safely, gated by NVMTL_ASYNC_TEX_UPLOAD. One async upload may be
+// This is the decision logic for doing it safely. Async texture upload is on by default for applications
+// (NVMTL_ASYNC_TEX_UPLOAD=0 disables it; WindowServer keeps the synchronous path). One async upload may be
 // in flight per image; its in-flight handle is recorded on the image. Before anything that would overwrite,
-// read back, CPU-map or free that image's memory, the pending upload is finished (fence waited) first. Pure,
-// so the invariants are unit-tested without a GPU; the plugin supplies the fence primitives.
+// read back, CPU-map or free that image's memory, the pending upload is finished (fence waited) first. The
+// staging buffer is borrowed from a bounded pool and returned when the copy completes, so the caller's bytes
+// are still copied before replaceRegion returns. Pure, so the invariants are unit-tested without a GPU; the
+// plugin supplies the fence primitives.
 //
 // Invariants (each an arm of test_tex_upload.c):
 //   - synchronous path (flag off): a new upload submits-and-waits; nothing is ever left pending, so the

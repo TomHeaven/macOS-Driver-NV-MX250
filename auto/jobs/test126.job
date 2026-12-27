@@ -1,0 +1,20 @@
+JOB_ID="test126"
+JOB_MODE="custom"
+JOB_BUILD=''
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0; bash scripts/metal_perf_bench.sh --devices 1,0 --repeat 3 --settle 10 --tag test126_repeat3 || rc=1; bash scripts/metal_perf_bench.sh --devices 1 --workloads 203,307 --cache-mode clear --tag test126_coldcache || rc=1; bash scripts/face_detection_test.sh || rc=1; bash scripts/msaa_sysmem_fault_test.sh || rc=1; bash scripts/status_docs_test.sh || rc=1; bash scripts/core_regression_test.sh || rc=1; if [ "$rc" = 0 ]; then echo "RESULT OK"; else echo "RESULT FAIL"; fi; exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_TEST_TIMEOUT=600
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test126 s1 benchmark stabilization (script-only, inline no reboot): scripts/metal_perf_bench.sh extended with --repeat N (per-run files, median/mean/stdev/CV/range/MAD outliers), --settle SEC between repeats, --cache-mode keep|clear (fresh isolated MESA_SHADER_CACHE_DIR per run), --dispatch-time (device 1: captures $TMPDIR/nvmtl-disptime-<pid>.log to <base>_dev1.disptime.log + _dispatch.json per-kernel GPU-us stats), --noise-threshold/--require-noise, per-run environment snapshots (loadavg, pmset therm CPU_Speed_Limit, cpu_thermal_level, power source, top CPU procs, Mesa cache files/bytes; GPU temp unavailable without root), schema v2 JSON keeping intel/nvmtl/comparison. Pre backup tmp/test126_diag/pre/metal_perf_bench.sh.pre. Local validation: subset repeat2 Sobel cv 0.28-0.63%; cold-cache Sobel 38066/Gaussian 30095; full device1 dispatch run 10373 dispatches/27 kernels (grayscale 3.27ms, sobel 3.26ms, convolve_1d_h 10.50ms, convolve_1d_v 10.77ms, detect 19.10ms, lens_blur 14.01ms med); saved tmp/metal_perf_bench/test126_dispatch_local_*, test126_coldcache_local_*. Job runs full devices 1,0 --repeat 3 --settle 10 (tag test126_repeat3), cold-cache target 203,307 device 1, face_detection_test, msaa_sysmem_fault_test, status_docs_test, core_regression_test. Expected RESULT OK with per-workload/total median+cv and noise_ok report; s1 remains in_progress until results reviewed."

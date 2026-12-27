@@ -1,0 +1,96 @@
+--- a/src/nouveau/compiler/nak_nir.c
++++ b/src/nouveau/compiler/nak_nir.c
+@@ -3248,6 +3248,83 @@
+ nak_nir_split_wide_global_loads(nir_shader *nir)
+ {
+    return nir_shader_intrinsics_pass(nir, split_wide_global_load, nir_metadata_control_flow, NULL);
++}
++
++/* On Maxwell/Pascal (sm50-69) a 32-bit multiply-add is three XMADs (see NAK's
++ * Builder::xmad_mul_to) while an add is one IADD2.  Mesa's algebraic pass only fuses
++ * iadd(imul(a, b), c) into imad when options->has_imad32 is set, which is false for
++ * these GPUs: the fusion duplicates a shared multiply into every add.  Fuse instead
++ * only a single-use imul that feeds an iadd in the same block, where replacing the
++ * multiply plus the add with one imad removes an instruction without cloning work.
++ */
++static bool
++nak_nir_fuse_single_use_imad(nir_shader *nir)
++{
++   bool progress = false;
++
++   nir_foreach_function_impl(impl, nir) {
++      bool this_progress = false;
++      nir_builder b = nir_builder_create(impl);
++
++      nir_foreach_block(block, impl) {
++         nir_foreach_instr_safe(instr, block) {
++            if (instr->type != nir_instr_type_alu)
++               continue;
++
++            nir_alu_instr *alu = nir_instr_as_alu(instr);
++            if (alu->op != nir_op_iadd ||
++                alu->def.bit_size != 32 || alu->def.num_components != 1)
++               continue;
++
++            for (unsigned k = 0; k < 2; k++) {
++               if (!alu->src[k].src.ssa || !alu->src[1 - k].src.ssa)
++                  continue;
++               if (nir_src_bit_size(alu->src[1 - k].src) != 32)
++                  continue;
++
++               nir_def *mul_def = alu->src[k].src.ssa;
++               if (mul_def->bit_size != 32 || mul_def->num_components != 1)
++                  continue;
++               if (!list_is_singular(&mul_def->uses))
++                  continue;
++
++               nir_alu_instr *mul = nir_def_as_alu_or_null(mul_def);
++               if (!mul || mul->op != nir_op_imul || mul->instr.block != block)
++                  continue;
++               if (!mul->src[0].src.ssa || !mul->src[1].src.ssa)
++                  continue;
++
++               nir_alu_instr *imad = nir_alu_instr_create(b.shader, nir_op_imad);
++               if (!imad)
++                  break;
++
++               nir_def_init(&imad->instr, &imad->def, 1, 32);
++               const nir_alu_src *srcs[3] = {
++                  &mul->src[0], &mul->src[1], &alu->src[1 - k],
++               };
++               for (unsigned i = 0; i < 3; i++) {
++                  imad->src[i].src = nir_src_for_ssa(srcs[i]->src.ssa);
++                  for (unsigned j = 0; j < NIR_MAX_VEC_COMPONENTS; j++)
++                     imad->src[i].swizzle[j] = srcs[i]->swizzle[j];
++               }
++
++               b.cursor = nir_before_instr(&alu->instr);
++               nir_builder_instr_insert(&b, &imad->instr);
++               nir_def_replace(&alu->def, &imad->def);
++               nir_instr_remove(&mul->instr);
++
++               this_progress = true;
++               progress = true;
++               break;
++            }
++         }
++      }
++
++      if (this_progress)
++         nir_progress(true, impl, nir_metadata_control_flow);
++   }
++
++   return progress;
+ }
+ 
+ void
+@@ -3531,6 +3608,9 @@
+          OPT(nir, nir_opt_cse);
+       }
+    } while (progress);
++
++   if (nak->sm >= 50 && nak->sm < 70)
++      OPT(nir, nak_nir_fuse_single_use_imad);
+ 
+    OPT(nir, nir_opt_move, nir_move_comparisons | nir_move_load_ubo);
+ 

@@ -1,0 +1,110 @@
+JOB_ID="test163"
+JOB_MODE="kext"
+JOB_BUILD='set -e
+H=src/nullmoth-nvidia-macos-driver/kexts/NVRMLegacy/NVRMLegacy.cpp
+grep -qF "kMaxMaps = 16384, kMapInit = 1024" "$H"
+grep -qF "kMaxHostMem = 4096, kHostInit = 256" "$H"
+grep -qF "MapRec *reserveMapSlot(NvU32 *usedOut)" "$H"
+grep -qF "HostMem *reserveHostSlot(NvU32 *usedOut)" "$H"
+grep -qF "table high-water alert:" "$H"
+grep -qF "table limit hit:" "$H"
+grep -qF "setNum(\"mapCap\", fMapCap)" "$H"
+grep -qF "setNum(\"hostMemCap\", fHostCap)" "$H"
+grep -qF "setNum(\"mapLimitHits\", fMapLimitHits)" "$H"
+grep -qF "setNum(\"hostMemLimitHits\", fHostLimitHits)" "$H"
+grep -qF "setNum(\"mapGrowFails\", fMapGrowFails)" "$H"
+grep -qF "setNum(\"hostMemGrowFails\", fHostGrowFails)" "$H"
+grep -qF "if (fMaps) { IOFree(fMaps," "$H"
+if grep -qF "MapRec fMaps[kMaxMaps]" "$H"; then echo "FAIL: old fixed fMaps array still in source"; exit 1; fi
+[ "$(grep -cF "for (NvU32 i = 0; i < fOwner->fMapCap; i++)" "$H")" = 2 ]
+[ "$(grep -cF "for (NvU32 i = 0; i < fOwner->fHostCap; i++)" "$H")" = 1 ]
+C=scripts/core_stress_test.sh
+grep -qF "mapLimitHits" "$C"
+grep -qF "RESULT OK" "$C"
+grep -qF "core_stress_inflight" "$C"
+bash -n "$C"
+grep -qF "mapCap" scripts/core_regression_test.sh
+grep -qF "counts.get(\"done\") == 3" scripts/status_docs_test.sh
+/usr/bin/python3 -c "import json
+r=json.load(open(\"auto/roadmap.json\",encoding=\"utf-8\"))
+st={s[\"id\"]:s for s in r[\"stages\"]}
+assert st[\"s3\"][\"status\"]==\"done\" and st[\"s4\"][\"status\"]==\"in_progress\"
+assert st[\"s5\"][\"status\"]==\"pending\" and st[\"s6\"][\"status\"]==\"pending\"
+for k in (\"s3\",\"s4\"):
+    assert len(st[k][\"detail\"])<=6000 and len(st[k][\"evidence\"])<=6000, (k,len(st[k][\"detail\"]),len(st[k][\"evidence\"]))
+print(\"roadmap s3 done/s4 in_progress lengths ok\")"
+STAGE="$STAGE" bash scripts/build_nvrmlegacy_auto.sh
+K="$STAGE/kexts/NVRMLegacy.kext"
+codesign --verify --strict "$K"
+sha=$(cat "$STAGE/kexts/NVRMLegacy.sha256")
+case "$sha" in 2a2f64e38beb8cc1148547f635d83fd0de11ec837a4413f69645f1f32e564afb*) ;; *) echo "FAIL: staged NVRMLegacy sha=$sha"; exit 1;; esac
+strings -a "$K/Contents/MacOS/NVRMLegacy" > "$ROOT/tmp/test163_build_strings.txt"
+grep -qF "table high-water alert:" "$ROOT/tmp/test163_build_strings.txt"
+grep -qF "table limit hit:" "$ROOT/tmp/test163_build_strings.txt"
+grep -qF "ordinary-user quota" "$ROOT/tmp/test163_build_strings.txt"
+ls -l "$K/Contents/MacOS/NVRMLegacy"
+cat "$STAGE/kexts/NVRMLegacy.sha256"'
+JOB_KEXT="NVRMLegacy"
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=1
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0
+bash scripts/core_stress_test.sh || rc=1
+bash scripts/objtable_regression.sh || rc=1
+bash scripts/core_regression_test.sh || rc=1
+bash scripts/msaa_sysmem_fault_test.sh || rc=1
+bash scripts/face_detection_test.sh || rc=1
+bash scripts/metal3_features_test.sh || rc=1
+t0=$(date +%s)
+bash scripts/mps_corpus_test.sh || rc=1
+t1=$(date +%s)
+dt=$((t1 - t0))
+echo "mps_corpus_test seconds=$dt"
+[ "$dt" -le 360 ] || { echo "FAIL: mps_corpus_test too slow ($dt s)"; rc=1; }
+bash scripts/status_docs_test.sh || rc=1
+bash scripts/metal_perf_bench.sh --devices 1,0 --repeat 3 --settle 10 --tag test163_repeat3 || rc=1
+/usr/bin/python3 -c "import json,sys,statistics
+d=json.load(open(sys.argv[1])); a=d[\"aggregate\"]
+assert len(d[\"runs\"][\"1\"])==3 and len(d[\"runs\"][\"0\"])==3, {k:len(v) for k,v in d[\"runs\"].items()}
+assert a[\"1\"][\"valid\"]==1 and a[\"0\"][\"valid\"]==1
+assert len(a[\"1\"][\"workloads\"])==8 and all(w[\"valid\"]==1 for w in a[\"1\"][\"workloads\"])
+assert len(a[\"0\"][\"workloads\"])==8 and all(w[\"valid\"]==1 for w in a[\"0\"][\"workloads\"])
+assert a[\"1\"][\"score\"]>=27000, a[\"1\"][\"score\"]
+e1=[float(r[\"elapsed_s\"]) for r in d[\"runs\"][\"1\"]]; e0=[float(r[\"elapsed_s\"]) for r in d[\"runs\"][\"0\"]]
+assert statistics.median(e1)<=80.0, e1
+assert statistics.median(e1)<=statistics.median(e0)+9.0, (e1,e0)
+print(\"repeat3 nvmtl median=%d intel median=%d ratio=%.3fx factory_sum nvmtl=%.3f intel=%.3f elapsed dev1=%s dev0=%s\" % (a[\"1\"][\"score\"], a[\"0\"][\"score\"], a[\"1\"][\"score\"]/float(a[\"0\"][\"score\"]), a[\"1\"][\"factory_sum\"][\"median\"], a[\"0\"][\"factory_sum\"][\"median\"], e1, e0))" tmp/metal_perf_bench/test163_repeat3_summary.json || rc=1
+for r in 1 2 3; do
+  L=tmp/metal_perf_bench/test163_repeat3_r${r}_dev1.err
+  [ -f "$L" ] || { echo "FAIL: missing $L"; rc=1; continue; }
+  grep -q "nvrm: wait backoff yield-polls the fence for a short wait, then usleep(200) (NVRM_WAIT_SPIN_MS=100)" "$L" || { echo "FAIL: $L missing yield-poll wait marker"; rc=1; }
+  if grep -q "NVRM_WAIT_SPIN_MS=0" "$L"; then echo "FAIL: $L used spin0 control"; rc=1; fi
+  N=tmp/metal_perf_bench/test163_repeat3_r${r}_dev1.nvmtl.log
+  [ -f "$N" ] || { echo "FAIL: missing $N"; rc=1; continue; }
+  grep -q "compute pipeline cache: ON (NVMTL_CPIPE_CACHE=unset)" "$N" || { echo "FAIL: $N missing compute pipeline cache ON marker"; rc=1; }
+  grep -Eq "compute pipeline cache: (64|128|256|512) hits" "$N" || { echo "FAIL: $N missing compute pipeline cache hit line"; rc=1; }
+  grep -q "BINDLESS heap ready - set 2, 16384 sampled images" "$N" || { echo "FAIL: $N missing 16384-slot bindless heap marker"; rc=1; }
+  if grep -aq "BINDLESS heap FULL\|resid: NO SLOT" "$N"; then echo "FAIL: $N reports heap FULL or NO SLOT"; rc=1; fi
+  nkeys=$(grep -a -c "pipeline key: kernel" "$N" || true)
+  [ "$nkeys" -le 96 ] || { echo "FAIL: $N logged $nkeys pipeline key lines"; rc=1; }
+  grep -q "vk: async texture upload ON (NVMTL_ASYNC_TEX_UPLOAD=unset)" "$N" || { echo "FAIL: $N missing async texture upload ON marker"; rc=1; }
+  grep -q "texture upload staging pool: reused a" "$N" || { echo "FAIL: $N missing staging pool reuse line"; rc=1; }
+  grep -q "copy: parallel host copy ON (NVMTL_PAR_COPY=unset)" "$N" || { echo "FAIL: $N missing parallel host copy ON marker"; rc=1; }
+done
+if grep -aE "VK_ERROR_DEVICE_LOST|device lost|channel FAULTED|MMU fault|fault context|panicked at" tmp/core_stress_test/*.log tmp/core_stress_test/*.err tmp/metal_perf_bench/test163_repeat3_*.log tmp/metal_perf_bench/test163_repeat3_*.err tmp/mps_corpus_test/*.log tmp/mps_corpus_test/*.err tmp/metal3_features_test/*.log tmp/metal3_features_test/*.err tmp/face_detection_test/nvmtl.log tmp/face_detection_test/err.txt tmp/test100_diag/*.nvmtl.log tmp/test100_diag/*.err > tmp/test163_faults.txt 2>/dev/null; then
+  echo "FAIL: driver loss/fault in test logs"; head -5 tmp/test163_faults.txt; rc=1
+fi
+if [ "$rc" = 0 ]; then echo "RESULT OK"; else echo "RESULT FAIL"; fi
+exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_TEST_TIMEOUT=1800
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_ENSURE_WIFI=1
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_NOTES='test163 s4 resource management/stability first change: NVRMLegacy service-wide map/host tables grow on demand (kMapInit=1024 -> kMaxMaps=16384, kHostInit=256 -> kMaxHostMem=4096; user 3/4 quota, system all) + high-water/limit observability (ioreg mapCap/hostMemCap/mapLimitHits/hostMemLimitHits/mapGrowFails/hostMemGrowFails; 75%/90% LOG alerts; rate-limited refusal LOG) + new scripts/core_stress_test.sh long/multi-process stress regression. test162 PASS (auto/results/test162: indirect_compute_test 11/11 default+quiet, metal3_features 4/4x3, mps_corpus 42/42 25s, face_detection 14587 valid=1/msaa/status_docs/core PASS, repeat3 dev1 median 33970 vs Intel 22162=1.533x, factory_sum 3.018 vs 2.521 s, elapsed 49/49/50 vs 48/48/48, no fault; installed plugin c5fe99b4.../translator 68a1b8dc...). Changes: src/nullmoth-nvidia-macos-driver/kexts/NVRMLegacy/NVRMLegacy.cpp (backup tmp/test163_diag/pre/NVRMLegacy.cpp.pre); plugin/nvmtl_vk.c comment only (no rebuild); scripts/core_stress_test.sh new; scripts/core_regression_test.sh + scripts/status_docs_test.sh updated (s3 done/s4 in_progress, counts 3/1/2 percent 58); roadmap s3 done/s4 in_progress; TODO §105; NVIDIA_CAPABILITIES §3#3; AGENT_NOTES; agent_progress.json. Local: two NVRMLegacy builds byte-identical sha256 2a2f64e38beb8cc1148547f635d83fd0de11ec837a4413f69645f1f32e564afb (104016 B); local status_docs_test PASS; pre-fix core_regression/core_stress fail only the expected new marker/key/cap checks (probes and leak invariants otherwise PASS; tmp/test163_diag/). JOB_KEXT=NVRMLegacy + JOB_REBUILD_AUXKC=1 + JOB_REBOOT=1. Postboot expectations: ioreg mapCap=1024 (+ hostMemCap=256) power of two, mapCount<=mapCap, hostMemCount<=hostMemCap, mapLimitHits/hostMemLimitHits/mapGrowFails/hostMemGrowFails=0; core_stress_test RESULT OK (sequential 3+3, concurrent waves 2x4, leak baseline, no faults/panic/.ips); objtable_regression/core_regression/msaa_sysmem_fault/face_detection/metal3_features/mps_corpus 42/42<=360s/status_docs PASS; repeat3 dev1,0 markers/valid=8/8/median>=27000/elapsed<=80 and <=dev0+9s/no faults; output RESULT OK.'

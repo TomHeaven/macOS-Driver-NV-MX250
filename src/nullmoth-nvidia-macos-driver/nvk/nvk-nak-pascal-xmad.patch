@@ -1,14 +1,3 @@
---- a/src/nouveau/compiler/nak/api.rs
-+++ b/src/nouveau/compiler/nak/api.rs
-@@ -173,7 +173,7 @@
-         has_rotate32: dev.sm >= 32,
-         has_shfr32: dev.sm >= 32,
-         has_iadd3: dev.sm >= 70,
--        has_imad32: dev.sm >= 70,
-+        has_imad32: dev.sm >= 50,
-         has_sdot_4x8: dev.sm >= 70,
-         has_udot_4x8: dev.sm >= 70,
-         has_sudot_4x8: dev.sm >= 70,
 --- a/src/nouveau/compiler/nak/builder.rs
 +++ b/src/nouveau/compiler/nak/builder.rs
 @@ -462,7 +462,48 @@

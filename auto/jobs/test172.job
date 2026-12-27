@@ -1,0 +1,76 @@
+JOB_ID="test172"
+JOB_MODE="kext"
+JOB_BUILD='set -e
+ROOT=/Users/tomheaven/sys/Nvidia驱动
+A=src/nullmoth-nvidia-macos-driver/kexts/NVRM/accel/nvrm-accel.cpp
+T=src/nullmoth-nvidia-macos-driver/tools/test_ptop_refresh.py
+grep -qF "kPtopScanMax" "$A"
+grep -qF "UInt32              fPtopScans   = 0;" "$A"
+grep -qF "if (fPtopScans >= kPtopScanMax || fPtopRefresh >= kPtopRefreshMax) return;" "$A"
+grep -qF "if (fPtopScans > 0 && (fPtopTick++ % kPtopRefreshTicks) != 0) return;" "$A"
+grep -qF "fPtopScans++;" "$A"
+grep -qF "const UInt32 metaKey[3] = { meta[0], meta[1], meta[3] };" "$A"
+grep -qF "const UInt32 metaLastKey[3] = { fPtopMetaLast[0], fPtopMetaLast[1], fPtopMetaLast[3] };" "$A"
+grep -qF "memcmp(metaKey, metaLastKey, sizeof metaKey) == 0" "$A"
+if grep -qF "memcmp(meta, fPtopMetaLast, sizeof meta) == 0" "$A"; then echo "FAIL: TSENS still part of change key"; exit 1; fi
+grep -qF "const UInt32 meta[4] = { boot0, countWord, tsens, sweepN };" "$A"
+/usr/bin/python3 "$T" | tail -1 | grep -qx "PASS"
+bash -n scripts/ptop_dump_test.sh
+grep -qF "3c) idle snapshot stable" scripts/ptop_dump_test.sh
+grep -qF "PTOPRefreshCount stable across 3 s idle" scripts/ptop_dump_test.sh
+grep -qF "PTOPRefreshCount too high at idle" scripts/ptop_dump_test.sh
+/usr/bin/python3 -c "import json
+r=json.load(open(\"auto/roadmap.json\",encoding=\"utf-8\"))
+st={s[\"id\"]:s for s in r[\"stages\"]}
+assert st[\"s6\"][\"status\"]==\"in_progress\"
+assert \"test171\" in st[\"s6\"][\"detail\"] and \"test172\" in st[\"s6\"][\"detail\"]
+assert len(st[\"s6\"][\"detail\"])<=6000 and len(st[\"s6\"][\"evidence\"])<=6000
+print(\"roadmap s6 test172 markers/lengths ok\")"
+grep -qF "counts.get(\"done\") == 5" scripts/status_docs_test.sh
+grep -qF "srm.get(\"percent\") == 92" scripts/status_docs_test.sh
+STAGE="$STAGE" bash scripts/build_nvaccel_auto.sh
+K="$STAGE/kexts/NVAccel.kext"
+codesign --verify --strict "$K"
+sha=$(cut -d" " -f1 "$STAGE/kexts/NVAccel.sha256")
+[ "$sha" = "64000b74ba8f4158e55d43b80f6a043d22b336ee11b3efaa4b0d03523ae6cb5b" ] || { echo "FAIL: staged NVAccel sha=$sha"; exit 1; }
+strings -a "$K/Contents/MacOS/NVAccel" | grep -qF "ptop dump:"
+strings -a "$K/Contents/MacOS/NVAccel" | grep -qF "PTOPDumpVersion"
+ls -l "$K/Contents/MacOS/NVAccel"
+cat "$STAGE/kexts/NVAccel.sha256"'
+JOB_KEXT="NVAccel"
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=1
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0
+bash scripts/ptop_dump_test.sh || rc=1
+bash scripts/ptop_decode_test.sh || rc=1
+bash scripts/face_detection_test.sh || rc=1
+bash scripts/msaa_sysmem_fault_test.sh || rc=1
+bash scripts/status_docs_test.sh || rc=1
+bash scripts/core_regression_test.sh || rc=1
+bash scripts/metal_perf_bench.sh --devices 1 --repeat 3 --settle 10 --tag test172_repeat3 || rc=1
+/usr/bin/python3 -c "import json,sys,statistics
+d=json.load(open(sys.argv[1])); a=d[\"aggregate\"]
+assert len(d[\"runs\"][\"1\"])==3, {k:len(v) for k,v in d[\"runs\"].items()}
+assert a[\"1\"][\"valid\"]==1
+w=a[\"1\"][\"workloads\"]
+assert len(w)==8 and all(x[\"valid\"]==1 for x in w)
+assert a[\"1\"][\"score\"]>=27000, a[\"1\"][\"score\"]
+e=[float(r[\"elapsed_s\"]) for r in d[\"runs\"][\"1\"]]
+assert statistics.median(e)<=80.0, e
+print(\"repeat3 dev1 median=%d elapsed=%s\" % (a[\"1\"][\"score\"], e))" tmp/metal_perf_bench/test172_repeat3_summary.json || rc=1
+if grep -aE "VK_ERROR_DEVICE_LOST|device lost|channel FAULTED|MMU fault|fault context|panicked at" tmp/metal_perf_bench/test172_*.log tmp/metal_perf_bench/test172_*.err > tmp/test172_faults.txt 2>/dev/null; then echo "FAIL: driver loss/fault in test172 logs"; head -5 tmp/test172_faults.txt; rc=1; fi
+if [ "$rc" = 0 ]; then echo "RESULT OK"; else echo "RESULT FAIL"; fi
+exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_TEST_TIMEOUT=900
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES='test172 s6 idle telemetry: PTOP snapshot dedupe (NVAccel kext + reboot). Evidence from test171 kernel.log: ptop dump #1..#356 from 17:04:21 to 17:10:32 (~1 Hz; live ioreg PTOPRefreshCount=461 at uptime 8 min, old code stops at 600 publishes ~10 min), yet only 2 distinct non-TSENS states exist: #1 pre-devinit reg2004=0xbad0da00 rawcount=0 sweepN=0 pmc_enable=0x40002020 env2240c=0; #2 post-devinit reg2004=0x00000004 rawcount=4 sweepN=4 pmc_enable=0x1c6cf1e1 env2240c=0x2. Root cause: PTOPDumpMeta includes TSENS (0x20460 value changes every 250 ms tick), which is compared by memcmp so the unchanged PTOP snapshot was republished ~1/s for 10 min (each publish: 4 OSData allocs, 4 setProperty, 2 ALOG lines). Change (kexts/NVRM/accel/nvrm-accel.cpp, backup tmp/test172_diag/pre/nvrm-accel.cpp.pre): refreshPtopRegisters change test uses metaKey={boot0,countWord,sweepN} vs metaLastKey (TSENS excluded from change key but still captured in the 4-word PTOPDumpMeta published on each change); new fPtopScans + kPtopScanMax=600 keeps the read-only BAR0 scan window at ~10 min (fPtopScans>=kPtopScanMax || fPtopRefresh>=kPtopRefreshMax stops; fPtopScans++ per scan); log/property formats unchanged, no register writes/RM calls, temperature 250 ms PerformanceStatistics cadence untouched (no S3 PM change). Tests: tools/test_ptop_refresh.py (source invariants + cadence simulation: pre->post + 15 min TSENS changes publishes exactly 2x, scans=600, later real PTOP change still publishes); scripts/ptop_dump_test.sh adds section 3c (after post-devinit: PTOPRefreshCount unchanged across 3 s idle and <=8) + header comment; backup tmp/test172_diag/pre/ptop_dump_test.sh.pre. Local evidence (tmp/test172_diag/): test_ptop_refresh.py PASS, ptop_decode_test RESULT OK, bash -n OK, two deterministic NVAccel builds byte-identical warnings 0/0, staged sha256 64000b74ba8f4158e55d43b80f6a043d22b336ee11b3efaa4b0d03523ae6cb5b (308448 B), status_docs_test local RESULT OK (counts done=5/in_progress=1/percent=92). Postboot runs ptop_dump_test (incl. 3c), ptop_decode_test, face_detection, msaa_sysmem_fault, status_docs, core_regression, metal_perf_bench --devices 1 --repeat 3 --settle 10 --tag test172_repeat3 (valid 8/8, median>=27000, elapsed<=80, no fault); rollback via nvauto-root rollback-known-good (preboot backs up test171 stack with NVAccel 0727ec3e...).'

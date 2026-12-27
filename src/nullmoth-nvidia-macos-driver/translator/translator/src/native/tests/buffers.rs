@@ -14483,6 +14483,160 @@ entry:
 }
 
 #[test]
+fn native_helper_generic_pointer_field_load_reads_the_stored_address() {
+    // A helper with more than one block is emitted as its own function before the emitted inliner. It loads a
+    // generic pointer field from a struct whose only stores are in the kernel, stores that pointer in a local
+    // copy and loads through the copy. The field's storage type is the PhysicalStorageBuffer address type, so
+    // the load must read the 64-bit address from the field. It used to become an unmodeled placeholder: the
+    // caller's store marker could not be replaced by the placeholder (different types) and the copy held null,
+    // so the device access through it read address 0 (MPSGraph's ndArrayFFTRadix16 faulted at VA 0).
+    let ll = r#"
+target triple = "air64-apple-macosx15.7.0"
+%ArrayRef = type { ptr, i64 }
+%InOut = type { %ArrayRef }
+%Arrays = type { %InOut, ptr addrspace(2), i32, [4 x i8] }
+@buffer_count = internal addrspace(2) global i32 2, align 4
+
+define internal float @read_field(ptr noundef nonnull %state, ptr addrspace(2) noundef %params, <3 x i32> noundef %tid) {
+entry:
+  %i0 = extractelement <3 x i32> %tid, i64 0
+  %c = icmp eq i32 %i0, 0
+  br i1 %c, label %a, label %b
+a:
+  br label %join
+b:
+  br label %join
+join:
+  %field = getelementptr inbounds %Arrays, ptr %state, i64 0, i32 0, i32 0, i32 0
+  %data = load ptr, ptr %field, align 8
+  %copy = alloca %Arrays, align 8
+  %cf = getelementptr inbounds %Arrays, ptr %copy, i64 0, i32 0, i32 0, i32 0
+  store ptr %data, ptr %cf, align 8
+  %again = load ptr, ptr %cf, align 8
+  %slot = getelementptr inbounds ptr addrspace(1), ptr %again, i64 0
+  %buf = load ptr addrspace(1), ptr %slot, align 8
+  %v = load float, ptr addrspace(1) %buf, align 4
+  ret float %v
+}
+
+define void @k(ptr %buffers, ptr addrspace(2) %params, <3 x i32> %tid) {
+entry:
+  %state = alloca %Arrays, align 8
+  %field = getelementptr inbounds %Arrays, ptr %state, i64 0, i32 0, i32 0, i32 0
+  store ptr %buffers, ptr %field, align 8
+  %v = call float @read_field(ptr nonnull %state, ptr addrspace(2) %params, <3 x i32> %tid)
+  store float %v, ptr addrspace(2) %params, align 4
+  ret void
+}
+
+!air.kernel = !{!0}
+!0 = !{ptr @k, !1, !2}
+!1 = !{}
+!2 = !{!3, !4, !5}
+!3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, ptr addrspace(2) @buffer_count, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_name", !"array_ref<void>", !"air.arg_name", !"buffers"}
+!4 = !{i32 1, !"air.buffer", !"air.buffer_size", i32 4, !"air.location_index", i32 1, i32 1, !"air.read_write", !"air.address_space", i32 2, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"params"}
+!5 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint3", !"air.arg_name", !"tid"}
+"#;
+    let tmp = std::env::temp_dir().join(format!(
+        "metal2vulkan_native_helper_generic_pointer_field_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::create_dir_all(&tmp);
+    let spv = crate::translate_sanitized_native(ll, Stage::Kernel, &tmp).expect("translate");
+    tools::spirv_val_bytes(&spv, &tmp).expect("spirv-val");
+    let module = load_bytes(&spv).expect("load translated module");
+    let asm = disassemble(&spv).expect("disassemble");
+    assert!(asm.contains("PhysicalStorageBuffer64"), "{asm}");
+    let function_vars = module
+        .all_inst_iter()
+        .filter(|inst| {
+            inst.class.opcode == Op::Variable
+                && matches!(
+                    inst.operands.first(),
+                    Some(Operand::StorageClass(StorageClass::Function))
+                )
+        })
+        .filter_map(|inst| inst.result_id)
+        .collect::<HashSet<Word>>();
+    let ulong_types = module
+        .types_global_values
+        .iter()
+        .filter(|inst| {
+            inst.class.opcode == Op::TypeInt
+                && matches!(inst.operands.first(), Some(Operand::LiteralBit32(64)))
+                && matches!(inst.operands.get(1), Some(Operand::LiteralBit32(0)))
+        })
+        .filter_map(|inst| inst.result_id)
+        .collect::<HashSet<Word>>();
+    let zeros = module
+        .types_global_values
+        .iter()
+        .filter(|inst| {
+            inst.class.opcode == Op::Constant
+                && matches!(inst.operands.first(), Some(Operand::LiteralBit32(0)))
+        })
+        .filter_map(|inst| inst.result_id)
+        .collect::<HashSet<Word>>();
+    let nulls = module
+        .types_global_values
+        .iter()
+        .filter(|inst| inst.class.opcode == Op::ConstantNull)
+        .filter_map(|inst| inst.result_id)
+        .collect::<HashSet<Word>>();
+    let mut chains = HashMap::<Word, Word>::default();
+    let mut field_chains = HashSet::<Word>::default();
+    for inst in module.all_inst_iter() {
+        if matches!(
+            inst.class.opcode,
+            Op::AccessChain | Op::InBoundsAccessChain
+        ) {
+            if let (Some(result), Some(Operand::IdRef(base))) =
+                (inst.result_id, inst.operands.first())
+            {
+                let root = *chains.get(base).unwrap_or(base);
+                if function_vars.contains(&root) {
+                    chains.insert(result, root);
+                    if inst.operands.len() == 4
+                        && inst.operands[1..].iter().all(|op| {
+                            matches!(op, Operand::IdRef(id) if zeros.contains(id))
+                        })
+                    {
+                        field_chains.insert(result);
+                    }
+                }
+            }
+        }
+    }
+    let mut address_loads = 0usize;
+    let mut null_stores = 0usize;
+    for inst in module.all_inst_iter() {
+        match inst.class.opcode {
+            Op::Load => {
+                if inst.result_type.is_some_and(|ty| ulong_types.contains(&ty))
+                    && matches!(inst.operands.first(), Some(Operand::IdRef(ptr)) if field_chains.contains(ptr))
+                {
+                    address_loads += 1;
+                }
+            }
+            Op::Store => {
+                if matches!(inst.operands.first(), Some(Operand::IdRef(ptr)) if field_chains.contains(ptr))
+                    && matches!(inst.operands.get(1), Some(Operand::IdRef(value)) if nulls.contains(value))
+                {
+                    null_stores += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        address_loads >= 1,
+        "the pointer field must be loaded as a 64-bit address:\n{asm}"
+    );
+    assert_eq!(null_stores, 0, "the pointer field must never be stored as null:\n{asm}");
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[test]
 fn native_query_structure_loaded_from_an_argument_buffer_field_converts_words_4_and_5() {
     fn asm_of(spv: &[u8]) -> String {
         disassemble(spv)

@@ -1,0 +1,58 @@
+--- a/src/nouveau/vulkan/nvkmd/nvrm/nvkmd_nvrm_ctx.c
++++ b/src/nouveau/vulkan/nvkmd/nvrm/nvkmd_nvrm_ctx.c
+@@ -225,15 +225,36 @@
+              : i - 1 < NVRM_GS_N ? __atomic_load_n(&nvrm_gsub_stats[i - 1], __ATOMIC_RELAXED) : 0;
+ }
+ 
+-/* The synchronous flush's back-off (batch 27, measured): pause-spin to 50 us, sched_yield to 1 ms, usleep(50) to
+- * 20 ms, then usleep(200).  The old tail also polled osEvent, a dup of /dev/null that returns at once on macOS. */
++/* The wait back-off. macOS coalesces an ordinary thread's timer sleeps to several milliseconds (measured on the
++ * MateBook: usleep(50) median 0.79 ms / max 3.6 ms, usleep(200) median 10.1 ms, nanosleep(100 us) median 6.0 ms),
++ * so a fence polled with usleep returned 1-13 ms after the GPU had finished (fence-wait post time median 0.55 ms,
++ * p90 3.4 ms; Geekbench's full run took ~7 s longer than on the Intel GPU although its reported kernel runtimes
++ * were faster). sched_yield costs ~1.2 us and returns at once, so poll with pause + sched_yield for the first
++ * NVRM_WAIT_SPIN_MS (default 100 ms; covers every ordinary frame and command buffer), and sleep only for waits
++ * longer than that (where a ~10 ms wake delay is negligible). NVRM_WAIT_SPIN_MS=0 restores the old usleep tiers
++ * (pause-spin to 50 us, sched_yield to 1 ms, usleep(50) to 20 ms, usleep(200)) as the A/B control. */
+ void
+ nvkmd_nvrm_wait_backoff(int64_t waited_ns)
+ {
++   static int64_t spin_ns = -1;
++   if (spin_ns < 0) {
++      const char *e = nvmtl_cfg_getenv("NVRM_WAIT_SPIN_MS");
++      long ms = e && e[0] ? atol(e) : 100;
++      if (ms < 0) ms = 0;
++      if (ms > 60000) ms = 60000;
++      spin_ns = (int64_t)ms * 1000000LL;
++      fprintf(stderr, "nvrm: wait backoff %s (NVRM_WAIT_SPIN_MS=%ld)\n",
++              spin_ns > 0 ? "yield-polls the fence for a short wait, then usleep(200)" : "usleep tiers (yield to 1 ms, usleep(50) to 20 ms, usleep(200))", ms);
++   }
+    if (waited_ns < 50000) {
+ #if defined(__x86_64__)
+       for (int s = 0; s < 64; s++) __builtin_ia32_pause();
+ #endif
++      return;
++   }
++   if (spin_ns > 0) {
++      if (waited_ns < spin_ns) { sched_yield(); return; }
++      usleep(200);
+       return;
+    }
+    if (waited_ns < 1000000) { sched_yield(); return; }
+@@ -1432,12 +1453,11 @@
+          // b73: sleep on the device's graphics completion event (kext selector 6) instead of polling
+          if (nvrm_flush_sleep(ctx, semAdr, ctx->wSeq))
+             continue;
+-         if (waitedUs < 1000) { sched_yield(); continue; }
+-         if (waitedUs < 20000) { usleep(50); continue; }
++         // Fallback without an event fd: the shared yield-poll backoff (NVRM_WAIT_SPIN_MS) instead of the
++         // coarse macOS usleep tiers.
++         nvkmd_nvrm_wait_backoff((int64_t)waitedUs * 1000);
++         continue;
+       }
+-      // b73: WAS poll on ctx->osEvent (a /dev/null dup that returned at once); with no per-channel event the fd
+-      // is -1 and poll would sleep its whole 1000 ms timeout. The plain backoff only.
+-		usleep(200);
+ #if 0
+ 		printf("poll\n");
+       fprintf(stderr, "rSeq: %#" PRIx64 "\n", rSeq);

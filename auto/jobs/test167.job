@@ -1,0 +1,162 @@
+JOB_ID="test167"
+JOB_MODE="custom"
+JOB_BUILD='set -e
+S=src/nullmoth-nvidia-macos-driver/plugin/nvmtl_vk.c
+grep -qF "static size_t nvmtl_vk_reclaim_parked_vram(size_t want, const char *what, uint32_t *park_n_out)" "$S"
+grep -qF "NVMTL_XPROC_REQ_NAME" "$S"
+grep -qF "NVMTL_XPROC_ACK_NAME" "$S"
+grep -qF "NVMTL_NO_XPROC_RECLAIM" "$S"
+grep -qF "NVMTL_XPROC_WAIT_MS" "$S"
+grep -qF "NVMTL_XPROC_COOLDOWN_MS" "$S"
+grep -qF "nvmtl_xproc_pressure_start();" "$S"
+grep -qF "static void nvmtl_xproc_on_request(void)" "$S"
+grep -qF "static size_t nvmtl_xproc_reclaim_signal(size_t want, const char *what)" "$S"
+grep -qF "notify_register_dispatch(NVMTL_XPROC_REQ_NAME" "$S"
+grep -qF "QOS_CLASS_USER_INITIATED, 0), ^(int tok)" "$S"
+grep -qF "notify_post(NVMTL_XPROC_ACK_NAME)" "$S"
+grep -qF "notify_post(NVMTL_XPROC_REQ_NAME)" "$S"
+grep -qF "vk: cross-process pressure reclaim: ON (Darwin notifications %s + .ack; a process at the VRAM wall asks other NVMTL processes for their parked cache; wait %llu ms, cooldown %llu ms; NVMTL_NO_XPROC_RECLAIM=1 turns it off)" "$S"
+grep -qF "vk: cross-process pressure reclaim: OFF (NVMTL_NO_XPROC_RECLAIM=1 or NVMTL_NO_PRESSURE_RECLAIM=1)" "$S"
+grep -qF "vk: cross-process pressure reclaim: another NVMTL process is at the VRAM wall - freed %llu MB (%zu MB parked empty pool blocks, %u parked Private buffers)" "$S"
+grep -qF "vk: cross-process pressure reclaim: signaled other NVMTL processes; freed %llu MB in another process after %llu ms for a %zu-byte %s" "$S"
+grep -qF "vk: pressure reclaim: freed %llu MB (%zu MB parked empty pool blocks, %u parked Private buffers) for a %zu-byte %s" "$S"
+grep -qF "vk: pressure reclaim: %zu-byte sparse private buffer retried into VRAM after freeing parked cache (%llu MB freed, %u parked buffers)" "$S"
+grep -qF "vk: pressure reclaim: %zu-byte private buffer retried into VRAM after freeing parked cache (%llu MB freed, %u parked buffers)" "$S"
+[ "$(grep -cF "nvmtl_vk_reclaim_parked_vram(" "$S")" = 4 ]
+P=scripts/pressure_reclaim_probe.m
+grep -qF "run_park" "$P"
+grep -qF "run_target" "$P"
+grep -qF "mode=park" "$P"
+grep -qF "mode=target=%s" "$P"
+grep -qF "\"park\"" "$P"
+grep -qF "\"target\"" "$P"
+grep -qF "FILL_READY" "$P"
+grep -qF "PARKED" "$P"
+grep -qF "RESULT OK" "$P"
+T=scripts/pressure_reclaim_test.sh
+grep -qF "pressure_reclaim_inflight" "$T"
+grep -qF "NVMTL_NO_PRESSURE_RECLAIM=1" "$T"
+grep -qF "NVMTL_NO_XPROC_RECLAIM=1 $extra" "$T"
+grep -qF "NVMTL_NO_XPROC_RECLAIM=1 NVMTL_PROCESS_ENV=1" "$T"
+grep -qF "retried into VRAM after freeing parked cache" "$T"
+grep -qF "newBufferWithLength:524288 private: VRAM refused" "$T"
+grep -qF "RESULT OK" "$T"
+bash -n "$T"
+X=scripts/xproc_reclaim_test.sh
+grep -qF "xproc_reclaim_inflight" "$X"
+grep -qF "NVMTL_NO_XPROC_RECLAIM=1" "$X"
+grep -qF "vk: cross-process pressure reclaim: another NVMTL process is at the VRAM wall" "$X"
+grep -qF "vk: cross-process pressure reclaim: signaled other NVMTL processes" "$X"
+grep -qF "retried into VRAM after freeing parked cache" "$X"
+grep -qF "newBufferWithLength:524288 private: VRAM refused" "$X"
+grep -qF "parked a 32 MiB large image pool block" "$X"
+grep -qF "RESULT OK" "$X"
+bash -n "$X"
+/usr/bin/python3 -c "import json
+r=json.load(open(\"auto/roadmap.json\",encoding=\"utf-8\"))
+st={s[\"id\"]:s for s in r[\"stages\"]}
+assert st[\"s3\"][\"status\"]==\"done\" and st[\"s4\"][\"status\"]==\"in_progress\"
+assert st[\"s5\"][\"status\"]==\"pending\" and st[\"s6\"][\"status\"]==\"pending\"
+assert \"test167\" in st[\"s4\"][\"detail\"]
+for k in (\"s4\",):
+    assert len(st[k][\"detail\"])<=6000 and len(st[k][\"evidence\"])<=6000, (k,len(st[k][\"detail\"]),len(st[k][\"evidence\"]))
+print(\"roadmap s4 test167 lengths ok\")"
+STAGE="$STAGE" bash scripts/build_nvmtl_plugin_auto.sh
+B="$STAGE/plugin/NVMTLDriver.bundle"
+MB="$B/Contents/MacOS/NVMTLDriver"
+X="$B/Contents/MacOS/libnvmtl_translate.dylib"
+codesign --verify --deep --strict "$B"
+[ "$(lipo -archs "$MB")" = "x86_64" ] && [ "$(lipo -archs "$X")" = "x86_64" ]
+echo "1c38eaac1b17df8dc96fa6c0bea8cd561820d85b114759cf2fc4978e25b2a1bc  $MB" | shasum -a 256 -c -
+echo "68a1b8dc7e03e4e0fcce48ac7f230af658251ae4e1db98968bb4a2e44edef7a7  $X" | shasum -a 256 -c -
+T2="$ROOT/tmp/test167_build_strings.txt"
+strings -a "$MB" > "$T2"
+grep -q "NVMTL_FLAVOR=release" "$T2"
+! grep -q "NVMTL_FLAVOR=dev" "$T2"
+grep -q "Microsoft PowerPoint" "$T2"
+grep -qF "NVMTL_NO_XPROC_RECLAIM" "$T2"
+grep -qF "NVMTL_XPROC_WAIT_MS" "$T2"
+grep -qF "NVMTL_XPROC_COOLDOWN_MS" "$T2"
+grep -qF "vk: cross-process pressure reclaim: ON (Darwin notifications" "$T2"
+grep -qF "vk: cross-process pressure reclaim: OFF (NVMTL_NO_XPROC_RECLAIM=1 or NVMTL_NO_PRESSURE_RECLAIM=1)" "$T2"
+grep -qF "vk: cross-process pressure reclaim: another NVMTL process is at the VRAM wall - freed %llu MB" "$T2"
+grep -qF "vk: cross-process pressure reclaim: signaled other NVMTL processes; freed %llu MB in another process" "$T2"
+grep -qF "vk: pressure reclaim: freed %llu MB" "$T2"
+grep -qF "vk: pressure reclaim: %zu-byte sparse private buffer retried into VRAM" "$T2"
+grep -qF "vk: pressure reclaim: %zu-byte private buffer retried into VRAM" "$T2"
+grep -qF "NVMTL_NO_PRESSURE_RECLAIM" "$T2"
+grep -qF "vk: empty pool blocks stay parked up to their kind'"'"'s cap" "$T2"
+grep -qF "vk: pool idle reaper: freed %u parked empty blocks" "$T2"
+! grep -q "nvmtl-dump-request" "$T2" && ! grep -q "nvmtl-trace-request" "$T2" && ! grep -q "nvmtl-noseed" "$T2"
+[ ! -s "$ROOT/tmp/nvmtl-build/out/build.err" ]
+ls -l "$MB" "$X"
+shasum -a 256 "$MB" "$X"
+cat "$STAGE/plugin/NVMTLDriver.sha256"'
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=1
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0
+bash scripts/xproc_reclaim_test.sh || rc=1
+bash scripts/pressure_reclaim_test.sh || rc=1
+bash scripts/pool_idle_test.sh || rc=1
+bash scripts/core_stress_test.sh || rc=1
+bash scripts/face_detection_test.sh || rc=1
+bash scripts/msaa_sysmem_fault_test.sh || rc=1
+bash scripts/metal3_features_test.sh || rc=1
+t0=$(date +%s)
+bash scripts/mps_corpus_test.sh || rc=1
+t1=$(date +%s)
+dt=$((t1 - t0))
+echo "mps_corpus_test seconds=$dt"
+[ "$dt" -le 360 ] || { echo "FAIL: mps_corpus_test too slow ($dt s)"; rc=1; }
+bash scripts/core_regression_test.sh || rc=1
+bash scripts/status_docs_test.sh || rc=1
+bash scripts/metal_perf_bench.sh --devices 1,0 --repeat 3 --settle 10 --tag test167_repeat3 || rc=1
+/usr/bin/python3 -c "import json,sys,statistics
+d=json.load(open(sys.argv[1])); a=d[\"aggregate\"]
+assert len(d[\"runs\"][\"1\"])==3 and len(d[\"runs\"][\"0\"])==3, {k:len(v) for k,v in d[\"runs\"].items()}
+assert a[\"1\"][\"valid\"]==1 and a[\"0\"][\"valid\"]==1
+assert len(a[\"1\"][\"workloads\"])==8 and all(w[\"valid\"]==1 for w in a[\"1\"][\"workloads\"])
+assert len(a[\"0\"][\"workloads\"])==8 and all(w[\"valid\"]==1 for w in a[\"0\"][\"workloads\"])
+assert a[\"1\"][\"score\"]>=27000, a[\"1\"][\"score\"]
+e1=[float(r[\"elapsed_s\"]) for r in d[\"runs\"][\"1\"]]; e0=[float(r[\"elapsed_s\"]) for r in d[\"runs\"][\"0\"]]
+assert statistics.median(e1)<=80.0, e1
+assert statistics.median(e1)<=statistics.median(e0)+9.0, (e1,e0)
+print(\"repeat3 nvmtl median=%d intel median=%d ratio=%.3fx factory_sum nvmtl=%.3f intel=%.3f elapsed dev1=%s dev0=%s\" % (a[\"1\"][\"score\"], a[\"0\"][\"score\"], a[\"1\"][\"score\"]/float(a[\"0\"][\"score\"]), a[\"1\"][\"factory_sum\"][\"median\"], a[\"0\"][\"factory_sum\"][\"median\"], e1, e0))" tmp/metal_perf_bench/test167_repeat3_summary.json || rc=1
+for r in 1 2 3; do
+  L=tmp/metal_perf_bench/test167_repeat3_r${r}_dev1.err
+  [ -f "$L" ] || { echo "FAIL: missing $L"; rc=1; continue; }
+  grep -q "nvrm: wait backoff yield-polls the fence for a short wait, then usleep(200) (NVRM_WAIT_SPIN_MS=100)" "$L" || { echo "FAIL: $L missing yield-poll wait marker"; rc=1; }
+  if grep -q "NVRM_WAIT_SPIN_MS=0" "$L"; then echo "FAIL: $L used spin0 control"; rc=1; fi
+  N=tmp/metal_perf_bench/test167_repeat3_r${r}_dev1.nvmtl.log
+  [ -f "$N" ] || { echo "FAIL: missing $N"; rc=1; continue; }
+  grep -q "vk: cross-process pressure reclaim: ON (Darwin notifications" "$N" || { echo "FAIL: $N missing cross-process reclaim ON marker"; rc=1; }
+  if grep -aq "cross-process pressure reclaim: signaled" "$N"; then echo "FAIL: $N signaled cross-process reclaim during the benchmark"; rc=1; fi
+  grep -q "compute pipeline cache: ON (NVMTL_CPIPE_CACHE=unset)" "$N" || { echo "FAIL: $N missing compute pipeline cache ON marker"; rc=1; }
+  grep -Eq "compute pipeline cache: (64|128|256|512) hits" "$N" || { echo "FAIL: $N missing compute pipeline cache hit line"; rc=1; }
+  grep -q "BINDLESS heap ready - set 2, 16384 sampled images" "$N" || { echo "FAIL: $N missing 16384-slot bindless heap marker"; rc=1; }
+  if grep -aq "BINDLESS heap FULL\|resid: NO SLOT" "$N"; then echo "FAIL: $N reports heap FULL or NO SLOT"; rc=1; fi
+  nkeys=$(grep -a -c "pipeline key: kernel" "$N" || true)
+  [ "$nkeys" -le 96 ] || { echo "FAIL: $N logged $nkeys pipeline key lines"; rc=1; }
+  grep -q "vk: async texture upload ON (NVMTL_ASYNC_TEX_UPLOAD=unset)" "$N" || { echo "FAIL: $N missing async texture upload ON marker"; rc=1; }
+  grep -q "texture upload staging pool: reused a" "$N" || { echo "FAIL: $N missing staging pool reuse line"; rc=1; }
+  grep -q "copy: parallel host copy ON (NVMTL_PAR_COPY=unset)" "$N" || { echo "FAIL: $N missing parallel host copy ON marker"; rc=1; }
+done
+if grep -aE "VK_ERROR_DEVICE_LOST|device lost|channel FAULTED|MMU fault|fault context|panicked at" tmp/core_stress_test/*.log tmp/core_stress_test/*.err tmp/pool_idle_test/*.log tmp/pool_idle_test/*.err tmp/pressure_reclaim_test/*/main.log tmp/pressure_reclaim_test/*/main.err tmp/pressure_reclaim_test/*/fill.log tmp/pressure_reclaim_test/*/fill.err tmp/xproc_reclaim_test/*/park.log tmp/xproc_reclaim_test/*/park.err tmp/xproc_reclaim_test/*/fill.log tmp/xproc_reclaim_test/*/fill.err tmp/xproc_reclaim_test/*/target.log tmp/xproc_reclaim_test/*/target.err tmp/metal_perf_bench/test167_repeat3_*.log tmp/metal_perf_bench/test167_repeat3_*.err tmp/mps_corpus_test/*.log tmp/mps_corpus_test/*.err tmp/metal3_features_test/*.log tmp/metal3_features_test/*.err tmp/face_detection_test/nvmtl.log tmp/face_detection_test/err.txt tmp/test100_diag/*.nvmtl.log tmp/test100_diag/*.err > tmp/test167_faults.txt 2>/dev/null; then
+  echo "FAIL: driver loss/fault in test logs"; head -5 tmp/test167_faults.txt; rc=1
+fi
+if [ "$rc" = 0 ]; then echo "RESULT OK"; else echo "RESULT FAIL"; fi
+exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_TEST_TIMEOUT=1800
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_ENSURE_WIFI=1
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_NOTES='test167 resource-management/stability fifth change (s4): cross-process VRAM-pressure reclaim of parked cache via Darwin notifications (NVMTLDriver plugin only). Before: nvmtl_vk_reclaim_parked_vram only freed the CALLING process parked empty pool blocks and parked Private buffers; a process at the VRAM wall with no local parked cache still fell back to system memory (res3 sparse / plain placement) or failed while other idle NVMTL processes sat on parked cache (up to 64/192/256 MB pool blocks per kind + 1 GB buffer park). Now: nvmtl_vk.c registers a Darwin notification request handler at device init (nvmtl_xproc_pressure_start(), after g_state=1): notify name com.nullmoth.nvmtl.vram.pressure + ack name .ack, handler on QOS_CLASS_USER_INITIATED global queue calling nvmtl_pool_trim_empty() + bpark_drain_private() under g_state==1, setting g_budget_stale, logging "vk: cross-process pressure reclaim: another NVMTL process is at the VRAM wall - freed %llu MB (%zu MB parked empty pool blocks, %u parked Private buffers)" (rate-limited 16 + every 1024), notify_set_state(ack_token, freed) + notify_post(ack). nvmtl_vk_reclaim_parked_vram() when its own local reclaim freed nothing calls nvmtl_xproc_reclaim_signal(): atomic CAS rate limit NVMTL_XPROC_COOLDOWN_MS default 1000 ms, clears stale ack, notify_post(request), polls notify_check every 1 ms up to NVMTL_XPROC_WAIT_MS default 300 ms; on ack reads notify_get_state bytes (0 -> 1), logs "vk: cross-process pressure reclaim: signaled other NVMTL processes; freed %llu MB in another process after %llu ms for a %zu-byte %s" and returns the remote bytes so res3/plain/image callers retry once into VRAM. Local reclaim keeps its exact old behavior/logs (returns before the cross-process path). NVMTL_NO_XPROC_RECLAIM=1 (or NVMTL_NO_PRESSURE_RECLAIM=1) disables it; init logs ON or OFF markers. Tests: scripts/pressure_reclaim_probe.m gains park <exitfile> (parks 32 MiB large-image pool block + 3 MiB Private buffer, prints PARKED) and target <gofile> <blitfile> <sparse|plain> (creates Metal device early, waits for go, creates 2 MiB sparse or 512 KiB plain Private MTLBuffer, waits for blit, blits and prints target blit status=4/RESULT OK); new scripts/xproc_reclaim_test.sh runs 4 three-process cases (target device created BEFORE VRAM is full, because vkCreateDevice itself needs 192 KiB device-local; park process; fill process with NVMTL_LARGE_IMG_POOL=0 NVMTL_IMAGE_POOL=0 NVMTL_NO_XPROC_RECLAIM=1 that fills VRAM to the wall ~1940 MiB and holds; target allocates under pressure; fill releases its two smallest textures on <hold>.release for deterministic blit metadata; auto/state/xproc_reclaim_inflight): xproc_sparse/xproc_plain assert park receiver freed >=35 MB (pool>=32 MB, >=1 parked buffer), target ON marker + signaled ack + retried into VRAM + no local reclaim + no REFUSED VRAM for the target size; control_sparse/control_plain with NVMTL_NO_XPROC_RECLAIM=1 on park+target assert OFF marker, no signaled/receiver/retry lines and the old res3 / newBufferWithLength:524288 private: VRAM refused fallback markers; every case checks parked block/buffer, fill wall, RELEASED, blit status=4, no fault/panic/leftover process. scripts/pressure_reclaim_test.sh now passes NVMTL_NO_XPROC_RECLAIM=1 to main and fill so the test165/166 local-reclaim regression stays isolated (the fill wall refusals must not trigger a cross-process release of main parked cache). Backups tmp/test167_diag/pre/. Local validation: staged bundle built twice byte-identical main 1c38eaac1b17df8dc96fa6c0bea8cd561820d85b114759cf2fc4978e25b2a1bc (raw 41067123...), translator 68a1b8dc7e03e4e0fcce48ac7f230af658251ae4e1db98968bb4a2e44edef7a7 unchanged; codesign deep strict, x86_64, release/PowerPoint markers, build.err empty; standalone Darwin notify request/ack test 8-65 ms; old-plugin (test166 stack) dry-runs: xproc_reclaim_test 4 cases complete with no leftovers (control cases pass probe/fallback/blit status=4/marker checks except new OFF marker as expected; reclaim cases fail only the new cross-process marker assertions; tmp/test167_diag/xproc_dryrun2.out) and pressure_reclaim_test 4 cases RESULT OK (tmp/test167_diag/pr_dryrun.out). JOB_PLUGIN=1 + JOB_REBOOT=1. Postboot expectations: xproc_reclaim_test RESULT OK (4 cases); pressure_reclaim_test/pool_idle_test/core_stress_test/face_detection(valid=1)/msaa_sysmem_fault/metal3_features/mps_corpus 42/42<=360s/core_regression/status_docs PASS; repeat3 dev1,0 valid=8/8, median>=27000, elapsed<=80 and <=dev0+9s, each dev1 log has cross-process ON marker and no signaled line, existing markers, no fault; output RESULT OK.'

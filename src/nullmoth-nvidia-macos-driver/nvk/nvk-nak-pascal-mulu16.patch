@@ -1,0 +1,121 @@
+--- a/src/nouveau/compiler/nak/builder.rs
++++ b/src/nouveau/compiler/nak/builder.rs
+@@ -500,6 +500,21 @@
+         dst
+     }
+ 
++    /// 16x16 multiply-add when both multiplicands are <= 0xffff: the base XMAD
++    /// (low half x low half + 32-bit addend) already is the exact 32-bit result.
++    fn xmad_mul_u16(&mut self, x: Src, y: Src, z: Src) -> SSAValue {
++        let dst = self.alloc_ssa(RegFile::GPR);
++        self.push_op(OpXmad {
++            dst: dst.into(),
++            srcs: [x, y, z],
++            psl: false,
++            mrg: false,
++            cmode: 0,
++            h1: [false, false],
++        });
++        dst
++    }
++
+     /// High 32 bits of an unsigned 32x32 multiply on Maxwell/Pascal (SM50-SM69).
+     /// The native IMUL.HI is the same slow variable-latency path as IMAD, so build
+     /// it from four half-selected XMADs (xl*yl, xl*yh, xh*yl, xh*yh) and full-rate
+--- a/src/nouveau/compiler/nak/from_nir.rs
++++ b/src/nouveau/compiler/nak/from_nir.rs
+@@ -44,6 +44,64 @@
+         Some(v) => v != "1",
+         None => true,
+     })
++}
++
++/* NVMTL: on SM50-69 a single XMAD computes an unsigned 16x16 product plus a 32-bit
++ * addend. When both multiplicands of imul/imad are provably <= 0xffff, replace the
++ * three-XMAD full 32-bit sequence with that one XMAD. Proven facts: small constants,
++ * zero-extensions from 8/16-bit (u2u32 of an 8/16-bit def: RGBA8 unpack channels),
++ * extract_u8/u16, iand with a <=0xffff mask and logical right shift by 16..31.
++ * NVMTL_NAK_NO_MULU16=1 restores the old codegen for A/B. */
++fn nak_mulu16_enabled() -> bool {
++    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ENABLED.get_or_init(|| match std::env::var_os("NVMTL_NAK_NO_MULU16") {
++        Some(v) => v != "1",
++        None => true,
++    })
++}
++
++fn nak_nir_def_fits_u16(def: &nir_def) -> bool {
++    if def.bit_size <= 16 {
++        return true;
++    }
++    if def.bit_size != 32 || def.num_components != 1 {
++        return false;
++    }
++    let Some(alu) = def.parent_instr().as_alu() else {
++        return false;
++    };
++    match alu.op {
++        nir_op_u2u32 => alu.get_src(0).bit_size() <= 16,
++        nir_op_extract_u8 | nir_op_extract_u16 => true,
++        nir_op_iand => {
++            alu.get_src(0).comp_as_uint(0).is_some_and(|v| v <= 0xffff)
++                || alu.get_src(1)
++                    .comp_as_uint(0)
++                    .is_some_and(|v| v <= 0xffff)
++        }
++        nir_op_ushr => alu
++            .get_src(1)
++            .comp_as_uint(0)
++            .is_some_and(|v| (16..32).contains(&v)),
++        _ => false,
++    }
++}
++
++fn nak_nir_mul_src_fits_u16(src: &nir_alu_src) -> bool {
++    if let Some(v) = src.comp_as_uint(0) {
++        return v <= 0xffff;
++    }
++    let Some(def) = (unsafe { src.src.ssa.as_ref() }) else {
++        return false;
++    };
++    nak_nir_def_fits_u16(def)
++}
++
++fn nak_nir_mul_fits_u16(alu: &nir_alu_instr) -> bool {
++    alu.def.bit_size() == 32
++        && alu.def.num_components == 1
++        && nak_nir_mul_src_fits_u16(alu.get_src(0))
++        && nak_nir_mul_src_fits_u16(alu.get_src(1))
+ }
+ 
+ fn nak_if_condition_uniform(ni: &nir_if) -> bool {
+@@ -1598,7 +1656,11 @@
+             nir_op_imad => {
+                 assert!(alu.def.bit_size() == 32);
+                 if self.sm.sm() >= 50 && self.sm.sm() < 70 {
+-                    b.xmad_mul(srcs(0), srcs(1), srcs(2)).into()
++                    if nak_mulu16_enabled() && nak_nir_mul_fits_u16(alu) {
++                        b.xmad_mul_u16(srcs(0), srcs(1), srcs(2)).into()
++                    } else {
++                        b.xmad_mul(srcs(0), srcs(1), srcs(2)).into()
++                    }
+                 } else {
+                     let dst = b.alloc_ssa(RegFile::GPR);
+                     b.push_op(OpIMad {
+@@ -1622,7 +1684,15 @@
+             }
+             nir_op_imul => {
+                 assert!(alu.def.bit_size() == 32);
+-                b.imul(srcs(0), srcs(1)).into()
++                if self.sm.sm() >= 50
++                    && self.sm.sm() < 70
++                    && nak_mulu16_enabled()
++                    && nak_nir_mul_fits_u16(alu)
++                {
++                    b.xmad_mul_u16(srcs(0), srcs(1), 0.into()).into()
++                } else {
++                    b.imul(srcs(0), srcs(1)).into()
++                }
+             }
+             nir_op_imul_2x32_64 | nir_op_umul_2x32_64 => {
+                 let signed = alu.op == nir_op_imul_2x32_64;

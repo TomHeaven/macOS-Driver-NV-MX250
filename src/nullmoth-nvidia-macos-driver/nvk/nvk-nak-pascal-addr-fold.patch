@@ -1,0 +1,494 @@
+--- a/src/nouveau/compiler/nak_nir.c
++++ b/src/nouveau/compiler/nak_nir.c
+@@ -2481,8 +2481,11 @@
+    return e ? e->data : def;
+ }
+ 
+-static void
+-nak_cg_punroll_apply(nir_shader *nir, struct nak_cg_punroll_plan *p)
++static bool
++nak_cg_punroll_plan_may_fold(struct nak_cg_punroll_plan *p);
++
++static nir_loop *
++nak_cg_punroll_apply(nir_shader *nir, struct nak_cg_punroll_plan *p, nir_def **root_out)
+ {
+    nir_loop *loop = p->loop;
+    nir_block *pre = nir_cf_node_as_block(nir_cf_node_prev(&loop->cf_node));
+@@ -2529,6 +2532,11 @@
+       g = nir_iand(&b, nir_ilt(&b, t0, p->n), g);
+    else if (p->exit_op == nir_op_uge)
+       g = nir_iand(&b, nir_ult(&b, t0, p->n), g);
++   /* NVMTL: keep the counter far below 2^32 so the affine load-offset fold below can prove
++    * that iv + c does not wrap inside a chunk; out-of-range loops just use the rolled tail.
++    * Only loops with a foldable global load pay for the extra compare. */
++   if (nak_cg_punroll_plan_may_fold(p))
++      g = nir_iand(&b, nir_ult(&b, &mphi[ivk]->def, nir_imm_int(&b, 0x7ff00000)), g);
+    nir_push_if(&b, nir_inot(&b, g));
+    nir_jump(&b, nir_jump_break);
+    nir_pop_if(&b, NULL);
+@@ -2569,9 +2577,438 @@
+       }
+       nir_src_rewrite(&ls->src, &mphi[k]->def);
+    }
++   if (root_out)
++      *root_out = &mphi[ivk]->def;
+    ralloc_free(lphi);
++   return m;
++}
++
++
++/* NVMTL: fold affine index offsets of loads inside a punrolled chunk into the LDG immediate.
++ * nak_cg_punroll clones a loop body f times, so each clone's array load rebuilds
++ * base + (u2u64(i + c) << shift) and the backend cannot see that the addresses in one chunk
++ * differ by a constant. The guard above keeps iv < 0x7ff00000, so i + c cannot wrap 32 bits
++ * inside a chunk; a scalar 32-bit global load whose index is affine in the chunk's counter
++ * is rewritten to share the first load's address with the byte delta in the intrinsic base
++ * field (NAK's OpLd offset, the LDG immediate). Constant-offset clones then compile exactly
++ * like the translator's compile-time-unrolled form. Only load_global, load_global_constant and load_global_nv. */
++
++struct nak_cg_affine_ent { nir_def *def; uint32_t off; };
++struct nak_cg_affine_map {
++   struct nak_cg_affine_ent *ent;
++   unsigned count, cap;
++};
++
++static void
++nak_cg_affine_set(struct nak_cg_affine_map *m, nir_def *def, uint32_t off)
++{
++   for (unsigned i = 0; i < m->count; i++) {
++      if (m->ent[i].def == def) { m->ent[i].off = off; return; }
++   }
++   if (m->count == m->cap) {
++      unsigned cap = m->cap ? m->cap * 2 : 32;
++      struct nak_cg_affine_ent *e = realloc(m->ent, cap * sizeof(*e));
++      if (!e) return;
++      m->ent = e; m->cap = cap;
++   }
++   m->ent[m->count++] = (struct nak_cg_affine_ent){ def, off };
+ }
+ 
++static bool
++nak_cg_affine_get(const struct nak_cg_affine_map *m, nir_def *def, uint32_t *off)
++{
++   for (unsigned i = 0; i < m->count; i++) {
++      if (m->ent[i].def == def) { *off = m->ent[i].off; return true; }
++   }
++   return false;
++}
++
++static bool
++nak_cg_src_u32_const(nir_src src, uint32_t *out)
++{
++   if (!nir_src_is_const(src) || nir_src_bit_size(src) != 32)
++      return false;
++   *out = (uint32_t)nir_src_comp_as_uint(src, 0);
++   return true;
++}
++
++static bool
++nak_cg_block_in_loop(nir_block *block, const nir_loop *loop)
++{
++   for (nir_cf_node *n = &block->cf_node; n != NULL; n = n->parent)
++      if (n == &loop->cf_node)
++         return true;
++   return false;
++}
++
++static bool
++nak_cg_def_in_loop(nir_def *def, const nir_loop *loop)
++{
++   nir_instr *instr = nir_def_instr(def);
++   if (instr->type == nir_instr_type_load_const)
++      return false;
++   nir_block *block = instr->block;
++   return block != NULL && nak_cg_block_in_loop(block, loop);
++}
++
++/* Matches base + (u2u64(idx) << shift) or base + u2u64(ishl32(idx, shift)). */
++static bool
++nak_cg_match_scaled_index(nir_def *off64, nir_def **idx_out, unsigned *shift_out)
++{
++   if (off64->bit_size != 64 || off64->num_components != 1)
++      return false;
++   nir_alu_instr *a = nir_def_as_alu_or_null(off64);
++   if (!a)
++      return false;
++   if (a->op == nir_op_ishl) {
++      if (a->src[0].swizzle[0] != 0 || a->src[1].swizzle[0] != 0)
++         return false;
++      uint32_t sh;
++      if (!nak_cg_src_u32_const(a->src[1].src, &sh) || sh >= 32)
++         return false;
++      nir_alu_instr *u = nir_def_as_alu_or_null(a->src[0].src.ssa);
++      if (!u || u->op != nir_op_u2u64 || u->src[0].swizzle[0] != 0)
++         return false;
++      nir_def *idx = u->src[0].src.ssa;
++      if (idx->bit_size != 32 || idx->num_components != 1)
++         return false;
++      *idx_out = idx;
++      *shift_out = sh;
++      return true;
++   }
++   if (a->op == nir_op_u2u64) {
++      if (a->src[0].swizzle[0] != 0)
++         return false;
++      nir_def *inner = a->src[0].src.ssa;
++      if (inner->bit_size != 32 || inner->num_components != 1)
++         return false;
++      nir_alu_instr *s = nir_def_as_alu_or_null(inner);
++      if (s && s->op == nir_op_ishl && s->src[0].swizzle[0] == 0 && s->src[1].swizzle[0] == 0) {
++         uint32_t sh;
++         if (!nak_cg_src_u32_const(s->src[1].src, &sh) || sh >= 32)
++            return false;
++         nir_def *idx = s->src[0].src.ssa;
++         if (idx->bit_size != 32 || idx->num_components != 1)
++            return false;
++         *idx_out = idx;
++         *shift_out = sh;
++         return true;
++      }
++      *idx_out = inner;
++      *shift_out = 0;
++      return true;
++   }
++   return false;
++}
++
++/* Does the original (rolled) body have a scalar 32-bit global load whose index is an affine
++ * function of the loop counter? Only then can unrolling create foldable load groups. */
++static bool
++nak_cg_punroll_plan_may_fold(struct nak_cg_punroll_plan *p)
++{
++   struct nak_cg_affine_map aff = {0};
++   bool found = false;
++   nak_cg_affine_set(&aff, &p->iv->def, 0);
++   nir_block *blocks[2] = { p->a, p->z };
++   for (unsigned bi = 0; bi < 2 && !found; bi++) {
++      nir_foreach_instr(instr, blocks[bi]) {
++         if (instr->type == nir_instr_type_alu) {
++            nir_alu_instr *alu = nir_instr_as_alu(instr);
++            if (alu->def.bit_size != 32 || alu->def.num_components != 1)
++               continue;
++            if (alu->op == nir_op_iadd &&
++                alu->src[0].swizzle[0] == 0 && alu->src[1].swizzle[0] == 0) {
++               uint32_t c, o;
++               if (nak_cg_src_u32_const(alu->src[0].src, &c) &&
++                   nak_cg_affine_get(&aff, alu->src[1].src.ssa, &o))
++                  nak_cg_affine_set(&aff, &alu->def, o + c);
++               else if (nak_cg_src_u32_const(alu->src[1].src, &c) &&
++                        nak_cg_affine_get(&aff, alu->src[0].src.ssa, &o))
++                  nak_cg_affine_set(&aff, &alu->def, o + c);
++            } else if (alu->op == nir_op_mov && alu->src[0].swizzle[0] == 0) {
++               uint32_t o;
++               if (nak_cg_affine_get(&aff, alu->src[0].src.ssa, &o))
++                  nak_cg_affine_set(&aff, &alu->def, o);
++            }
++            continue;
++         }
++         if (instr->type != nir_instr_type_intrinsic)
++            continue;
++         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++         if (intr->intrinsic != nir_intrinsic_load_global &&
++             intr->intrinsic != nir_intrinsic_load_global_constant &&
++             intr->intrinsic != nir_intrinsic_load_global_nv)
++            continue;
++         if (intr->def.bit_size != 32 || intr->def.num_components != 1)
++            continue;
++         nir_def *addr = intr->src[0].ssa;
++         nir_alu_instr *ia = nir_def_as_alu_or_null(addr);
++         if (addr->bit_size != 64 || addr->num_components != 1 || !ia ||
++             ia->op != nir_op_iadd || ia->src[0].swizzle[0] != 0 || ia->src[1].swizzle[0] != 0)
++            continue;
++         for (int t = 0; t < 2; t++) {
++            nir_def *ti = NULL;
++            unsigned ts = 0;
++            uint32_t off;
++            if (nak_cg_match_scaled_index(ia->src[t].src.ssa, &ti, &ts) &&
++                nak_cg_affine_get(&aff, ti, &off) && off < 0x100000) {
++               found = true;
++               break;
++            }
++         }
++         if (found)
++            break;
++      }
++   }
++   free(aff.ent);
++   return found;
++}
++
++struct nak_cg_load_match {
++   nir_intrinsic_instr *intr;
++   bool is_nv;
++   bool reorderable;
++   nir_def *addr;
++   nir_def *base;
++   uint32_t off;
++   unsigned shift;
++   int base_off;
++};
++
++static bool
++nak_cg_block_reorder_safe(nir_block *block)
++{
++   /* Moving a reorderable global load above texture samples and ALU is fine; keep stores, atomics,
++    * barriers and calls in place. */
++   nir_foreach_instr(instr, block) {
++      if (instr->type != nir_instr_type_intrinsic)
++         continue;
++      switch (nir_instr_as_intrinsic(instr)->intrinsic) {
++      case nir_intrinsic_load_global:
++      case nir_intrinsic_load_global_constant:
++      case nir_intrinsic_load_global_nv:
++         break;
++      default:
++         return false;
++      }
++   }
++   return true;
++}
++
++static bool
++nak_cg_fold_block(nir_block *block, const nir_loop *loop,
++                  struct nak_cg_affine_map *aff)
++{
++   bool changed = false;
++   struct nak_cg_load_match cand[64];
++   unsigned ncand = 0;
++
++   nir_foreach_instr_safe(instr, block) {
++      if (instr->type == nir_instr_type_alu) {
++         nir_alu_instr *alu = nir_instr_as_alu(instr);
++         if (alu->def.bit_size != 32 || alu->def.num_components != 1)
++            continue;
++         if (alu->op == nir_op_iadd &&
++             alu->src[0].swizzle[0] == 0 && alu->src[1].swizzle[0] == 0) {
++            uint32_t c, o;
++            if (nak_cg_src_u32_const(alu->src[0].src, &c) &&
++                nak_cg_affine_get(aff, alu->src[1].src.ssa, &o))
++               nak_cg_affine_set(aff, &alu->def, o + c);
++            else if (nak_cg_src_u32_const(alu->src[1].src, &c) &&
++                     nak_cg_affine_get(aff, alu->src[0].src.ssa, &o))
++               nak_cg_affine_set(aff, &alu->def, o + c);
++         } else if (alu->op == nir_op_mov && alu->src[0].swizzle[0] == 0) {
++            uint32_t o;
++            if (nak_cg_affine_get(aff, alu->src[0].src.ssa, &o))
++               nak_cg_affine_set(aff, &alu->def, o);
++         }
++         continue;
++      }
++      if (instr->type != nir_instr_type_intrinsic)
++         continue;
++      nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++      bool is_nv;
++      if (intr->intrinsic == nir_intrinsic_load_global_nv)
++         is_nv = true;
++      else if (intr->intrinsic == nir_intrinsic_load_global ||
++               intr->intrinsic == nir_intrinsic_load_global_constant)
++         is_nv = false;
++      else
++         continue;
++      if (intr->def.bit_size != 32 || intr->def.num_components != 1)
++         continue;
++      nir_def *addr = intr->src[0].ssa;
++      if (addr->bit_size != 64 || addr->num_components != 1)
++         continue;
++      nir_alu_instr *ia = nir_def_as_alu_or_null(addr);
++      if (!ia || ia->op != nir_op_iadd ||
++          ia->src[0].swizzle[0] != 0 || ia->src[1].swizzle[0] != 0)
++         continue;
++      nir_def *s[2] = { ia->src[0].src.ssa, ia->src[1].src.ssa };
++      nir_def *idx = NULL, *base = NULL;
++      uint32_t idx_off = 0;
++      unsigned shift = 0;
++      for (int t = 0; t < 2; t++) {
++         nir_def *ti = NULL;
++         unsigned ts = 0;
++         uint32_t off;
++         if (!nak_cg_match_scaled_index(s[t], &ti, &ts))
++            continue;
++         if (!nak_cg_affine_get(aff, ti, &off))
++            continue;
++         if (nak_cg_def_in_loop(s[1 - t], loop))
++            continue;
++         idx = ti; base = s[1 - t]; shift = ts; idx_off = off;
++         break;
++      }
++      if (!idx || ncand == ARRAY_SIZE(cand))
++         continue;
++      int base_off = 0;
++      if (is_nv && nir_intrinsic_has_base(intr))
++         base_off = nir_intrinsic_base(intr);
++      bool reorderable = intr->intrinsic == nir_intrinsic_load_global_constant ||
++         (nir_intrinsic_has_access(intr) &&
++          (nir_intrinsic_access(intr) & ACCESS_CAN_REORDER) != 0);
++      cand[ncand++] = (struct nak_cg_load_match){ intr, is_nv, reorderable, addr, base, idx_off, shift, base_off };
++   }
++
++   for (unsigned a = 0; a < ncand; a++) {
++      if (!cand[a].intr)
++         continue;
++      unsigned anchor = a, gsize = 0;
++      bool ok = true, all_reorder = true;
++      for (unsigned j = 0; j < ncand; j++) {
++         if (!cand[j].intr || cand[j].base != cand[a].base || cand[j].shift != cand[a].shift)
++            continue;
++         if (gsize == 0)
++            anchor = j;                 /* first in program order: every other load moves earlier */
++         gsize++;
++         all_reorder &= cand[j].reorderable;
++         if (cand[j].off < cand[anchor].off)
++            ok = false;                 /* keep deltas non-negative for the LDG immediate */
++      }
++      if (!ok || gsize < 2 || cand[anchor].off >= 0x100000)
++         continue;
++      for (unsigned j = 0; j < ncand && ok; j++) {
++         if (!cand[j].intr || cand[j].base != cand[a].base || cand[j].shift != cand[a].shift)
++            continue;
++         if (cand[j].off >= 0x100000) { ok = false; break; }
++         int64_t nb = (((int64_t)cand[j].off - (int64_t)cand[anchor].off) << cand[j].shift) + cand[j].base_off;
++         if (nb < 0 || nb > 0x7fffff)
++            ok = false;
++      }
++      if (!ok)
++         continue;
++      nir_def *anchor_addr = cand[anchor].addr;
++      nir_instr *anchor_addr_instr = nir_def_instr(anchor_addr);
++      bool hoist = all_reorder && anchor_addr_instr->block == block && nak_cg_block_reorder_safe(block);
++      if (hoist) {
++         /* A pre-existing load_global_nv keeps its own uaddr/pred operands; only move it if they are
++          * defined outside this block and therefore dominate the new position. */
++         for (unsigned j = 0; j < ncand && hoist; j++) {
++            if (!cand[j].intr || !cand[j].is_nv ||
++                cand[j].base != cand[a].base || cand[j].shift != cand[a].shift)
++               continue;
++            nir_intrinsic_instr *intr = cand[j].intr;
++            for (unsigned si = 1; si < 3; si++) {
++               nir_def *d = intr->src[si].ssa;
++               nir_instr *di = nir_def_instr(d);
++               if (di->type != nir_instr_type_load_const && di->block == block)
++                  hoist = false;
++            }
++         }
++      }
++      nir_instr *cursor = hoist ? &cand[anchor].intr->instr : NULL;
++      for (unsigned j = 0; j < ncand; j++) {
++         if (!cand[j].intr || cand[j].base != cand[a].base || cand[j].shift != cand[a].shift)
++            continue;
++         if (j == anchor)
++            continue;
++         int new_base = (int)((((int64_t)cand[j].off - (int64_t)cand[anchor].off) << cand[j].shift) + cand[j].base_off);
++         nir_intrinsic_instr *intr = cand[j].intr;
++         if (cand[j].is_nv) {
++            nir_src_rewrite(&intr->src[0], anchor_addr);
++            nir_intrinsic_set_base(intr, new_base);
++            if (hoist) {
++               nir_instr_move(nir_after_instr(cursor), &intr->instr);
++               cursor = &intr->instr;
++            }
++            cand[j].intr = NULL;
++            changed = true;
++         } else if (hoist) {
++            /* Create the converted load at the shared address right after the previous group load:
++             * the address pair dies at the end of the chunk's load run instead of spanning its textures. */
++            nir_builder b = nir_builder_at(nir_after_instr(cursor));
++            nir_def *zero = nir_imm_zero(&b, 1, 64);
++            nir_def *tru = nir_imm_bool(&b, true);
++            nir_def *res = nir_load_global_nv(&b, intr->def.num_components, intr->def.bit_size,
++                                              anchor_addr, zero, tru);
++            nir_intrinsic_instr *nv = nir_def_as_intrinsic(res);
++            if (nir_intrinsic_has_access(intr)) {
++               enum gl_access_qualifier access = nir_intrinsic_access(intr);
++               if (intr->intrinsic == nir_intrinsic_load_global_constant)
++                  access |= ACCESS_CAN_REORDER;
++               nir_intrinsic_set_access(nv, access);
++            }
++            if (nir_intrinsic_has_align_mul(intr))
++               nir_intrinsic_set_align_mul(nv, nir_intrinsic_align_mul(intr));
++            if (nir_intrinsic_has_align_offset(intr))
++               nir_intrinsic_set_align_offset(nv, nir_intrinsic_align_offset(intr));
++            nir_intrinsic_set_base(nv, new_base);
++            cursor = &nv->instr;
++            nir_def_replace(&intr->def, res);
++            cand[j].intr = NULL;
++            changed = true;
++         } else {
++            nir_builder b = nir_builder_at(nir_before_instr(&intr->instr));
++            nir_def *zero = nir_imm_zero(&b, 1, 64);
++            nir_def *tru = nir_imm_bool(&b, true);
++            nir_def *res = nir_load_global_nv(&b, intr->def.num_components, intr->def.bit_size,
++                                              anchor_addr, zero, tru);
++            nir_intrinsic_instr *nv = nir_def_as_intrinsic(res);
++            if (nir_intrinsic_has_access(intr)) {
++               enum gl_access_qualifier access = nir_intrinsic_access(intr);
++               if (intr->intrinsic == nir_intrinsic_load_global_constant)
++                  access |= ACCESS_CAN_REORDER;
++               nir_intrinsic_set_access(nv, access);
++            }
++            if (nir_intrinsic_has_align_mul(intr))
++               nir_intrinsic_set_align_mul(nv, nir_intrinsic_align_mul(intr));
++            if (nir_intrinsic_has_align_offset(intr))
++               nir_intrinsic_set_align_offset(nv, nir_intrinsic_align_offset(intr));
++            nir_intrinsic_set_base(nv, new_base);
++            nir_def_replace(&intr->def, res);
++            cand[j].intr = NULL;
++            changed = true;
++         }
++      }
++      for (unsigned j = 0; j < ncand; j++) {
++         if (cand[j].intr && cand[j].base == cand[a].base && cand[j].shift == cand[a].shift)
++            cand[j].intr = NULL;
++      }
++   }
++   return changed;
++}
++
++static bool
++nak_cg_fold_affine_loads(nir_shader *nir, nir_function_impl *impl,
++                         nir_loop **loops, nir_def **roots, unsigned nloops)
++{
++   bool changed = false;
++   for (unsigned li = 0; li < nloops; li++) {
++      struct nak_cg_affine_map aff = {0};
++      nak_cg_affine_set(&aff, roots[li], 0);
++      nir_foreach_block(block, impl) {
++         if (!nak_cg_block_in_loop(block, loops[li]))
++            continue;
++         if (nak_cg_fold_block(block, loops[li], &aff))
++            changed = true;
++      }
++      free(aff.ent);
++   }
++   return changed;
++}
++
+ /* speed267 (patch_predload.py): NVMTL_NAK_NO_PREDLOAD=1 turns off nak_cg_predload and the stride-n punroll. */
+ static bool
+ nak_cg_predload_enabled(void)
+@@ -2757,15 +3194,23 @@
+             np++;
+       }
+       /* plans are disjoint innermost loops; only block indices go stale, and they were read above */
++      nir_loop *made[64];
++      nir_def *roots[64];
++      unsigned nmade = 0;
+       for (unsigned i = 0; i < np; i++) {
+-         nak_cg_punroll_apply(nir, &plans[i]);
++         nir_def *root = NULL;
++         nir_loop *nl = nak_cg_punroll_apply(nir, &plans[i], &root);
++         if (nl && root && nmade < ARRAY_SIZE(made)) { made[nmade] = nl; roots[nmade++] = root; }
+          /* punroll2: M(F/2) between M and L -- the remainder L then runs at most F/2 trips, not F */
+          if (nak_cg_punroll2_enabled() && plans[i].f >= 4) {
+             plans[i].f /= 2;
+-            nak_cg_punroll_apply(nir, &plans[i]);
++            root = NULL;
++            nl = nak_cg_punroll_apply(nir, &plans[i], &root);
++            if (nl && root && nmade < ARRAY_SIZE(made)) { made[nmade] = nl; roots[nmade++] = root; }
+          }
+       }
+-      progress |= nir_progress(np > 0, impl, nir_metadata_none);
++      bool folded = nmade ? nak_cg_fold_affine_loads(nir, impl, made, roots, nmade) : false;
++      progress |= nir_progress(np > 0 || folded, impl, nir_metadata_none);
+    }
+    return progress;
+ }

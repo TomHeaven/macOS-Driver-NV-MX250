@@ -1,0 +1,56 @@
+JOB_ID="test158"
+JOB_MODE="custom"
+JOB_BUILD=''
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0
+mkdir -p tmp/test158_diag
+echo "== unsigned exec / cargo health after recovery reboot =="
+cat > tmp/test158_diag/unsigned_ok.c <<'"'"'CEOF'"'"'
+#include <stdio.h>
+int main(void){ printf("UNSIGNED-EXEC-OK\n"); return 0; }
+CEOF
+xcrun clang -arch x86_64 -O2 -o tmp/test158_diag/unsigned_ok tmp/test158_diag/unsigned_ok.c || rc=1
+codesign -dv tmp/test158_diag/unsigned_ok 2>&1 | grep -q "not signed at all" || { echo "FAIL: unsigned_ok unexpectedly signed"; rc=1; }
+uout=$(auto/bin/run_timeout.py 20 tmp/test158_diag/unsigned_ok 2>/dev/null || true)
+echo "unsigned exec: [$uout]"
+[ "$uout" = "UNSIGNED-EXEC-OK" ] || { echo "FAIL: unsigned Mach-O exec still hangs"; rc=1; }
+cout=$(auto/bin/run_timeout.py 20 "$PWD/tmp/tc/rustup/toolchains/stable-x86_64-apple-darwin/bin/cargo" --version 2>/dev/null || true)
+echo "cargo: [$cout]"
+echo "$cout" | grep -q "^cargo " || { echo "FAIL: cargo not runnable"; rc=1; }
+echo "== MPSNDArray internal storage (writeBytes + synchronizeOnCommandBuffer + exportData/importData) =="
+if [ -f tmp/test158_diag/ndarray_internal.m ]; then
+  xcrun clang -arch x86_64 -O2 -framework Foundation -framework Metal -framework MetalPerformanceShaders -o tmp/test158_diag/ndarray_internal tmp/test158_diag/ndarray_internal.m || rc=1
+  if [ -x tmp/test158_diag/ndarray_internal ]; then
+    NVMTL_PROCESS_ENV=1 NVMTL_LOG_PATH="$RES/ndarray_internal.log" auto/bin/run_timeout.py 300 tmp/test158_diag/ndarray_internal > "$RES/ndarray_internal.out" 2> "$RES/ndarray_internal.err" || { echo "FAIL: ndarray_internal rc=$?"; rc=1; }
+    cat "$RES/ndarray_internal.out"
+    grep -q "^RESULT DONE$" "$RES/ndarray_internal.out" || { echo "FAIL: ndarray_internal incomplete"; rc=1; }
+    [ "$(grep -c "bad=0" "$RES/ndarray_internal.out")" -ge 4 ] || { echo "FAIL: ndarray_internal expected >=4 bad=0 lines"; rc=1; }
+    grep -q "bad=[1-9]" "$RES/ndarray_internal.out" && { echo "FAIL: ndarray_internal mismatches"; rc=1; }
+    if grep -aqE "VK_ERROR_DEVICE_LOST|device lost|channel FAULTED|MMU fault|fault context|panicked at" "$RES/ndarray_internal.err" "$RES/ndarray_internal.log" 2>/dev/null; then echo "FAIL: ndarray_internal driver fault"; rc=1; fi
+  else rc=1; fi
+else
+  echo "FAIL: tmp/test158_diag/ndarray_internal.m missing"; rc=1
+fi
+echo "== MPS corpus 35 cases =="
+bash scripts/mps_corpus_test.sh || rc=1
+echo "== regressions =="
+bash scripts/face_detection_test.sh || rc=1
+bash scripts/msaa_sysmem_fault_test.sh || rc=1
+bash scripts/status_docs_test.sh || rc=1
+bash scripts/core_regression_test.sh || rc=1
+if [ "$rc" = 0 ]; then echo "RESULT OK"; else echo "RESULT FAIL"; fi'
+JOB_PASS_REGEX="RESULT OK"
+JOB_TEST_TIMEOUT=1500
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_ENSURE_WIFI=1
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_NOTES='test158 recovery + diagnostics (no driver/plugin/kext changes; JOB_BUILD empty, backup-known-good only). Installed stack stays test157 (NVRMLegacy b59392c4, NVAccel a5126eb5, NVK d87ffbac, NVMTLDriver 7c17b4ed, translator 9b70c0cb). Context: at 2026-12-27 10:20 local, after lldb -b on an unsigned probe (killed -9 at exec trap), all newly exec-ed unsigned Mach-O binaries (clang probes, cargo/rustc) hang forever in kernel U state; adhoc codesign -s - binaries run; mdworker_shared storm + bluetoothd crash loop. test158 reboots to clear that state. Postboot: (1) compile unsigned C hello without signing and run it (expect UNSIGNED-EXEC-OK), run tmp/tc/.../cargo --version; (2) compile/run tmp/test158_diag/ndarray_internal.m (MPSNDArray internal arrays: matmul + synchronizeOnCommandBuffer + readBytes, exportData, importData roundtrips; expect >=4 bad=0 and RESULT DONE, no fault; MPSNDArray.h documents synchronizeOnCommandBuffer for discrete devices — per swizzle trace MPS readBytes only calls contents, same as on Intel); (3) mps_corpus_test 35/35; (4) face_detection, msaa_sysmem_fault, status_docs, core_regression; output RESULT OK. Diagnostics/evidence in tmp/test158_diag/ and $RES. Next round (test159) plan in agent_progress.json: early text-level reachability pruning of unreachable internal AIR functions in translator before fc specialization/normalization/reflection/parse (copyNDArrayData 19.5MB/27 funcs -> 2 reachable; offline 8.4s; reflection miss 16.4s), use tmp/test158_diag/fc_spec_dump.rs (move back into translator/examples temporarily to time specialization), fixtures tmp/test158_diag/fcdump/fc-5997-0.{ll,txt} (fc 123=6b010200 127=ff000000) + tmp/test157_diag/air1/fc-4363-0.{ll,txt}; verify SPIR-V byte-identical (copyNDArrayData sha 89e76fb6..., matmul 7b084445...) and then add MPSNDArray internal-storage corpus cases.'

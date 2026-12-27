@@ -207,6 +207,11 @@ fn translate_one(ll: &str, st: Stage) -> Result<Vec<u8>, String> {
 }
 
 fn translate_one_here(ll: &str, st: Stage) -> Result<Vec<u8>, String> {
+    // Drop dead internal functions and constant-dead blocks once, before the first attempt and its retries: the retry
+    // path inlines the input text, and the text-level prune is what keeps a large linked library's dead templates out
+    // of that inline. The translator's own lowering prunes again (a no-op on this text, safe on any other).
+    let pruned = metal2vulkan::prune_unreachable_air_functions_text(ll);
+    let ll = pruned.as_deref().unwrap_or(ll);
     // one parse per distinct text for the whole translation, its retries included
     metal2vulkan::with_parse_cache(|| translate_with_pointer_retry(ll, |ll| translate_one_as_written(ll, st)))
 }

@@ -1,0 +1,86 @@
+JOB_ID="test169"
+JOB_MODE="custom"
+JOB_BUILD=''
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0
+grep -qF "lifecycle_stress_probe" scripts/lifecycle_stress_probe.m || { echo "FAIL: probe missing marker"; rc=1; }
+grep -qF "newLibraryWithSource" scripts/lifecycle_stress_probe.m || { echo "FAIL: probe missing unique shader compile"; rc=1; }
+grep -qF "QUEUED %lu" scripts/lifecycle_stress_probe.m || { echo "FAIL: probe missing QUEUED readiness marker"; rc=1; }
+grep -qF "MTLCommandBufferStatusCompleted" scripts/lifecycle_stress_probe.m || { echo "FAIL: probe missing status validation"; rc=1; }
+grep -qF "lifecycle_stress_inflight" scripts/lifecycle_stress_test.sh || { echo "FAIL: test missing inflight marker"; rc=1; }
+grep -qF "kill_round kill_a SIGKILL 65536 0.05 2" scripts/lifecycle_stress_test.sh || { echo "FAIL: test missing SIGKILL round a"; rc=1; }
+grep -qF "kill_round kill_c SIGTERM 262144 0.10 2" scripts/lifecycle_stress_test.sh || { echo "FAIL: test missing SIGTERM round"; rc=1; }
+grep -qF "va_race_stress 3000 3 3" scripts/lifecycle_stress_test.sh || { echo "FAIL: test missing VA race stress"; rc=1; }
+bash -n scripts/lifecycle_stress_test.sh || { echo "FAIL: lifecycle test syntax"; rc=1; }
+t0=$(date +%s)
+bash scripts/lifecycle_stress_test.sh || rc=1
+t1=$(date +%s)
+dl=$((t1 - t0))
+echo "lifecycle_stress_test seconds=$dl"
+[ "$dl" -le 240 ] || { echo "FAIL: lifecycle_stress_test too slow ($dl s)"; rc=1; }
+bash scripts/xproc_reclaim_test.sh || rc=1
+bash scripts/pressure_reclaim_test.sh || rc=1
+bash scripts/pool_idle_test.sh || rc=1
+bash scripts/core_stress_test.sh || rc=1
+bash scripts/face_detection_test.sh || rc=1
+bash scripts/msaa_sysmem_fault_test.sh || rc=1
+bash scripts/metal3_features_test.sh || rc=1
+t2=$(date +%s)
+bash scripts/mps_corpus_test.sh || rc=1
+t3=$(date +%s)
+dm=$((t3 - t2))
+echo "mps_corpus_test seconds=$dm"
+[ "$dm" -le 360 ] || { echo "FAIL: mps_corpus_test too slow ($dm s)"; rc=1; }
+bash scripts/core_regression_test.sh || rc=1
+bash scripts/status_docs_test.sh || rc=1
+bash scripts/metal_perf_bench.sh --devices 1,0 --repeat 3 --settle 10 --tag test169_repeat3 || rc=1
+/usr/bin/python3 -c "import json,sys,statistics
+d=json.load(open(sys.argv[1])); a=d[\"aggregate\"]
+assert len(d[\"runs\"][\"1\"])==3 and len(d[\"runs\"][\"0\"])==3, {k:len(v) for k,v in d[\"runs\"].items()}
+assert a[\"1\"][\"valid\"]==1 and a[\"0\"][\"valid\"]==1
+assert len(a[\"1\"][\"workloads\"])==8 and all(w[\"valid\"]==1 for w in a[\"1\"][\"workloads\"])
+assert len(a[\"0\"][\"workloads\"])==8 and all(w[\"valid\"]==1 for w in a[\"0\"][\"workloads\"])
+assert a[\"1\"][\"score\"]>=27000, a[\"1\"][\"score\"]
+e1=[float(r[\"elapsed_s\"]) for r in d[\"runs\"][\"1\"]]; e0=[float(r[\"elapsed_s\"]) for r in d[\"runs\"][\"0\"]]
+assert statistics.median(e1)<=80.0, e1
+assert statistics.median(e1)<=statistics.median(e0)+9.0, (e1,e0)
+print(\"repeat3 nvmtl median=%d intel median=%d ratio=%.3fx factory_sum nvmtl=%.3f intel=%.3f elapsed dev1=%s dev0=%s\" % (a[\"1\"][\"score\"], a[\"0\"][\"score\"], a[\"1\"][\"score\"]/float(a[\"0\"][\"score\"]), a[\"1\"][\"factory_sum\"][\"median\"], a[\"0\"][\"factory_sum\"][\"median\"], e1, e0))" tmp/metal_perf_bench/test169_repeat3_summary.json || rc=1
+for r in 1 2 3; do
+  L=tmp/metal_perf_bench/test169_repeat3_r${r}_dev1.err
+  [ -f "$L" ] || { echo "FAIL: missing $L"; rc=1; continue; }
+  grep -q "nvrm: wait backoff yield-polls the fence for a short wait, then usleep(200) (NVRM_WAIT_SPIN_MS=100)" "$L" || { echo "FAIL: $L missing yield-poll wait marker"; rc=1; }
+  if grep -q "NVRM_WAIT_SPIN_MS=0" "$L"; then echo "FAIL: $L used spin0 control"; rc=1; fi
+  N=tmp/metal_perf_bench/test169_repeat3_r${r}_dev1.nvmtl.log
+  [ -f "$N" ] || { echo "FAIL: missing $N"; rc=1; continue; }
+  grep -q "vk: cross-process pressure reclaim: ON (Darwin notifications" "$N" || { echo "FAIL: $N missing cross-process reclaim ON marker"; rc=1; }
+  if grep -aq "cross-process pressure reclaim: signaled" "$N"; then echo "FAIL: $N signaled cross-process reclaim during the benchmark"; rc=1; fi
+  grep -q "compute pipeline cache: ON (NVMTL_CPIPE_CACHE=unset)" "$N" || { echo "FAIL: $N missing compute pipeline cache ON marker"; rc=1; }
+  grep -Eq "compute pipeline cache: (64|128|256|512) hits" "$N" || { echo "FAIL: $N missing compute pipeline cache hit line"; rc=1; }
+  grep -q "BINDLESS heap ready - set 2, 16384 sampled images" "$N" || { echo "FAIL: $N missing 16384-slot bindless heap marker"; rc=1; }
+  if grep -aq "BINDLESS heap FULL\|resid: NO SLOT" "$N"; then echo "FAIL: $N reports heap FULL or NO SLOT"; rc=1; fi
+  nkeys=$(grep -a -c "pipeline key: kernel" "$N" || true)
+  [ "$nkeys" -le 96 ] || { echo "FAIL: $N logged $nkeys pipeline key lines"; rc=1; }
+  grep -q "vk: async texture upload ON (NVMTL_ASYNC_TEX_UPLOAD=unset)" "$N" || { echo "FAIL: $N missing async texture upload ON marker"; rc=1; }
+  grep -q "texture upload staging pool: reused a" "$N" || { echo "FAIL: $N missing staging pool reuse line"; rc=1; }
+  grep -q "copy: parallel host copy ON (NVMTL_PAR_COPY=unset)" "$N" || { echo "FAIL: $N missing parallel host copy ON marker"; rc=1; }
+done
+if grep -aE "VK_ERROR_DEVICE_LOST|device lost|channel FAULTED|MMU fault|fault context|panicked at" tmp/lifecycle_stress_test/*.log tmp/lifecycle_stress_test/*.err tmp/core_stress_test/*.log tmp/core_stress_test/*.err tmp/pool_idle_test/*.log tmp/pool_idle_test/*.err tmp/pressure_reclaim_test/*/main.log tmp/pressure_reclaim_test/*/main.err tmp/pressure_reclaim_test/*/fill.log tmp/pressure_reclaim_test/*/fill.err tmp/xproc_reclaim_test/*/park.log tmp/xproc_reclaim_test/*/park.err tmp/xproc_reclaim_test/*/fill.log tmp/xproc_reclaim_test/*/fill.err tmp/xproc_reclaim_test/*/target.log tmp/xproc_reclaim_test/*/target.err tmp/metal_perf_bench/test169_repeat3_*.log tmp/metal_perf_bench/test169_repeat3_*.err tmp/mps_corpus_test/*.log tmp/mps_corpus_test/*.err tmp/metal3_features_test/*.log tmp/metal3_features_test/*.err tmp/face_detection_test/nvmtl.log tmp/face_detection_test/err.txt > tmp/test169_faults.txt 2>/dev/null; then
+  echo "FAIL: driver loss/fault in test logs"; head -5 tmp/test169_faults.txt; rc=1
+fi
+if [ "$rc" = 0 ]; then echo "RESULT OK"; else echo "RESULT FAIL"; fi
+exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_TEST_TIMEOUT=1800
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_ENSURE_WIFI=1
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_NOTES='test169 (test-only inline, JOB_REBOOT=0, no driver/plugin/kext change, no build/install, no sudo, no TCC): s4 concurrent Metal object-lifecycle + abnormal-exit cleanup regression (no driver change needed; the existing test168 known-good stack already passes the new stress in the local dry run). New scripts/lifecycle_stress_probe.m (public Metal API only: stress mode compiles a unique shader library per thread in parallel and runs 6 rounds per thread of shared/private buffers 4 KiB..3 MiB crossing the >=1 MiB res3 threshold, 64x64 shared render target, 512x512 private texture, 4x MSAA + resolve, a fresh compute PSO per round, compute/blit/render encoders, validating compute fill / private-buffer blit fill / render / MSAA pixels on every round; spin mode keeps up to 4 compute command buffers in flight and prints READY pid=, QUEUED N, inflight N for abnormal-exit testing). New scripts/lifecycle_stress_test.sh (installed plugin sha/codesign/release markers + NVRMLegacy test163 markers + session safety snapshot; NVRMLegacy table baseline; auto/state/lifecycle_stress_inflight guard; 4 threads x 6 rounds stress; 4-process concurrent wave; 6 repeated start/exit rounds; existing va_race_stress 3000 3 3 (NVK ICD env); 4 abnormal-exit rounds - SIGKILL 65536 words/0.05 s, SIGKILL 262144/0.15 s, SIGTERM 262144/0.10 s, SIGKILL 65536/0.30 s - signalled after READY+QUEUED with >=2 batches in flight, requiring wait status 137/143, exit within 5 s, no fault markers, NVRMLegacy connection count back to baseline+1 within 5 s, no new panic; post-kill mtlprobe+nvmtltest health and table leak check with the core_stress re-baseline rule; final session safety no new panic/.ips, PowerPoint alive, no leftover probe, no fault dump). Local dry run on the installed test168 stack (tmp/test169_diag/local_run3.out): 69 PASS, RESULT OK, 42.69 s - stress 4x6 rounds_completed=24 fails=0; wave_0..3 and repeat_1..6 PASS; va_race_stress alloc_fail=0 bind_fail=0 create_fail=0; SIGKILL x3 rc=137 and SIGTERM rc=143 with connection count returning to baseline 25 and no panic; post-kill mtlprobe/nvmtltest PASS; tables back to baseline conn=25 obj=1702 map=422 hostmem=0 virt=693 dma=572. Backups tmp/test169_diag/pre/. test169 reruns lifecycle_stress_test (<=240 s), xproc_reclaim_test, pressure_reclaim_test, pool_idle_test, core_stress_test, face_detection_test, msaa_sysmem_fault_test, metal3_features_test, mps_corpus_test (42/42 <=360 s), core_regression_test, status_docs_test, metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test169_repeat3 (valid=8/8, median>=27000, elapsed<=80 and <=dev0+9 s, cross-process ON + existing markers, no fault); expected final RESULT OK.'

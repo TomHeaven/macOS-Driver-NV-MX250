@@ -156,16 +156,30 @@ const char *nvmtl_log_path(void) {
 }
 // NVMTL_LOGF_BEGIN: the one writer of the plugin log. A multi-line writer holds the lock between begin and end so its lines
 // stay together; a failed open leaves the lock free and returns NULL (callers stay silent, as they always did).
+// The log file stays open for the process (one checked open, then unbuffered writes under the lock). Opening and
+// closing it per line cost ~0.15 ms here and ~0.6 ms under load per line: a run that asks for 325 compute pipelines
+// spent 211 ms of its 340 ms in newComputePipelineStateWithFunction just reopening the log for the per-pipeline line
+// (measured full Geekbench run, logged vs unlogged). The release path check (nvmtl_rel_fopen: regular file, one link,
+// owned by this user, no symlink) now runs once at the opening; every write goes straight to the kernel, so a crash
+// still leaves the lines already written. A path change (NVMTL_LOG_PATH edited) reopens on the next line.
 static pthread_mutex_t g_logf_lock = PTHREAD_MUTEX_INITIALIZER;   // not recursive: nothing may log through nvlog between begin and end
+static char g_logf_path[1024];
+static FILE *g_logf_fp;
 FILE *nvmtl_log_begin(void) {
     pthread_mutex_lock(&g_logf_lock);
-    FILE *f = fopen(nvmtl_log_path(), "a");
-    if (!f) pthread_mutex_unlock(&g_logf_lock);
-    return f;
+    const char *path = nvmtl_log_path();
+    if (g_logf_fp && strcmp(g_logf_path, path)) { fclose(g_logf_fp); g_logf_fp = NULL; g_logf_path[0] = 0; }
+    if (!g_logf_fp) {
+        FILE *f = fopen(path, "a");
+        if (!f) { pthread_mutex_unlock(&g_logf_lock); return NULL; }
+        setvbuf(f, NULL, _IONBF, 0);
+        snprintf(g_logf_path, sizeof g_logf_path, "%s", path);
+        g_logf_fp = f;
+    }
+    return g_logf_fp;
 }
 void nvmtl_log_end(FILE *f) {
     if (!f) return;
-    fclose(f);
     pthread_mutex_unlock(&g_logf_lock);
 }
 // The format check rides on the first declaration: nvmtl_vk.h is imported after this definition, and clang ignores an
@@ -1193,7 +1207,8 @@ static int nvmtl_shared_vram_wants(NSUInteger len) {
             if (nvmtl_vk_buffer_create(len, 2, &b->_b)) { nvmtl_alloc_failed("newBufferWithLength"); return nil; }
         }
     }
-    if (b->_storage == MTLStorageModeManaged && !b->_b.map && nvmtl_vk_buffer_create(len, 1, &b->_shadow)) {
+    if (b->_storage == MTLStorageModeManaged && !b->_b.map &&
+        nvmtl_vk_buffer_import_owned(len, &b->_shadow) && nvmtl_vk_buffer_create(len, 1, &b->_shadow)) {
         nvlog("newBufferWithLength:%lu managed: shadow refused - placing it in system memory", (unsigned long)len);
         memset(&b->_shadow, 0, sizeof b->_shadow); nvmtl_vk_buffer_destroy(&b->_b);
         if (nvmtl_vk_buffer_create(len, 1, &b->_b)) { nvmtl_alloc_failed("newBufferWithLength"); return nil; }
@@ -1207,7 +1222,7 @@ static int nvmtl_shared_vram_wants(NSUInteger len) {
     gZeroSkip = bytes != NULL;
     id<MTLBuffer> b = [self newBufferWithLength:len options:o2];
     gZeroSkip = 0;
-    if (b && b.contents && bytes) memcpy(b.contents, bytes, len);
+    if (b && b.contents && bytes) nvmtl_host_copy(b.contents, bytes, len);
     if (b && priv) ((NVMTLBuffer *)b)->_storage = MTLStorageModePrivate;
     if (b && bytes && ((NVMTLBuffer *)b)->_shadow.map) [b didModifyRange:NSMakeRange(0, len)];
     return b; }
@@ -2312,6 +2327,9 @@ static int nvmtl_pipe_cache_on(void) {
     return on;
 }
 static void nvmtl_pc_add(CC_SHA256_CTX *c, uint64_t v) { CC_SHA256_Update(c, &v, sizeof v); }
+// Set while newComputePipelineStateWithDescriptor: is building its wrapper: that caller writes _icb / _askT / _reqTG /
+// _label onto the returned state, so it must never receive (or publish) a shared compute-pipeline cache entry.
+static _Thread_local int nvmtl_cpipe_descriptor_path;
 static NSData *nvmtl_render_pipeline_cache_key(MTLRenderPipelineDescriptor *d, id vfn, id ffn, int noFrag) {
     NVMTLFunction *vf = (NVMTLFunction *)vfn, *ff = (NVMTLFunction *)ffn;
     if (!vf->_spirv.length || !ff->_spirv.length || vf->_needsLink || ff->_needsLink) return nil;
@@ -2787,7 +2805,9 @@ static void nvmtl_log_compute_descriptor(MTLComputePipelineDescriptor *d) {
     }
     NSString *tgWhy = nvmtl_tg_mismatch(kfn, NVMTL_SINCE(10.14, NSUInteger, d.maxTotalThreadsPerThreadgroup, 0), "compute pipeline");
     if (tgWhy) { if (r) *r = nil; return nvmtl_fail(err, tgWhy); }
+    nvmtl_cpipe_descriptor_path++;
     id<MTLComputePipelineState> ps = [self newComputePipelineStateWithFunction:kfn error:err];
+    nvmtl_cpipe_descriptor_path--;
     if ([(id)ps isKindOfClass:[NVMTLComputePipelineState class]]) { ((NVMTLComputePipelineState *)ps)->_icb = NVMTL_SINCE(11.0, BOOL, d.supportIndirectCommandBuffers, NO);
         if (NVMTL_SINCE(11.0, BOOL, d.supportIndirectCommandBuffers, NO)) nvmtl_icb_register_pipeline(ps, YES);
         ((NVMTLComputePipelineState *)ps)->_askT = NVMTL_SINCE(10.14, NSUInteger, d.maxTotalThreadsPerThreadgroup, 0);
@@ -3043,6 +3063,54 @@ static int nvmtl_sampler_cache_match(const nvmtl_sampler_centry *e, const nvmtl_
           linear ? "linear" : "nearest", repeat ? "repeat" : "clamp");
     return s; }
 
+// Compute pipeline state cache (NVMTL_CPIPE_CACHE=0 turns it off). Geekbench builds the same upload kernels'
+// MTLComputePipelineState hundreds of times per run (a measured full run asked for 325 compute pipelines from 27
+// distinct SPIR-V modules and spent 500 ms in newComputePipelineStateWithFunction; 0.5-1.5 ms per repeat while the
+// GPU is busy). Every fresh call rebuilt VkShaderModule + VkPipelineLayout + VkComputePipelines for identical SPIR-V.
+// The key is the sha256 of the SPIR-V bytes plus the function name, AIR key, AIR max-threadgroup attribute and
+// specialized name, so two kernels that happen to translate to the same module never share a state. On a hit the
+// immutable NVMTLComputePipelineState is returned again (callers get +1 through ARC); entries are bounded and evicted
+// oldest-first. Descriptor-built pipelines skip the cache (they mutate the wrapper); machine-code kernels and the
+// vendor/Apple pipeline hooks keep their own path.
+#define NVMTL_CPIPE_CACHE_MAX 256
+static pthread_mutex_t g_cpipe_cache_lock = PTHREAD_MUTEX_INITIALIZER;
+static NSMutableDictionary *g_cpipe_cache;
+static NSMutableArray *g_cpipe_cache_order;
+static int g_cpipe_cache_hits, g_cpipe_cache_misses;
+static int nvmtl_cpipe_cache_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("NVMTL_CPIPE_CACHE");
+        on = !(e && e[0] == '0');
+        nvlog("compute pipeline cache: %s (NVMTL_CPIPE_CACHE=%s)", on ? "ON" : "OFF", e ? e : "unset");
+    }
+    return on;
+}
+static int nvmtl_cpipe_extra_hook(void) {
+    const char *v = getenv("NVMTL_VENDOR_COMPILER"), *a = getenv("NVMTL_APPLE_PIPELINE");
+    return (v && *v) || (a && *a);
+}
+static NSData *nvmtl_compute_pipeline_cache_key(NVMTLFunction *f, NSUInteger attrT) {
+    if (!f || !f->_spirv.length) return nil;
+    NSData *sd = nvmtl_function_spv_digest(f);
+    if (sd.length != CC_SHA256_DIGEST_LENGTH) return nil;
+    CC_SHA256_CTX ctx; CC_SHA256_Init(&ctx);
+    nvmtl_pc_add(&ctx, 0x4350495045ull);   // key version "CPIPE"
+    nvmtl_pc_add(&ctx, (uint64_t)f->_spirv.length);
+    CC_SHA256_Update(&ctx, sd.bytes, CC_SHA256_DIGEST_LENGTH);
+    const char *nm = f->_fname.UTF8String ?: "";
+    const size_t nl = strlen(nm);
+    nvmtl_pc_add(&ctx, (uint64_t)nl); CC_SHA256_Update(&ctx, nm, (CC_LONG)nl);
+    nvmtl_pc_add(&ctx, (uint64_t)(f->_air.length ? 1 : 0));
+    nvmtl_pc_add(&ctx, nvmtl_function_air_key(f));
+    nvmtl_pc_add(&ctx, (uint64_t)attrT);
+    const char *sn = f->_specName.UTF8String ?: "";
+    const size_t sl = sn[0] ? strlen(sn) : 0;
+    nvmtl_pc_add(&ctx, (uint64_t)sl); if (sl) CC_SHA256_Update(&ctx, sn, (CC_LONG)sl);
+    uint8_t dg[CC_SHA256_DIGEST_LENGTH]; CC_SHA256_Final(dg, &ctx);
+    return [NSData dataWithBytes:dg length:sizeof dg];
+}
+
 - (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)fn error:(NSError **)err {
     if (err) *err = nil;
     if (nvmtl_vk_init()) return nvmtl_fail(err, @"newComputePipelineState: Vulkan is not up in this process");
@@ -3063,6 +3131,7 @@ static int nvmtl_sampler_cache_match(const nvmtl_sampler_centry *e, const nvmtl_
             nvmtl_log_end(lg);
         }
     }
+    const int cpipe_needs_link = f && f->_needsLink;
     if (f && f->_needsLink) { NSError *le = nil; id<MTLFunction> lk = nvmtl_link_stage(fn, nil, nil, &le); if (!lk) { if (err) *err = le; return nil; } f = (NVMTLFunction *)lk; fn = lk; }
     // Machine code compiled ahead of time (NVMTLSass.m), from the linker or looked up for this function, runs
     // instead of a Vulkan pipeline, which is then never built for it.
@@ -3101,10 +3170,29 @@ static int nvmtl_sampler_cache_match(const nvmtl_sampler_centry *e, const nvmtl_
                                         userInfo:@{ NSLocalizedDescriptionKey: @"function is not a kernel" }];
         return nil;
     }
+    const NSUInteger cpipe_attrT = nvmtl_air_max_tg(f);
+    NSData *cpipe_key = (!cpipe_needs_link && !nvmtl_cpipe_descriptor_path && !nvmtl_cpipe_extra_hook() &&
+                         !f->_fc.count && !objc_getAssociatedObject(f, &kNVMTLTableFns) && nvmtl_cpipe_cache_on())
+                        ? nvmtl_compute_pipeline_cache_key(f, cpipe_attrT) : nil;
+    if (cpipe_key) {
+        NVMTLComputePipelineState *hit = nil;
+        int logh = 0, hits = 0, misses = 0; unsigned long entries = 0;
+        pthread_mutex_lock(&g_cpipe_cache_lock);
+        if (g_cpipe_cache) hit = g_cpipe_cache[cpipe_key];
+        if (hit) {
+            const int h = ++g_cpipe_cache_hits;
+            if ((h & (h - 1)) == 0) { logh = 1; hits = h; misses = g_cpipe_cache_misses; entries = (unsigned long)g_cpipe_cache.count; }
+        }
+        pthread_mutex_unlock(&g_cpipe_cache_lock);
+        if (hit) {
+            if (logh) nvlog_every("compute pipeline cache: %d hits, %d misses, %lu entries", hits, misses, entries);
+            return hit;
+        }
+    }
     NVMTLComputePipelineState *ps = [NVMTLComputePipelineState new];
     ps->_function = f;
     nvmtl_pipeline_key_log(f, "kernel", &ps->_p);
-    ps->_attrT = nvmtl_air_max_tg(f);
+    ps->_attrT = cpipe_attrT;
     if (nvmtl_vk_compute_pipeline_create(f->_spirv.bytes, f->_spirv.length, &ps->_p)) {
         return nvmtl_fail(err, @"newComputePipelineState: vkCreateComputePipelines FAILED"); }
     if (g_app_edit_last) {
@@ -3116,6 +3204,23 @@ static int nvmtl_sampler_cache_match(const nvmtl_sampler_centry *e, const nvmtl_
           f->_fname.UTF8String, (__bridge void *)ps, (unsigned long)f->_spirv.length);
     nvmtl_vendor_attach_sass(self, ps, f);
     { id apple = nvmtl_vendor_apple_pipeline(self, f); if (apple) return apple; }
+    if (cpipe_key) {
+        int logm = 0, hits = 0, misses = 0; unsigned long entries = 0;
+        pthread_mutex_lock(&g_cpipe_cache_lock);
+        if (!g_cpipe_cache) { g_cpipe_cache = [NSMutableDictionary new]; g_cpipe_cache_order = [NSMutableArray new]; }
+        if (!g_cpipe_cache[cpipe_key]) {
+            if (g_cpipe_cache.count >= NVMTL_CPIPE_CACHE_MAX && g_cpipe_cache_order.count) {
+                id old = g_cpipe_cache_order.firstObject;
+                [g_cpipe_cache_order removeObjectAtIndex:0];
+                [g_cpipe_cache removeObjectForKey:old];
+            }
+            g_cpipe_cache[cpipe_key] = ps; [g_cpipe_cache_order addObject:cpipe_key];
+            const int m = ++g_cpipe_cache_misses;   // count the stored build once
+            if ((m & (m - 1)) == 0) { logm = 1; hits = g_cpipe_cache_hits; misses = m; entries = (unsigned long)g_cpipe_cache.count; }
+        }
+        pthread_mutex_unlock(&g_cpipe_cache_lock);
+        if (logm) nvlog_every("compute pipeline cache: %d hits, %d misses, %lu entries", hits, misses, entries);
+    }
     return ps; }
 
 - (BOOL)supportsRaytracing { const BOOL y = nvmtl_vk_rt_available() != 0; static int said; if (!said++) nvlog("QUERY supportsRaytracing -> %s", y ? "YES" : "NO"); return y; }

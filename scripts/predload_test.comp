@@ -1,0 +1,45 @@
+#version 450
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer A { uint a[]; };
+layout(set = 0, binding = 1, std430) buffer B { uint b[]; };
+layout(set = 0, binding = 2, std430) readonly buffer A4 { uvec4 a4[]; };
+layout(set = 0, binding = 3, std430) buffer B4 { uvec4 b4[]; };
+layout(set = 0, binding = 4, std430) readonly buffer A64 { uvec2 a64[]; };
+layout(set = 0, binding = 5, std430) buffer B64 { uvec2 b64[]; };
+layout(push_constant) uniform PC { uint n; } pc;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    // Touch the descriptor roots outside the branches so the address computation
+    // stays in the common block (the predicated-load pass requires ALU + loads only).
+    uint a0 = a[0];
+    uvec4 a40 = a4[0];
+    uvec2 a640 = a64[0];
+
+    uint v = 0xdeadbeefu;
+    if ((i & 1u) == 0u) {
+        v = a[i] * 3u + 1u;
+    }
+    b[i] = v;
+
+    uint w = 0u;
+    if (i < pc.n) {
+        w = a[i] + 5u;
+    }
+    b[64u + i] = w;
+
+    uvec4 q = uvec4(9u, 8u, 7u, 6u);
+    if ((i & 1u) == 0u) {
+        q = a4[i >> 1] + uvec4(1u, 2u, 3u, 4u);
+    }
+    b4[i] = q;
+
+    uvec2 z = uvec2(0x11223344u, 0x55667788u);
+    if ((i & 1u) == 0u) {
+        z = a64[i >> 1] ^ uvec2(0x0f0f0f0fu, 0x01010101u);
+    }
+    b64[i] = z;
+
+    b[128u + i] = a0 + a40.x + a640.x;
+}

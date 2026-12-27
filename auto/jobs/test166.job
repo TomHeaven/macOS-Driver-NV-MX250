@@ -1,0 +1,73 @@
+JOB_ID="test166"
+JOB_MODE="custom"
+JOB_BUILD=''
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=0
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0
+grep -qF "RELEASED %zu KiB (%d textures)" scripts/pressure_reclaim_probe.m || { echo "FAIL: probe missing RELEASED handshake marker"; rc=1; }
+grep -qF "%s.released" scripts/pressure_reclaim_probe.m || { echo "FAIL: probe missing .released marker"; rc=1; }
+grep -qF "%s.release" scripts/pressure_reclaim_probe.m || { echo "FAIL: probe missing .release marker"; rc=1; }
+grep -qF "\"\$BIN\" fill 30 \"\$hold\"" scripts/pressure_reclaim_test.sh || { echo "FAIL: test does not pass holdfile to fill"; rc=1; }
+grep -qF "fill released held textures for the verification blit" scripts/pressure_reclaim_test.sh || { echo "FAIL: test missing RELEASED assertion"; rc=1; }
+bash scripts/pressure_reclaim_test.sh || rc=1
+bash scripts/pool_idle_test.sh || rc=1
+bash scripts/core_stress_test.sh || rc=1
+bash scripts/face_detection_test.sh || rc=1
+bash scripts/msaa_sysmem_fault_test.sh || rc=1
+bash scripts/metal3_features_test.sh || rc=1
+t0=$(date +%s)
+bash scripts/mps_corpus_test.sh || rc=1
+t1=$(date +%s)
+dt=$((t1 - t0))
+echo "mps_corpus_test seconds=$dt"
+[ "$dt" -le 360 ] || { echo "FAIL: mps_corpus_test too slow ($dt s)"; rc=1; }
+bash scripts/core_regression_test.sh || rc=1
+bash scripts/status_docs_test.sh || rc=1
+bash scripts/metal_perf_bench.sh --devices 1,0 --repeat 3 --settle 10 --tag test166_repeat3 || rc=1
+/usr/bin/python3 -c "import json,sys,statistics
+d=json.load(open(sys.argv[1])); a=d[\"aggregate\"]
+assert len(d[\"runs\"][\"1\"])==3 and len(d[\"runs\"][\"0\"])==3, {k:len(v) for k,v in d[\"runs\"].items()}
+assert a[\"1\"][\"valid\"]==1 and a[\"0\"][\"valid\"]==1
+assert len(a[\"1\"][\"workloads\"])==8 and all(w[\"valid\"]==1 for w in a[\"1\"][\"workloads\"])
+assert len(a[\"0\"][\"workloads\"])==8 and all(w[\"valid\"]==1 for w in a[\"0\"][\"workloads\"])
+assert a[\"1\"][\"score\"]>=27000, a[\"1\"][\"score\"]
+e1=[float(r[\"elapsed_s\"]) for r in d[\"runs\"][\"1\"]]; e0=[float(r[\"elapsed_s\"]) for r in d[\"runs\"][\"0\"]]
+assert statistics.median(e1)<=80.0, e1
+assert statistics.median(e1)<=statistics.median(e0)+9.0, (e1,e0)
+print(\"repeat3 nvmtl median=%d intel median=%d ratio=%.3fx factory_sum nvmtl=%.3f intel=%.3f elapsed dev1=%s dev0=%s\" % (a[\"1\"][\"score\"], a[\"0\"][\"score\"], a[\"1\"][\"score\"]/float(a[\"0\"][\"score\"]), a[\"1\"][\"factory_sum\"][\"median\"], a[\"0\"][\"factory_sum\"][\"median\"], e1, e0))" tmp/metal_perf_bench/test166_repeat3_summary.json || rc=1
+for r in 1 2 3; do
+  L=tmp/metal_perf_bench/test166_repeat3_r${r}_dev1.err
+  [ -f "$L" ] || { echo "FAIL: missing $L"; rc=1; continue; }
+  grep -q "nvrm: wait backoff yield-polls the fence for a short wait, then usleep(200) (NVRM_WAIT_SPIN_MS=100)" "$L" || { echo "FAIL: $L missing yield-poll wait marker"; rc=1; }
+  if grep -q "NVRM_WAIT_SPIN_MS=0" "$L"; then echo "FAIL: $L used spin0 control"; rc=1; fi
+  N=tmp/metal_perf_bench/test166_repeat3_r${r}_dev1.nvmtl.log
+  [ -f "$N" ] || { echo "FAIL: missing $N"; rc=1; continue; }
+  grep -q "compute pipeline cache: ON (NVMTL_CPIPE_CACHE=unset)" "$N" || { echo "FAIL: $N missing compute pipeline cache ON marker"; rc=1; }
+  grep -Eq "compute pipeline cache: (64|128|256|512) hits" "$N" || { echo "FAIL: $N missing compute pipeline cache hit line"; rc=1; }
+  grep -q "BINDLESS heap ready - set 2, 16384 sampled images" "$N" || { echo "FAIL: $N missing 16384-slot bindless heap marker"; rc=1; }
+  if grep -aq "BINDLESS heap FULL\|resid: NO SLOT" "$N"; then echo "FAIL: $N reports heap FULL or NO SLOT"; rc=1; fi
+  nkeys=$(grep -a -c "pipeline key: kernel" "$N" || true)
+  [ "$nkeys" -le 96 ] || { echo "FAIL: $N logged $nkeys pipeline key lines"; rc=1; }
+  grep -q "vk: async texture upload ON (NVMTL_ASYNC_TEX_UPLOAD=unset)" "$N" || { echo "FAIL: $N missing async texture upload ON marker"; rc=1; }
+  grep -q "texture upload staging pool: reused a" "$N" || { echo "FAIL: $N missing staging pool reuse line"; rc=1; }
+  grep -q "copy: parallel host copy ON (NVMTL_PAR_COPY=unset)" "$N" || { echo "FAIL: $N missing parallel host copy ON marker"; rc=1; }
+done
+if grep -aE "VK_ERROR_DEVICE_LOST|device lost|channel FAULTED|MMU fault|fault context|panicked at" tmp/core_stress_test/*.log tmp/core_stress_test/*.err tmp/pool_idle_test/*.log tmp/pool_idle_test/*.err tmp/pressure_reclaim_test/*/main.log tmp/pressure_reclaim_test/*/main.err tmp/pressure_reclaim_test/*/fill.log tmp/pressure_reclaim_test/*/fill.err tmp/metal_perf_bench/test166_repeat3_*.log tmp/metal_perf_bench/test166_repeat3_*.err tmp/mps_corpus_test/*.log tmp/mps_corpus_test/*.err tmp/metal3_features_test/*.log tmp/metal3_features_test/*.err tmp/face_detection_test/nvmtl.log tmp/face_detection_test/err.txt tmp/test100_diag/*.nvmtl.log tmp/test100_diag/*.err > tmp/test166_faults.txt 2>/dev/null; then
+  echo "FAIL: driver loss/fault in test logs"; head -5 tmp/test166_faults.txt; rc=1
+fi
+if [ "$rc" = 0 ]; then echo "RESULT OK"; else echo "RESULT FAIL"; fi
+exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_TEST_TIMEOUT=1800
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_ENSURE_WIFI=1
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_NOTES='test166 (test-only inline, JOB_REBOOT=0, no driver/plugin/kext change, no build/install, no sudo, no TCC): fixes the deterministic control failure from test165. test165 (auto/results/test165) installed plugin 8ae6d23c... and passed everything except pressure_reclaim_test controls: reclaim_sparse/reclaim_plain passed (freed 35 MB = 32 MB parked empty pool block + 1 parked Private buffer, retried into VRAM, blit status=4, no sysmem fallback marker), control_sparse/control_plain with NVMTL_NO_PRESSURE_RECLAIM=1 had no reclaim lines and the expected old fallback markers, but the verification blit after the sysmem-fallback target returned status=5 GPU event segment submission failed because the fill process held VRAM at 100% and NVK vk_meta copy/fill needed a 64 KiB device-local submission allocation (NV_STATUS 0x51 / VK_ERROR_OUT_OF_DEVICE_MEMORY; no fault/panic). Other test165 checks all passed (pool_idle_test, core_stress_test, face_detection 14739 valid=1, msaa_sysmem_fault, metal3_features, mps_corpus 42/42 23 s, core_regression, status_docs, repeat3 dev1 median 33682 vs Intel 21980 = 1.532x, factory_sum 2.937 vs 2.644 s, elapsed 49/49/49 vs 47/48/47, no fault). Fix (test harness only, backups tmp/test166_diag/pre/): scripts/pressure_reclaim_probe.m fill takes an optional holdfile argument; after the main process creates the target it touches <holdfile>.release, the fill process drops its two smallest held textures (prints RELEASED <KiB> (2 textures)) and touches <holdfile>.released, and the main process waits up to 10 s for .released before submitting the verification blit (reclaim markers still come from target creation before any release). scripts/pressure_reclaim_test.sh passes "$hold" to fill, asserts the RELEASED line, codesigns the locally built probe, and documents the handshake. Local run on the installed test165 stack (tmp/test166_diag/local_run.out): all 4 pressure_reclaim_test cases RESULT OK (each RELEASED 6144 KiB (2 textures); reclaim cases freed 35 MB with blit status=4; controls had old fallback markers with blit status=4; no fault/panic/leftover process). test166 runs pressure_reclaim_test + pool_idle_test + core_stress_test + face_detection_test + msaa_sysmem_fault_test + metal3_features_test + mps_corpus_test (42/42 <=360 s) + core_regression_test + status_docs_test + metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test166_repeat3 with valid=8/8, median>=27000, elapsed<=80 s and <=dev0+9 s, log markers, no fault; expected final RESULT OK.'

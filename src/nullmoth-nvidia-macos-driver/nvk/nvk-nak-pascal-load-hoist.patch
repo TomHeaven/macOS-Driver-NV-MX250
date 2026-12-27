@@ -1,0 +1,268 @@
+--- a/src/nouveau/compiler/nak_nir.c
++++ b/src/nouveau/compiler/nak_nir.c
+@@ -2206,6 +2206,256 @@
+       bool p = false;
+       nir_foreach_block(block, impl)
+          p |= nak_cg_ldsink_block(block);
++      progress |= nir_progress(p, impl, nir_metadata_control_flow);
++   }
++   return progress;
++}
++
++/* NVMTL test129: hoist read-only texture/global loads (and the pure address/coordinate
++ * arithmetic that feeds them) before the ALU that consumes their results.  In a punrolled image
++ * loop the cloned NIR is sample -> convert -> accumulate -> sample -> ..., and NAK's prepass
++ * scheduler keeps that order, so each texture fetch is only issued after the previous sample's
++ * conversion and accumulate.  Blocks without stores/atomics/barriers and containing only
++ * read-only loads are reordered with a small topological schedule: loads first, then pure
++ * producers of load addresses, then their consumers.  Compute/kernel SM50-69 only.
++ * NVMTL_NAK_NO_HOIST=1 is the kill switch. */
++#define NAK_CG_HOIST_MAX 256
++
++static bool
++nak_cg_hoist_enabled(void)
++{
++   static int enabled = -1;
++   if (enabled < 0) {
++      const char *e = getenv("NVMTL_NAK_NO_HOIST");
++      enabled = !(e != NULL && e[0] == '1');
++   }
++   return enabled;
++}
++
++static nir_def *
++nak_cg_hoist_def(nir_instr *instr)
++{
++   switch (instr->type) {
++   case nir_instr_type_alu:
++      return &nir_instr_as_alu(instr)->def;
++   case nir_instr_type_tex:
++      return &nir_instr_as_tex(instr)->def;
++   case nir_instr_type_intrinsic:
++      return &nir_instr_as_intrinsic(instr)->def;
++   case nir_instr_type_load_const:
++      return &nir_instr_as_load_const(instr)->def;
++   case nir_instr_type_undef:
++      return &nir_instr_as_undef(instr)->def;
++   default:
++      return NULL;
++   }
++}
++
++struct nak_cg_hoist_ctx {
++   nir_def **defs;
++   uint64_t *adj;
++   uint8_t *indeg;
++   unsigned dst;
++   bool bad;
++};
++
++static void
++nak_cg_hoist_edge(struct nak_cg_hoist_ctx *c, unsigned from, unsigned to)
++{
++   uint64_t bit = 1ull << (to & 63);
++   if (!(c->adj[from * 4 + (to >> 6)] & bit)) {
++      c->adj[from * 4 + (to >> 6)] |= bit;
++      c->indeg[to]++;
++   }
++}
++
++static bool
++nak_cg_hoist_src_cb(nir_src *src, void *data)
++{
++   struct nak_cg_hoist_ctx *c = data;
++   if (!src->ssa)
++      return true;
++   for (unsigned i = 0; i < c->dst; i++) {
++      if (c->defs[i] == src->ssa) {
++         nak_cg_hoist_edge(c, i, c->dst);
++         break;
++      }
++   }
++   return true;
++}
++
++/* 0 = block not eligible, 1 = pure ALU/const, 2 = read-only load-like, 3 = ldc_nv */
++static int
++nak_cg_hoist_kind(nir_instr *instr)
++{
++   switch (instr->type) {
++   case nir_instr_type_alu:
++   case nir_instr_type_load_const:
++   case nir_instr_type_undef:
++      return 1;
++   case nir_instr_type_tex:
++      return 2;
++   case nir_instr_type_intrinsic: {
++      nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++      switch (intr->intrinsic) {
++      case nir_intrinsic_load_global_nv:
++      case nir_intrinsic_load_global:
++      case nir_intrinsic_load_global_constant:
++         if (nir_intrinsic_has_access(intr) &&
++             (nir_intrinsic_access(intr) & (ACCESS_VOLATILE | ACCESS_COHERENT)))
++            return 0;
++         return 2;
++      case nir_intrinsic_ldc_nv:
++         return 3;
++      default:
++         return 0;
++      }
++   }
++   default:
++      return 0;
++   }
++}
++
++static bool
++nak_cg_hoist_block(nir_block *block)
++{
++   nir_instr *instrs[NAK_CG_HOIST_MAX];
++   nir_def *defs[NAK_CG_HOIST_MAX];
++   uint8_t kind[NAK_CG_HOIST_MAX], key[NAK_CG_HOIST_MAX], indeg[NAK_CG_HOIST_MAX];
++   uint8_t done[NAK_CG_HOIST_MAX];
++   unsigned order[NAK_CG_HOIST_MAX];
++   uint64_t adj[NAK_CG_HOIST_MAX * 4];
++   unsigned n = 0;
++   bool has_load = false;
++
++   nir_foreach_instr(instr, block) {
++      if (instr->type == nir_instr_type_phi)
++         continue;
++      if (instr->type == nir_instr_type_jump) {
++         if (instr != nir_block_last_instr(block))
++            return false;
++         continue;
++      }
++      int k = nak_cg_hoist_kind(instr);
++      if (k == 0 || n >= NAK_CG_HOIST_MAX)
++         return false;
++      instrs[n] = instr;
++      defs[n] = nak_cg_hoist_def(instr);
++      kind[n] = k;
++      if (k == 2)
++         has_load = true;
++      n++;
++   }
++   if (!has_load || n < 2)
++      return false;
++
++   memset(adj, 0, sizeof(uint64_t) * 4 * n);
++   memset(indeg, 0, n);
++   struct nak_cg_hoist_ctx ctx = { defs, adj, indeg, 0, false };
++   for (unsigned j = 0; j < n; j++) {
++      ctx.dst = j;
++      nir_foreach_src(instrs[j], nak_cg_hoist_src_cb, &ctx);
++   }
++   int prev_load = -1;
++   for (unsigned i = 0; i < n; i++) {
++      if (kind[i] == 2) {
++         if (prev_load >= 0)
++            nak_cg_hoist_edge(&ctx, prev_load, i);
++         prev_load = i;
++      }
++   }
++
++   uint64_t feeds[4] = {0}, consumes[4] = {0};
++   for (int i = (int)n - 1; i >= 0; i--) {
++      bool f = kind[i] == 2;
++      if (!f) {
++         for (int w = 0; w < 4; w++)
++            if (adj[i * 4 + w] & feeds[w]) { f = true; break; }
++      }
++      if (f)
++         feeds[i >> 6] |= 1ull << (i & 63);
++   }
++   for (unsigned i = 0; i < n; i++) {
++      bool c = kind[i] == 2;
++      if (!c) {
++         for (unsigned p = 0; p < i; p++) {
++            if ((adj[p * 4 + (i >> 6)] & (1ull << (i & 63))) &&
++                (consumes[p >> 6] & (1ull << (p & 63)))) {
++               c = true;
++               break;
++            }
++         }
++      }
++      if (c)
++         consumes[i >> 6] |= 1ull << (i & 63);
++   }
++   for (unsigned i = 0; i < n; i++) {
++      bool f = feeds[i >> 6] & (1ull << (i & 63));
++      bool c = consumes[i >> 6] & (1ull << (i & 63));
++      if (kind[i] == 2)
++         key[i] = 0;
++      else if (f && !c)
++         key[i] = 1;
++      else
++         key[i] = 2;
++   }
++
++   memset(done, 0, n);
++   bool changed = false;
++   for (unsigned k = 0; k < n; k++) {
++      int best = -1;
++      for (unsigned i = 0; i < n; i++) {
++         if (done[i] || indeg[i] != 0)
++            continue;
++         if (best < 0 || key[i] < key[best] || (key[i] == key[best] && i < (unsigned)best))
++            best = (int)i;
++      }
++      if (best < 0)
++         return false; /* cycle: leave the block alone */
++      order[k] = best;
++      done[best] = 1;
++      if (order[k] != k)
++         changed = true;
++      for (int w = 0; w < 4; w++) {
++         uint64_t bits = adj[best * 4 + w];
++         while (bits) {
++            int b = __builtin_ctzll(bits);
++            bits &= bits - 1;
++            unsigned j = (unsigned)(w * 64 + b);
++            if (j < n)
++               indeg[j]--;
++         }
++      }
++   }
++   if (!changed)
++      return false;
++
++   nir_instr *anchor = NULL;
++   nir_instr *pivot = instrs[0];
++   for (unsigned k = 0; k < n; k++) {
++      nir_instr *ins = instrs[order[k]];
++      if (k == 0) {
++         nir_instr_move(nir_before_instr(pivot), ins);
++         anchor = ins;
++      } else {
++         nir_instr_move(nir_after_instr(anchor), ins);
++         anchor = ins;
++      }
++   }
++   return true;
++}
++
++static bool
++nak_cg_hoist_loads(nir_shader *nir)
++{
++   if (!nak_cg_hoist_enabled() ||
++       (nir->info.stage != MESA_SHADER_COMPUTE && nir->info.stage != MESA_SHADER_KERNEL))
++      return false;
++   bool progress = false;
++   nir_foreach_function_impl(impl, nir) {
++      bool p = false;
++      nir_foreach_block(block, impl)
++         p |= nak_cg_hoist_block(block);
+       progress |= nir_progress(p, impl, nir_metadata_control_flow);
+    }
+    return progress;
+@@ -3657,6 +3907,8 @@
+    /* The custom load-first scheduler lengthens simultaneously live values.
+     * Separate this pressure arm from the allocator cap to measure spills. */
+    if (!raw_pressure) OPT(nir, nak_cg_ldsink);
++   if (nak->sm >= 50 && nak->sm < 70)
++      OPT(nir, nak_cg_hoist_loads);
+ 
+    /* speed267: after GCM, sink_loop_incs and ldsink, which can move a uniform TEX handle back under the branch */
+    if (nak->sm >= 100 && getenv("NAK_TEX_UHANDLE") && getenv("NAK_TEX_UHANDLE")[0] == '1')

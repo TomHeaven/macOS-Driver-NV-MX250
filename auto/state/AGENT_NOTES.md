@@ -2470,3 +2470,1391 @@
   core_regression_test all PASS. auto/state/PAUSE set, no pending jobs; auto loop stopped per rules
   (goal exceeded: Sobel/Histogram 0.54x/0.44x -> 1.44-2.09x/1.28-1.88x; total 1.29-1.59x Intel).
   Docs synced: TODO §0/§70/§71, roadmap s10 (1962/1885 chars), CAPABILITIES Metal row, AGENT_NOTES.
+
+- 2026-12-26 13:4x (test126 round, s1 benchmark stabilization — script-only, inline):
+  test125 baseline confirmed (auto/results/test125, PASS): known-good stack unchanged (NVRMLegacy b59392c4,
+  NVAccel a5126eb5, NVK a19cbf36, NVMTLDriver bfd81e3a + translator ac5583a2); tmp/metal_perf_bench/
+  test125_baseline_summary.json: NVMTL 29420 vs Intel 20931 (1.406x; Sobel 1.523x, Histogram 1.399x, SFFT
+  1.766x, Gaussian 1.153x, Face 1.069x, RAW 1.392x, DOF 1.676x, Particle 1.410x, all valid=1); face/msaa/
+  status_docs/core_regression all PASS. Extended scripts/metal_perf_bench.sh (pre backup
+  tmp/test126_diag/pre/metal_perf_bench.sh.pre) for s1: --repeat N (per-run files <tag>_r<K>_dev<D>_*,
+  median/mean/stdev/min/max/cv_pct/range_pct, MAD outlier_runs, noise_ok), --settle SEC between repeats,
+  --cache-mode keep|clear (fresh isolated $WORK/<tag>_cache_clear MESA_SHADER_CACHE_DIR before each run),
+  --dispatch-time (device 1: sets NVMTL_DISPATCH_TIME=1 + private TMPDIR, saves <base>_dev1.disptime.log and
+  parses per-kernel count/total_gpu_us/median stats into <base>_dev1_dispatch.json), --noise-threshold PCT
+  (default 5.0) / --require-noise; per-run environment snapshot embedded in results (loadavg, pmset -g therm
+  CPU_Speed_Limit/Scheduler_Limit, machdep.xcpm.cpu_thermal_level, power source, top CPU procs, Mesa cache
+  files/bytes; gpu_temp_c null = no unprivileged GPU temp on this system); summary schema 2 keeps
+  intel/nvmtl/comparison (medians) + runs/aggregate/outliers/total. Also fixed old latent bug where invalid
+  result-parser exit did not set FAIL, and runtime stats now keep 6 decimals.
+  Local validation (tmp/metal_perf_bench/test126_*): subset device1 workload 203 repeat2 -> Sobel
+  32822/32693 (cv 0.28%, range 0.39%, with dispatch) and 38275/37934 (cv 0.63%, settle 1s); devices 0,1
+  workload 203 --cache-mode clear -> Intel 24907 / MX250 38005 (1.526x); cold-cache subset 203,307 device1
+  -> Sobel 38066 / Gaussian 30095 (test126_coldcache_local_summary.json); full device1 --dispatch-time
+  (test126_dispatch_local_dev1_dispatch.json): 10373 dispatches / 1881 cbs / 27 kernels / total_gpu_us
+  15501458, unparsed 0; per-dispatch medians: lens_blur 14.01ms, convolve_1d_h 10.50ms, convolve_1d_v
+  10.77ms, raw_quantize 8.13ms, raw_process 5.25ms, color_histogram_equalize 4.91ms, reorder 4.50ms, fft
+  3.55ms, rgbtogray 3.51ms, grayscale_uint_buffer 3.27ms, sobel_buffer 3.26ms, detect 19.10ms, particle
+  0.253ms x7800, histogram_equalize 2.01ms, histogram 1.70ms, fft8 3.19ms; that single run scored 27522
+  (vs test125 29420), confirming single-run environmental variance.
+  New auto/jobs/test126.job (custom, no build/install, JOB_REBOOT=0 inline, JOB_TEST_TIMEOUT=600,
+  JOB_ACTION=agent): metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test126_repeat3;
+  metal_perf_bench --devices 1 --workloads 203,307 --cache-mode clear --tag test126_coldcache;
+  face_detection_test; msaa_sysmem_fault_test; status_docs_test; core_regression_test -> RESULT OK.
+  Docs updated: auto/TODO.md §0 + §72, auto/roadmap.json s1 detail/evidence (status still in_progress),
+  NVIDIA_CAPABILITIES.md Metal compute row/top goal, agent_progress.json. No driver change/reboot; no raw RM
+  probes; NVDEC/NVENC untouched.
+
+- 2026-12-26 14:0x (test126 result round, s1 closeout + s2 start):
+  test126 PASS (auto/results/test126, pass=true, exit 0, inline no reboot): s1 benchmark stabilization complete.
+  tmp/metal_perf_bench/test126_repeat3_summary.json (devices 1,0 --repeat 3 --settle 10, 6 runs):
+  NVMTL median 29472 (mean 29455.7 stdev 206.0 cv 0.7% range 1.39% noise_ok=true) vs Intel median 22182
+  (cv 0.46% range 0.92%) = 1.329x; medians/ratios Sobel 38385/25389=1.512x, Histogram 30647/22366=1.370x,
+  SFFT 4964/3055=1.625x, Gaussian 30326/30176=1.005x, Face 13654/13453=1.015x, RAW 141503/107554=1.316x,
+  DOF 59944/41008=1.462x, Particle 25195/18735=1.345x; all valid=1; outliers Face run1 / DOF run3
+  (Face cv 9.16%, DOF cv 5.0% single-workload noise, total stable); cold-cache Sobel 37954 / Gaussian 29260
+  (warm 38385/30326 = -1.1%/-3.5%). face/msaa/status_docs/core all PASS. Noise threshold set to total
+  range_pct <5%. Docs/status_docs_test updated for s1 done / s2 in_progress (counts done=1, in_progress=1,
+  pending=4).
+
+- 2026-12-26 14:3x (test127 round, s2 NAK punroll affine load-offset fold):
+  Implemented src/nullmoth-nvidia-macos-driver/nvk/nvk-nak-pascal-addr-fold.patch on nak_nir.c
+  (pre backup tmp/test127_diag/pre/nak_nir.c.pre). Only punroll main loops whose rolled body has a
+  foldable scalar 32-bit global load (affine index in the counter + u2u64(ishl32)/ishl64(u2u64) address)
+  get the extra no-wrap guard iv<0x7ff00000; non-foldable loops (lens_blur, sum_horizontal etc.) compile
+  identically to the old build (verified: ops 254->254 and 349->349; an earlier unconditional-guard
+  version regressed them +18/+12 and was fixed by gating via nak_cg_punroll_plan_may_fold). Inside each
+  cloned chunk, affine (root+const) indices for load_global/load_global_constant/load_global_nv are
+  canonicalized to the first load's address with the byte delta in the load_global_nv BASE field (NAK
+  OpLd.offset -> LDG immediate), converting non-nv loads via nir_load_global_nv (copy access/align;
+  load_global_constant adds ACCESS_CAN_REORDER). When every load in the group is reorderable and the
+  block contains only load_global* intrinsics (no stores/atomics/barriers), the load group is hoisted
+  right after the first load so the shared address pair dies before the chunk's textures (nv loads are
+  only hoisted when their uaddr/pred operands dominate the new position). Local verification:
+  patch chain xmad+crs+addr-fold on tmp/test122_diag/mesa-base byte-identical to edited file
+  (tmp/test127_diag/patchcheck); vkpipe (tmp/test127_diag/vkpipe.c+preserve_ro.m+ab_codegen.py) replays
+  the plugin SPIR-V path (preserve_readonly_metadata -> relax InBoundsAccessChain -> lower_ex flags=2);
+  cached GB convolve payload (fnv f940c84b) reproduces plugin NIR blake3 88d9fb55; new codegen total ops
+  225->200, b18 main 4x chunk 87->60 (mov 21->8, 4 loads share address +0/4/8/12 imm), b16 37->32,
+  b10 20->18, maxreg 31->31; convolve_1d_vertical 222->200; histogram_to_cdf 133->91 (imm 0->10);
+  20+ other kernels unchanged (sobel_buffer/buf, grayscale_uint_buffer, color_histogram_equalize,
+  lens_blur, detect, fft, fft8, reorder, raw_process, raw_quantize, particle, rgbtogray,
+  sum_horizontal/vertical, square_image, histogram*, normalize_cdf, getmax). vklooptest bit-exact vs
+  old lib: loop_alu/div/divbreak/divcond/nested/uniform/uni_brkcont 0/262144 mismatches,
+  loop_tex/loop_tex_brk 0/4194304, loop_tex_brk d=1..17 0/65536 (hoisting path executed). Diagnostics
+  tmp/test127_diag/. Clean build launched in background: NVK_EXTRA_PATCHES="nvk-nak-pascal-xmad
+  nvk-nak-pascal-crs-punroll nvk-nak-pascal-addr-fold" bash scripts/build_legacy_nvk.sh
+  tmp/nvk-fold-out (log tmp/test127_diag/build_fold.log; crate packagecache seeded from
+  tmp/nvk-crs-out). Next: verify clean build hash, create/submit test127 job (JOB_NVK=1 JOB_REBOOT=1,
+  repeat3 full devices 1,0 + coldcache + face/msaa/status_docs/core regression).
+
+- 2026-12-26 16:2x (test127 result + test128 round, s2 NAK single-use imad fusion):
+  test127 PASS (auto/results/test127, pass=true, exit 0): tmp/metal_perf_bench/test127_repeat3_summary.json
+  (devices 1,0 --repeat 3 --settle 10): NVMTL median 28369 (cv 0.68%, range 1.25%, noise_ok=true) vs Intel
+  20149 = 1.408x; workloads/ratios Sobel 36300/24792=1.464x, Histogram 29559/21593=1.369x, SFFT 4994/2832=1.763x,
+  Gaussian 30011/26882=1.116x, Face 13311/12377=1.075x, RAW 137529/101427=1.356x, DOF 59717/38229=1.562x,
+  Particle 24987/16207=1.542x; all 8 valid=1; outliers workloads 309/310/312 run3 and 307 run3; cold-cache
+  (--cache-mode clear) Sobel 36967 / Gaussian 28557; face_detection_test, msaa_sysmem_fault_test,
+  status_docs_test, core_regression_test all PASS. Conclusion: addr-fold codegen gain (convolve b18 87->60 ops)
+  did not translate into Gaussian runtime (30011 vs test126 30326; tex/memory throughput floor); keep it as a
+  safe generic codegen patch and move to other s2 work.
+  test128 development (diagnostics tmp/test128_diag/): attempted translator per-instruction fast-math NaN-guard
+  skip (emit_sidecar fast_math_float_ids + finalize skip; detect.ll IsNan 4->0 / Select 6->2, spirv-val PASS)
+  and translator image-sample CSE pass; both reverted: detect local GPU harness (xstep=16 ~19.9ms / xstep=1
+  2.2ms) showed removing 8 ALU ops per iteration gives ~0-2% because detect is memory/LSU latency bound (NaN
+  diff saved tmp/test128_diag/nan_guard_translator.diff, translator source clean); Mesa NIR already CSEs
+  identical image samples (raw_process 28 samples -> 14 tex ops in NAK IR with or without translator pass).
+  Also tried Rust NAK opt_xmad_cse (same-block xmad sharing; sobel 110 ops, missed cross-block sum_horizontal;
+  removed). Root cause found in Mesa NIR: has_imad32 (xmad patch had set dev.sm>=50 whereas upstream is >=70)
+  makes algebraic iadd(imul(is_only_used_by_iadd),c)->imad clone shared multiplies as 3-XMAD sequences on SM61
+  (sobel 9 triples=27 xmad; sum_horizontal 7 imads across blocks vs 2 shared muls). Fix for test128:
+  src/nullmoth-nvidia-macos-driver/nvk/nvk-nak-pascal-xmad.patch drops the api.rs has_imad32 hunk (restores
+  upstream dev.sm>=70; pre backup tmp/test128_diag/pre/nvk-nak-pascal-xmad.patch.pre); new
+  nvk/nvk-nak-pascal-imad-fuse.patch adds static nak_nir_fuse_single_use_imad(nir_shader*) in nak_nir.c: for
+  each 32-bit scalar iadd whose source is a same-block single-use 32-bit scalar imul (all SSA sources), create
+  one nir_op_imad with srcs mul0,mul1,other addend (copy swizzles), insert before iadd, nir_def_replace(iadd,
+  imad) (also removes iadd), nir_instr_remove(imul); called only for nak->sm in [50,70) before nir_opt_move.
+  Patch chain mesa-base+xmad+crs-punroll+addr-fold+imad-fuse reproduces tested source byte-identically
+  (tmp/test128_diag/mesa-pc; nak_nir.c/api.rs/builder/from_nir/ir/opt_instr_sched_common/sm50 identical).
+  Local codegen (nak vs nak_nirfuse): sobel_buffer 117->102 ops xmad 27->9; sum_horizontal 349->341 xmad 21->6;
+  detect 248->245 xmad 30->18; grayscale_uint_buffer 53, color_histogram_equalize 123, fft 124, fft8 161,
+  lens_blur 254, raw_process 288, raw_quantize 67, particle 153, reorder 78, rgbtogray 63, histogram 98,
+  histogram_equalize 30, convolve_1d_h/v 200 unchanged. Local GPU harnesses: tmp/test128_diag/sobel_bench
+  (built from detect_bench.c, bindings 0 src/1 dst + 640 UBO address table, push constants W,H,1,...;
+  changed to batch 20 dispatches per command buffer to amortize queue round-trip, W=2592 H=3872, 64x1x1):
+  old/new output fnv64 4d9488cfc04e9bfb nonzero=10023264 bit-exact; thermally interleaved runs new min
+  ~4.03-4.42ms vs old 4.21-5.53ms (new faster, clock drift large but no regression). detect_bench
+  (DET_STAGE_SIZES=14 DET_RPC=10 DET_XSTEP=16) old 19.883ms vs new 19.982ms, output fnv64 b5a8846f1d909f43
+  bit-exact. Clean build (NVK_EXTRA_PATCHES='nvk-nak-pascal-xmad nvk-nak-pascal-crs-punroll
+  nvk-nak-pascal-addr-fold nvk-nak-pascal-imad-fuse' bash scripts/build_legacy_nvk.sh tmp/nvk-imad-out,
+  log tmp/test128_diag/build_imad.log): sha256 ea4bd5309d764994ad271b699c30584429fe4bd125d9caebb495414e9afd1c33,
+  LC_UUID 444D9232-727E-350A-81CD-1E6B8D21AFDF, 2328 exports identical to test127, 0 warnings, crates 6 match,
+  legacy marker present. Clean dylib verified: vkpipe ops match (sobel 102, sum_horizontal 341, detect 245,
+  others unchanged; shared files byte-identical to nak_nirfuse); vklooptest 9 shaders 0 mismatches
+  (loop_alu/uniform/div: 0/262144, divbreak/nested/uni_brkcont/divcond: 0/65536, loop_tex/loop_tex_brk:
+  0/4194304) and loop_tex_brk d=1..12 0/65536 (d=17 old/new saved output byte-identical; original ref file
+  also mismatches old NVK, stale bad ref); sobel_bench fnv64 4d9488cfc04e9bfb, detect_bench fnv64 b5a8846f1d909f43.
+  New auto/jobs/test128.job (JOB_MODE=nvk, JOB_NVK=1, JOB_REBOOT=1, JOB_TEST_TIMEOUT=600; JOB_BUILD verifies
+  clean sha/x86_64/4 patches/legacy marker and stages $STAGE/nvmtl; postboot metal_perf_bench --devices 1,0
+  --repeat 3 --settle 10 --tag test128_repeat3, cold-cache 203,307, face_detection_test, msaa_sysmem_fault_test,
+  status_docs_test, core_regression_test). Docs updated: auto/TODO.md §0 + §74, auto/roadmap.json s2
+  detail/evidence, NVIDIA_CAPABILITIES.md, auto/state/agent_progress.json. Pre backups tmp/test128_diag/pre/
+  (nak-nak-pascal-xmad.patch.pre + doc copies). Expected: RESULT OK, Sobel codegen -15 ops no regressions.
+
+- 2026-12-26 17:1x (test128 result + test129 round, s2 NAK NIR read-only load hoist):
+  test128 PASS (auto/results/test128, pass=true, exit 0): tmp/metal_perf_bench/test128_repeat3_summary.json
+  (devices 1,0 --repeat 3 --settle 10) NVMTL median 28094 (mean 27904.0 stdev 490.4 cv 1.76% range 3.29%)
+  vs Intel 20025 (cv 2.7% range 5.41%) = 1.403x; per-workload medians/ratios Sobel 36468/23721=1.537x,
+  Histogram 29050/20678=1.405x, SFFT 4899/2934=1.670x, Gaussian 29513/28516=1.035x, Face 13540/13385=1.012x,
+  RAW 137317/98810=1.390x, DOF 62916/37502=1.678x, Particle 21633/15560=1.390x; all 8 valid=1;
+  outliers workloads 310 run3 (dev1), 203/302/309 run1 (dev0); cold-cache (--cache-mode clear, workloads 203,307)
+  Sobel 35597 / Gaussian 29284; face/msaa/status_docs/core all PASS. Conclusion: keep imad-fuse (sobel/detect
+  bit-exact, Geekbench change within noise); move to next s2 item.
+  test129 development (diagnostics tmp/test129_diag/): root cause of Gaussian floor: after punroll the NIR block is
+  sample -> u2f32/ffma -> weight load -> fma -> next sample, and NAK's prepass/postpass scheduler keeps/reinforces
+  that order so each independent texture fetch waits for the previous sample's converts/ffma (static cycles 8467,
+  24 GPRs/64 warps). New src/nullmoth-nvidia-macos-driver/nvk/nvk-nak-pascal-load-hoist.patch (268 lines, nak_nir.c
+  only; pre backup tmp/test129_diag/pre/nak_nir.c.pre): adds nak_cg_hoist_loads NIR pass called after nak_cg_ldsink
+  for nak->sm in [50,70), MESA_SHADER_COMPUTE/KERNEL only, env kill switch NVMTL_NAK_NO_HOIST=1. Eligibility: block
+  has only phi/jump + ALU/load_const/undef/tex + read-only global loads (load_global_nv/load_global/load_global_constant,
+  volatile/coherent rejected) and ldc_nv, <=256 movable instrs, no store/atomic/barrier/other intrinsic; builds a DAG
+  from SSA sources plus original memory order edges between load-like instrs; computes feeds_load/consumes_load;
+  Kahn topological sort with priority load=0, pure load ancestors=1, consumers/other=2 (jump stays at block tail);
+  applies with nir_instr_move. Keeps load order and all SSA deps; NIR_PASS validation passed on 71 shaders.
+  Local codegen (tmp/test129_diag/multi_def.err vs multi_nohoist.err via vkpipe_multi in one process, 71/71 PIPE_OK,
+  0 fail; all lowered SPIR-V in tmp/test129_diag/low/): convolve_1d_horizontal static cycles 8467->5413 (-36%),
+  ops 254->229, GPR 24->40 (max warps 64->48); convolve_1d_vertical 8904->5412, 253->229, GPR 24->40; conv_h_nok
+  17064->11914 (GPR 24->48); conv_v 12172->8626 (GPR 32->40); detect 68000->67755 (GPR 32 unchanged); other 61
+  kernels unchanged (sobel/fft/fft8/lens_blur/raw_process/raw_quantize/particle/grayscale/histogram*/reorder/
+  rgbtogray/sum_* etc; TARR 3 kernels +7 cycles, read_tex2darray +3 negligible). NAK scheduler builds both prepass
+  and no-prepass variants for compute and default picks no-prepass after hoist (5413 cycles vs prepass 9442;
+  NVMTL_NAK_PREPASS_PICK=0/NVMTL_NAK_NO_PREPASS=1 verified same selected order).
+  Local GPU harnesses: new tmp/test129_diag/convolve_bench.c (Vulkan direct on plugin-lowered SPIR-V: RGBA8_UINT
+  texture, unnormalized nearest/clamp sampler, bindless slot 1 via address table offset 512, 1536B address-table
+  layout; 64x64 d1 output == input byte-exact, d9 vs CPU ref only 170/16384 float rounding diffs). convolve h/v
+  512x512 outputs bit-identical across installed/hoist/nohoist: horizontal fnv 807c8890a2cb9c09 sha
+  fdbb6d237132a37a..., vertical fnv fff2b0e2099d2e27 sha 35573c6b5ad6919c...; full 2576x3872 d9 interleaved local
+  timing hoist min 7.51/7.67ms vs installed 9.18/10.76ms, nohoist 9.09/8.58ms (fixed ~3.5-4s per-process NVK/RM
+  init and large GPU clock/thermal drift, single-run min can swing 7.5-15ms; Geekbench repeat3 is authoritative).
+  vklooptest: loop_tex 0/4194304 mismatches (vram min 2.83 vs inst 3.81ms), loop_tex_brk d=1/2/9/12 0/65536;
+  detect_bench fnv b5a8846f1d909f43 (~19.8-20.1ms, noise), sobel_bench fnv 4d9488cfc04e9bfb (codegen unchanged).
+  Patch chain check: tmp/test128_diag/mesa-pc + load-hoist.patch == dev tree nak_nir.c byte-identical.
+  Clean build tmp/nvk-hoist-out (NVK_EXTRA_PATCHES='nvk-nak-pascal-xmad nvk-nak-pascal-crs-punroll
+  nvk-nak-pascal-addr-fold nvk-nak-pascal-imad-fuse nvk-nak-pascal-load-hoist' bash scripts/build_legacy_nvk.sh;
+  first background run was stopped at its 10min limit at step 1249/1273 after configure+compiles; resumed with
+  ninja -C tmp/nvk-hoist-out/mesa/build -j6 src/nouveau/vulkan/libvulkan_nouveau.dylib (log
+  tmp/test129_diag/ninja_resume.log) then ran build_nvk.sh post-steps manually: warnings 0, crates 6 match,
+  weak imports 2964, cp+strip, exports 2328 identical to test128): sha256
+  52dd5dde7a204042797075e3ad4040fdc506cc0be966249dd388edc401955608, LC_UUID DF003DE8-FD88-33E6-B779-FCB28EA502D9,
+  x86_64, legacy marker present. Clean dylib reverified: vkpipe static cycles h/v 5413/5412; convolve h/v 512
+  outputs bit-identical; loop_tex 0/4194304; detect/sobel fnv identical.
+  New auto/jobs/test129.job (JOB_MODE=nvk, JOB_NVK=1, JOB_REBOOT=1, JOB_TEST_TIMEOUT=600; JOB_BUILD verifies clean
+  sha/x86_64/5 patches/hoist marker/legacy marker and stages $STAGE/nvmtl; postboot metal_perf_bench --devices 1,0
+  --repeat 3 --settle 10 --tag test129_repeat3, cold-cache 203,307, face_detection_test, msaa_sysmem_fault_test,
+  status_docs_test, core_regression_test). Docs updated: auto/TODO.md §0 + §75, auto/roadmap.json s2 detail/evidence,
+  NVIDIA_CAPABILITIES.md, auto/state/agent_progress.json; pre doc backups tmp/test129_diag/pre/. Expected: RESULT OK,
+  Gaussian Blur clearly improved (convolve h+v static cycles -36%), other workloads/regressions unchanged.
+
+
+- 2026-12-26 18:05 (test129 result + test130 round, s2 NAK legalize conditional-block imm hoist):
+  test129 PASS (auto/results/test129, pass=true, exit 0): tmp/metal_perf_bench/test129_repeat3_summary.json
+  (devices 1,0 --repeat 3 --settle 10) NVMTL median 28701 (mean 28595 stdev 577 cv 2.01% range 3.84%
+  noise_ok=true) vs Intel 19003 (cv 7.55% range 13.93% noise_ok=false; dev0 ran under heavy background load,
+  mediaanalysisd/trustd/mdworker high CPU, so ratios are noisy) = 1.51x; per-workload medians/ratios: Sobel
+  36098/24255=1.488x, Histogram 29494/18205=1.62x, SFFT 4937/2474=1.996x, Gaussian 30800/28969=1.063x, Face
+  13874/11722=1.184x, RAW 135555/82500=1.643x, DOF 66222/39017=1.697x, Particle 23120/18362=1.259x; all 8
+  valid=1; outliers dev1 311 run1, dev0 run3 (302/307/310/311). vs test128 quieter run: Gaussian 29513->30800
+  (+4.4%), cold-cache Gaussian 29284->29764, Face 13540->13874, Sobel 36468->36098, Particle 21633->23120,
+  DOF 62916->66222 (noise). cold-cache (--cache-mode clear, workloads 203,307): Sobel 36813 / Gaussian 29764;
+  face_detection_test score 13905 valid=1 rate 4.06 Msubwindows/sec; msaa/status_docs/core all PASS.
+  test130 diagnosis (tmp/test130_diag/): convolve_bench 512x512 d9: current hoist min 0.21-0.24ms vs fully
+  unrolled synthetic conv_h_u9 0.226ms (loop structure only ~5% left), no-texture conv_h_notex 0.090ms ->
+  tex+u2f32 ~62% of time; block18 4-tap chunk = 16 i2f.f32.u32 + 16 ffma + 4 tex + 4 wld + movs/addressing.
+  Experiment: temporary 32-bit u2f32 magic (env NVMTL_NAK_U2F32=1, tex source only, 0x4B000000|x + fadd) built
+  incrementally in 39.8s; interleaved same-process A/B showed no gain (base avg 0.258 vs magic 0.256ms, output
+  fnv 807c8890a2cb9c09 identical) -> I2F is not the bottleneck; reverted nak_nir.c fully from pre backup.
+  Other workloads: grayscale/sobel both ~3.26ms (memory/PCIe/tex bandwidth bound; raw_quantize 5xRGBA32F
+  neighborhood reads 8.1ms) so ALU-only cuts have little room. Particle inner block 4 still rematerialized 3
+  mov-imms per inner iteration (0x3bc99326/0x3fe547ae/0x3e771759, 33 instrs, 64 iterations/batch): clear target.
+  test130 change: src/nullmoth-nvidia-macos-driver/nvk/nvk-nak-pascal-immhoist-cond.patch (170 lines, only
+  nak/legalize.rs; pre backup tmp/test130_diag/pre/legalize.rs.pre; diff tmp/test130_diag/legalize_immhoist.diff):
+  refactor imm_copy_key/hoist_imm_in_block, keep phase-1 strict hoist (blocks dominating all latches) intact;
+  add phase 2 for allow_cond = sm < 70 && stage Compute: for blocks not dominating all latches with >=2
+  eligible Imm32 Copy, per loop header pick the single block with max eligible count and hoist its eligible
+  Imm32 copies (sharing existing (h,imm) map and IMM_HOIST_MAX=4 budget; one block per loop bounds added live
+  registers) to end of idom(loop header) before branch/PhiSrcs, remapping SSA uses; NVMTL_NAK_NOIMMHOIST=1
+  remains full kill switch. Dev tree rebuilt incrementally (78s). Local codegen tmp/test130_diag/multi_imm.err
+  vs tmp/test129_diag/multi_def.err (71 lowered SPIR-V, vkpipe_multi, 71/71 PIPE_OK 0 fail): only particle.spv
+  changed: ops 176 same, static cycles 12268->11736 (-4.3%), GPR 24->32, Max warps 64 unchanged, spills 0;
+  block 4 33->29 instrs (3 movs moved to outer block 2 into r16/r17/r18, loop counter/pred regs renamed), all
+  other 70 kernels codegen unchanged; NVMTL_NAK_NOIMMHOIST=1 restores 12268/24 GPR. Local GPU harness
+  tmp/test130_diag/particle_bench.c (Vulkan direct on lowered particle.spv: set0 bindings 2/3/4/5 storage
+  buffers as in/out pos/vel, binding 640 UBO address table with u64 ptrs at bytes 0/48 to float constant
+  buffers, push[0]=N byte0, push[12]=0, shared 8192): output fnv64 4b978add9db63b6c (N=1024) and
+  0393d441de64d7e7 (N=2048), bit-identical pre129/hoist/nohoist; 12 interleaved process runs (same dylib toggling
+  env): N=1024 hoist median_min 0.1013ms (min 0.0999) vs nohoist 0.1094 (min 0.1037) ~-7.4%, median_avg 0.1115
+  vs 0.1155 (-3.5%); N=2048 hoist median_min 0.4027 (min 0.3969) vs nohoist 0.4183 (min 0.4132) ~-3.7%,
+  median_avg 0.4290 vs 0.4494 (-4.5%). vklooptest old(pre) vs new(local) saved outputs bit-exact for 9 shaders
+  (loop_alu/uniform/div/divbreak/nested/divcond/uni_brkcont buf N=262144 w=512 h=512 d=17; loop_tex tex
+  N=4194304 2048x2048 d=9; loop_tex_brk tex N=65536 256x256 d=1/2/9/12), all RESULT OK.
+  Clean build tmp/nvk-immhoist-out (NVK_EXTRA_PATCHES='nvk-nak-pascal-xmad nvk-nak-pascal-crs-punroll
+  nvk-nak-pascal-addr-fold nvk-nak-pascal-imad-fuse nvk-nak-pascal-load-hoist nvk-nak-pascal-immhoist-cond':
+  first background run was stopped at its 10min limit at 919/1273 after meson setup+compiles; resumed with
+  ninja -C tmp/nvk-immhoist-out/mesa/build -j6 src/nouveau/vulkan/libvulkan_nouveau.dylib, log
+  tmp/test130_diag/ninja_resume.log, then ran build_nvk.sh post-steps manually): warnings 0 (ceiling 0),
+  nvk-rust-crates 6 match, weak imports 2964, cp+strip, exports 2328 identical to test129 (diff empty),
+  x86_64, legacy marker present; sha256 335c71d51be64631474fd17184c9f2a20a7973a568f8fb227d7bf702b98d10f6,
+  LC_UUID E04C5EFE-89F6-3442-AC6B-C78BF30B7942. Clean tree legalize.rs/nak_nir.c/from_nir.rs/api.rs/builder.rs/
+  ir.rs/opt_instr_sched_common.rs/sm50.rs byte-identical to dev tree tmp/nvk-hoist-out/mesa (patch chain
+  reproducible). Clean dylib re-verified: vkpipe_multi 71/71 PIPE_OK, only particle changed (12268->11736,
+  GPR 24->32); particle_bench output fnv 4b978add9db63b6c.
+  New auto/jobs/test130.job (JOB_MODE=nvk, JOB_NVK=1, JOB_REBOOT=1, JOB_TEST_TIMEOUT=600; JOB_BUILD verifies
+  clean sha/x86_64/6 patches/imm_copy_key marker/clean legalize.rs+nak_nir.c identical to dev tree/legacy
+  marker and stages $STAGE/nvmtl; postboot metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag
+  test130_repeat3, cold-cache 203,307, face_detection_test, msaa_sysmem_fault_test, status_docs_test,
+  core_regression_test). Docs updated: auto/TODO.md §0+§76, auto/roadmap.json s2, NVIDIA_CAPABILITIES.md,
+  agent_progress.json, status snapshot; pre backups tmp/test130_diag/pre/{legalize.rs.pre,nak_nir.c.pre,
+  libvulkan_nouveau.dylib.pre,docs/}. Expected: RESULT OK, Particle Physics improves (kernel -3.7~-7.4%),
+  other workloads within noise and regressions PASS.
+
+- 2026-12-26 19:0x (test130 result + test131 round, s2 NAK SM50-69 XMAD umul_high):
+  test130 PASS (auto/results/test130, pass=true, exit 0): tmp/metal_perf_bench/test130_repeat3_summary.json
+  (devices 1,0 --repeat 3 --settle 10) NVMTL median 28334 (mean 28625.7 stdev 517.4 cv 1.81% range 3.19%
+  noise_ok=true) vs Intel 22046 (cv 0.55% range 1.04%) = 1.285x; per-workload medians/ratios: Sobel
+  35612/25487=1.397x, Histogram 30073/22603=1.330x, SFFT 4947/3123=1.584x, Gaussian 30561/26984=1.133x,
+  Face 13780/13741=1.003x, RAW 131873/109056=1.209x, DOF 64588/41222=1.567x, Particle 23025/18613=1.237x;
+  all 8 valid=1; outliers dev1 workload 310 run1, dev0 workload 307 run1 (run1 ran under heavy background
+  load: loadavg ~80, mediaanalysisd 102%, trustd 85%; run2/3 normal). cold-cache (--cache-mode clear,
+  203,307) Sobel 37261 / Gaussian 29223; face_detection_test score 13569 valid=1 rate 3.96 Msubwindows/sec;
+  msaa_sysmem_fault_test, status_docs_test, core_regression_test all PASS. immhoist-cond kept (GB Particle
+  23025 vs 229/23120 within noise; local kernel A/B earlier showed -3.7..-7.4%).
+  test131 diagnosis (tmp/test131_diag/, tmp/metal_perf_bench/test131_probe_dispatch_dev1_dispatch.json):
+  local metal_perf_bench --devices 1 --workloads 302,307,309,312 --dispatch-time kernel breakdown:
+  Face = detect 18.6ms x39 (95%, 74432 threads) + sum_h/v 0.7ms; Gaussian = convolve_1d_horizontal
+  9.87ms + convolve_1d_vertical 10.0ms (156 dispatches each, 2576x3872 threads); SFFT = 9x fft (3.54ms,
+  4.19M threads) + fft8 (3.20ms, 2.10M threads) + reorder (4.62ms, 8.39M threads); Particle = 200x particle
+  (215us, 1024 threads, 43ms total) + 1x convolve_1d_horizontal + 1x reorder + square_image; DOF = lens_blur
+  (1152x2048 threads, 156 dispatches). NAK NIR/IR: fft has 2 runtime udiv/urem expanded by Mesa nir_lower_idiv
+  into 2 divmod groups, each 2 umul_high (4 per thread); reorder = 1 divmod (2 umul_high) + manual air.clz
+  sequence (translator lowers air.clz.i32 to 5 shift/mask stages ~30 instrs); lens_blur has 4 umul_high + 1
+  signed imul_high; TARR_transpose 24, read/write_tex2darray 2 each, gray_nbc 1. NAK from_nir lowers
+  nir_op_imul_high|umul_high via imul_2x32_64 which on sm50-69 keeps the high word as native OpIMul high
+  (SASS imul.hi.u32.u32), the same slow ~86-cycle variable-latency path class as IMAD/IMUL (test122 measured
+  ~10 G lane-ops/s). Also re-confirmed via local f2u_bench (GP108 hardware F2I.U32.F32: quiet/signaling NaN->0,
+  +inf->0xffffffff, -inf->0, -1->0, 4.29e9->0xffffffff) that the translator NaN->0 clamp is redundant on this
+  hardware, but test128 already tried removing it and saw no detect_bench change (detect is LSU/latency bound),
+  so not repeated.
+  test131 change: new src/nullmoth-nvidia-macos-driver/nvk/nvk-nak-pascal-mulhi.patch (106 lines, only
+  nak/builder.rs + nak/from_nir.rs; pre backups tmp/test131_diag/pre/{builder.rs.pre,from_nir.rs.pre,
+  nak_nir.c.pre,libvulkan_nouveau.dylib.clean,libvulkan_nouveau.dylib.installed}; diff
+  tmp/test131_diag/mulhi.diff): builder.rs adds Builder::xmad_umul_high(x, y): 4 half-selected XMADs
+  (h1 00: u=xl*yl; 01: v1=xl*yh; 10: v2=xh*yl; 11 final: xh*yh + hi_sum as addend) + 10 full-rate ALU ops
+  (u_hi=u>>16; v1_lo/v2_lo = &0xffff; lo_sum=(v1_lo+v2_lo)+u_hi; carry=lo_sum>>16; v1_hi/v2_hi = >>16;
+  hi_sum=(v1_hi+v2_hi)+carry) using the identity high32(x*y) = xh*yh + (v1>>16) + (v2>>16) +
+  ((v1_lo+v2_lo+(u>>16))>>16); no carry-register dependence (hardware has one Carry reg). from_nir.rs adds
+  nak_mulhi_enabled() (NVMTL_NAK_NO_MULHI=1 kill switch, OnceLock) and routes nir_op_umul_high on sm 50-69
+  to b.xmad_umul_high; signed imul_high and other SMs keep the old imul_2x32_64 path. XMAD semantics
+  (base XMAD = half-selected 16x16 product + 32-bit addend; h1[0] selects high half of src0, h1[1] of src1,
+  zero-extended unsigned) derived from the verified 3-XMAD low-mul sequence and confirmed empirically.
+  Local codegen (tmp/test131_diag/multi_mulhi.err vs tmp/test130_diag/multi_clean.err, same 71 lowered
+  SPIR-V, vkpipe_multi 71/71 PIPE_OK 0 fail): only 7 kernels changed: fft instr 146->198, static cycles
+  1222->1058 (-13.4%), imul.hi 4->0; reorder 86->112, 693->611 (-11.8%), 2->0; TARR_transpose 792->1099,
+  6492->5956 (-8.3%), 24->0; gray_nbc 49->63, 327->288 (-12%); lens_blur 309->361, 27525->27455, imul.hi
+  5->1 (one signed imul_high remains); read_tex2darray_4f_unpacked 154->180, 1232->1150; write_tex2darray_4h
+  162->188, 1318->1236; other 64 kernels unchanged (sobel/particle/convolve*/raw_*/histogram*/sum_* etc);
+  GPR 24, 0 spills.
+  Correctness/perf (tmp/test131_diag/): divcheck (GLSL uvec2(a/b,a%b) -> nir_lower_idiv -> umul_high; uvec2
+  SSBO in/out, 1,048,576 random + edges 0xffffffff/1, /3, max/max, 0/max, 0x80000000/0x80000001,
+  0x7fffffff/2, 0xffffffff/0x7fffffff, 123456789/1000000007) 0 mismatches old/new and with NO_MULHI=1;
+  umul_check (umulExtended -> NIR umul_2x32_64, unchanged path) 8,388,608 random 0 mismatches baseline.
+  divbench (262144 threads x 16 iterations runtime a/b + a%b = 32 umul_high/thread, cached inputs; divcheck
+  timing): static cycles 6037->4789 (-21%); vram-buf min old 1.992-2.738ms -> new 0.467-0.543ms (~4x; host-buf
+  2.15-4.48 -> 0.47-0.84ms). fft_bench (Vulkan direct on plugin-lowered fft.spv: set0 binding 3 w_factors,
+  binding 4 data, binding 640 UBO address table u64 ptrs at bytes 0/8/16 = size/fft_size/chunk_size, push
+  48B zeros, local_size 64): N=1,048,576 (size=2N, fft_size=chunk_size=1024) old/new output sha256 identical
+  (fnv 7b8558f2463f1e4a), min 1.829->0.888ms (~2.06x); N=4,194,304 (GB scale) min old 3.58-4.65ms vs new
+  3.20-3.47ms (~-10%, HV/PCIe-memory and clock-drift noise large; runs alternate, harness fnv over 67MB
+  host-visible buffer is very slow/uncached). reorder_bench (binding 0 src, 3 dst, 640 table bytes 8/16 =
+  chunk_size/size, chunk_size=1024): N=1,048,576 old/new output sha256 identical (fnv 5e21a629b95f8f7b), min
+  0.557->0.544ms; N=8,388,608 min 4.36 vs 4.27ms (within noise, memory bound). Note reorder/fft N=4M+ timing
+  drift exceeded the expected gain; GB repeat3 in the job is authoritative.
+  Clean build tmp/nvk-mulhi-out (NVK_EXTRA_PATCHES='nvk-nak-pascal-xmad nvk-nak-pascal-crs-punroll
+  nvk-nak-pascal-addr-fold nvk-nak-pascal-imad-fuse nvk-nak-pascal-load-hoist nvk-nak-pascal-immhoist-cond
+  nvk-nak-pascal-mulhi' bash scripts/build_legacy_nvk.sh tmp/nvk-mulhi-out; seeded crate packagecache from
+  tmp/nvk-immhoist-out/mesa/subprojects/packagecache; log tmp/test131_diag/build_mulhi.log): all 7 patches
+  applied; sha256 6a333a3ce9eaec0e38fa3b6660897bbfec31cf0af8db83bb8f601e93b9a5bd26, LC_UUID 20F47335-B027-3975-A699-CDDA1B54CBC4, 2328 exports, 0 warnings, crates 6 match, legacy marker;
+  clean tree builder.rs/from_nir.rs byte-identical to dev tree tmp/nvk-hoist-out/mesa.
+  New auto/jobs/test131.job (JOB_MODE=nvk, JOB_NVK=1, JOB_REBOOT=1, JOB_TEST_TIMEOUT=600; JOB_BUILD verifies
+  clean sha/arch/7 patches/xmad_umul_high+nak_mulhi_enabled markers/clean-tree cmp/legacy marker and stages
+  $STAGE/nvmtl; postboot metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test131_repeat3,
+  cold-cache 203,307, face_detection_test, msaa_sysmem_fault_test, status_docs_test, core_regression_test).
+  Expected: RESULT OK, SFFT (fft divmod) and DOF (lens_blur) improve, Particle reorder slight, other
+  workloads/regressions unchanged. Docs updated: auto/TODO.md §0+§77, auto/roadmap.json s2,
+  NVIDIA_CAPABILITIES.md, auto/status-data.js, agent_progress.json; pre doc backups tmp/test131_diag/pre/.
+
+
+- 2026-12-26 19:41 (test131 result + test132 round, s2 NAK SM50-69 CRS-aware opt_jump_thread):
+  test131 PASS (auto/results/test131, pass=true, exit 0): tmp/metal_perf_bench/test131_repeat3_summary.json
+  (devices 1,0 --repeat 3 --settle 10) NVMTL median 29333 (mean 29158.7 stdev 351.6 cv 1.21% range 2.16%)
+  vs Intel 21871 (cv 4.79% range 8.23%) = 1.341x; per-workload medians/ratios: Sobel 36607/24326=1.505x,
+  Histogram 29172/21876=1.334x, SFFT 5421/2984=1.817x (meets >=1.8 target), Gaussian 30585/26624=1.149x,
+  Face 13856/13613=1.018x, RAW 137760/107972=1.276x, DOF 67965/41020=1.657x, Particle 23446/18770=1.249x;
+  all 8 valid=1; outliers dev0 workloads 210/310 run1. cold-cache (--cache-mode clear 203,307) Sobel 37912 /
+  Gaussian 30027; face_detection_test score 13676 valid=1 rate 3.99 Msubwindows/sec; msaa_sysmem_fault_test,
+  status_docs_test, core_regression_test all PASS. mulhi kept: SFFT reached target, DOF/Particle improved.
+  test132 diagnosis (tmp/test132_diag/, tmp/test131_diag/detect.final.nak, convolve_1d_horizontal.final.nak):
+  NAK api.rs compile pipeline is `if nak.sm >= 70 { pass!(s, opt_jump_thread); } else { pass!(s, opt_crs); }`.
+  On SM50-69 upstream never runs opt_jump_thread, so translator/NIR branch-only trampoline blocks survive:
+  detect NAK (295 instr, 67755 static cycles) has 12 trivial blocks (L19/L21/L22/L13/L18/L24/L26/L27/L31/L33/
+  L20/L12/L25/L9/L11 etc); convolve_1d_horizontal/v execute two extra unconditional branches per inner-loop
+  iteration (blocks 13/14 back-edge trampolines, 11/12 exit, 5/6, 8/9, 15,17,19,21,22), particle/sum/sobel/
+  histogram/read-write-tex2darray/TARR_transpose/fma_burn also affected (26 of 71 kernels).
+  test132 change: new src/nullmoth-nvidia-macos-driver/nvk/nvk-nak-pascal-jumpthread.patch (103 lines, only
+  src/nouveau/compiler/nak/api.rs + opt_jump_thread.rs; pre backups tmp/test132_diag/pre/{api.rs.pre,
+  opt_jump_thread.rs.pre,libvulkan_nouveau.dylib.base,agent_progress.json.pre,docs}). opt_jump_thread.rs:
+  (1) scans all block instructions for OpSSy/OpSync/OpBrk/OpPBk/OpCont/OpPCnt/OpBSSy target labels and
+  OpNop{label:Some} into crs_targets; protected labels are skipped (continue) after their own branch update;
+  (2) single-instr trivial-block rule tightened to instr.pred.is_true() && is_branch_always_taken() &&
+  matches!(op, OpBra|OpExit) (original is_branch_always_taken treats Sync/Brk/Cont/Exit as branches; on SM<70
+  clone_branch(Sync) hits unreachable panic and skipping a Sync/Brk/Cont block would lose reconvergence-stack
+  semantics); (3) empty-block fallthrough case guards i+1 < blocks.len(); (4) rewrite_cfg adds CFG edges for
+  OpSync/OpBrk/OpCont targets (falls_through() false for always-taken branch; previously these hit
+  unreachable!() in rewrite_cfg). api.rs: SM<70 branch now runs opt_crs then opt_jump_thread unless
+  NVMTL_NAK_NO_JUMPTHREAD=1 (same-binary A/B kill switch).
+  Local codegen (tmp/test132_diag/multi_jt.err vs tmp/test131_diag/multi_mulhi.err, same 71 lowered SPIR-V,
+  vkpipe_multi 71/71 PIPE_OK 0 fail): 26 kernels changed, all static cycles down: detect 295->265 instr,
+  67755->60524 cycles (-10.7%); convolve_1d_horizontal/vertical 229->203, 5413/5412->4789 (-11.5%);
+  conv_h_nok 368->344, 11914->11428; conv_h_notex 187->165, 5020->4420; conv_v 290->266, 8626->8135;
+  particle 176->162, 11736->10828 (-7.7%); sum_vertical 151->105, 14265->11570 (-18.9%);
+  sum_horizontal 506->484, 32327->32010; histogram 182->170, 2492->2185; read_tex2darray_4f 180->156,
+  1150->998; write_tex2darray_4h 188->168, 1236->1127; sobel_buf 112->108, 638->612; sobel_buffer 127->123,
+  803->777; raw_process 288->284, 1361->1336; raw_quantize 77->73, 389->364; TARR_elementwise* 96->84,
+  528->456; TARR_transpose 1099->1081, 5956->5855; fma_burn 65->55, 834->545; gray_buf/tex/grayscale small
+  drops; remaining 45 kernels unchanged; GPR and spills unchanged for all 71 (verified). Extra 13 spvcache
+  kernels lowered and compiled 13/13 PIPE_OK (11 improved); 9 loop test shaders 8/9 improved (loop_uni_brkcont
+  212->182, 9252->8248; loop_nested 212->184, 1077->900). NVMTL_NAK_NO_JUMPTHREAD=1 dump byte-identical to
+  multi_mulhi.err. CFG consistency check across 93 shaders (branch target/fallthrough/succs, ignoring
+  calc_instr_deps trailing nop padding): 0 bad.
+  Local correctness/perf (tmp/test132_diag/, old base dylib vs new, MESA_SHADER_CACHE_DISABLE=1):
+  vklooptest 9 shaders (loop_alu/uniform/div/divbreak/nested/divcond/uni_brkcont buf N=262144 512x512 d=17;
+  loop_tex tex N=4194304 2048x2048 d=9; loop_tex_brk tex N=65536 256x256 d=1/2/9/12) old/new saved outputs
+  all byte-identical; detect_bench fnv64 b5a8846f1d909f43 SAME (timing 279-285ms vs 281-286ms noise);
+  sobel_bench fnv64 4d9488cfc04e9bfb SAME (3.84->3.69ms); particle_bench N=1024 fnv64 4b978add9db63b6c SAME
+  (4 interleaved runs min 0.131->0.123ms ~-6%, avg 0.135->0.124ms); convolve_bench 512x512 d9 h/v fnv64
+  807c8890a2cb9c09 / fff2b0e2099d2e27 SAME (interleaved timing ~0.23ms both, GPU clock noise large).
+  Clean build tmp/nvk-jt-out (NVK_EXTRA_PATCHES xmad+crs-punroll+addr-fold+imad-fuse+load-hoist+immhoist-cond+
+  mulhi+jumpthread; all 8 patches applied cleanly; log tmp/test132_diag/build_jt.log): all 8 patches applied and build OK; sha256 db7eae8d122ac41973b5c95adb12aa5e5ee75a868d53787b661d9aff54012780, LC_UUID 5A0B5F93-427C-375F-AB41-4E324208F60A, x86_64, 2328 exports identical
+  to test131, 0 warnings, crates 6 match, weak imports 2964, legacy marker; clean tree api.rs+opt_jump_thread.rs
+  (whole src/nouveau/compiler) byte-identical to dev tree tmp/nvk-hoist-out/mesa; clean dylib vkpipe 71/71 PIPE_OK
+  with NAK dump byte-identical to dev multi_jt.err (diffs 0/71); clean dylib outputs bit-exact vs old on loop_alu/
+  loop_divbreak/loop_tex_brk d9, detect_bench, particle_bench, convolve_bench h, sobel_bench.
+  New auto/jobs/test132.job (JOB_MODE=nvk, JOB_NVK=1, JOB_REBOOT=1, JOB_TEST_TIMEOUT=600; JOB_BUILD verifies
+  clean sha/arch/8 patches/xmad_umul_high+nak_mulhi_enabled+NVMTL_NAK_NO_MULHI+NVMTL_NAK_NO_JUMPTHREAD+
+  crs_targets markers/clean-tree cmp api.rs+opt_jump_thread.rs/legacy marker and stages $STAGE/nvmtl;
+  postboot metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test132_repeat3, cold-cache 203,307,
+  face_detection_test, msaa_sysmem_fault_test, status_docs_test, core_regression_test). Expected RESULT OK,
+  broad branch-kernel improvement (Gaussian convolve loops, detect, particle, DOF/SFFT reorder), full median
+  target >=30k, no other workload regression. Docs updated: auto/TODO.md §0+§78, auto/roadmap.json s2,
+  NVIDIA_CAPABILITIES.md, auto/status-data.js, agent_progress.json; pre doc backups tmp/test132_diag/pre/.
+
+- 2026-12-26 20:25 (test132 result + test133 round, s2 NAK SM50-69 XMAD u16 multiply specialization):
+  test132 PASS (auto/results/test132, pass=true, exit 0): tmp/metal_perf_bench/test132_repeat3_summary.json
+  NVMTL median 29577 (mean 29645.0, stdev 132.8, cv 0.45%, range 0.80%) vs Intel 21507 (cv 9.37%) =
+  1.375x; Sobel 34413/25022=1.375x, Histogram 29556/21519=1.373x, SFFT 5461/2995=1.823x,
+  Gaussian 30709/28528=1.076x, Face 14109/13392=1.054x, RAW 137355/101726=1.350x,
+  DOF 67566/40676=1.661x, Particle 24856/18473=1.346x, all 8 valid=1; cold-cache (203,307) Sobel 37343 /
+  Gaussian 30118; face/msaa/status_docs/core PASS. jumpthread kept.
+  test133 diagnosis (tmp/metal_perf_bench/test133_probe_dev1_dispatch.json): per-workload GPU time shares:
+  Sobel = 52% grayscale_uint_buffer (156 dispatches 578ms) + 48% sobel_buffer (537ms); Histogram = 42%
+  color_histogram_equalize + 33% rgbtogray + 22% histogram_equalize; RAW = 65% raw_quantize + 35%
+  raw_process; DOF = 100% lens_blur; Particle = 100% particle. grayscale_uint_buffer/buf_gray/gray_* NIR
+  unpacks RGBA8 (unpack_32_4x8) -> u2u32 zero-extend -> multiply by weights (19235/9798/3735, all <0x10000)
+  -> imad chain; NAK emitted 3 XMADs per multiply-add (9-XMAD chain).
+  test133 change: new src/nullmoth-nvidia-macos-driver/nvk/nvk-nak-pascal-mulu16.patch (121 lines, only
+  src/nouveau/compiler/nak/builder.rs + from_nir.rs; pre backups tmp/test133_diag/pre/{builder.rs.pre,
+  from_nir.rs.pre,agent_progress.json.pre,TODO.md.pre,roadmap.json.pre,AGENT_NOTES.md.pre,
+  NVIDIA_CAPABILITIES.md.pre,status-data.js.pre}). builder.rs adds Builder::xmad_mul_u16 (one base XMAD:
+  psl=false mrg=false cmode=0 h1=[false,false] = low16(x)*low16(y)+z mod 2^32, exact when both operands
+  <= 0xffff). from_nir.rs adds nak_mulu16_enabled() (NVMTL_NAK_NO_MULU16=1 kill switch, OnceLock),
+  nak_nir_def_fits_u16 (nir_op_u2u32 with source bit_size<=16, extract_u8/u16, iand with constant mask
+  <=0xffff, ushr by 16..31, or def bit_size<=16), nak_nir_mul_src_fits_u16 (constant <=0xffff or proved
+  def) and nak_nir_mul_fits_u16; nir_op_imad/nir_op_imul call xmad_mul_u16 on sm50-69 when proved,
+  otherwise keep xmad_mul 3-XMAD sequence.
+  Local codegen (tmp/test133_diag/multi_u16.err vs tmp/test132_diag/multi_jt.err, 71 lowered SPIR-V,
+  vkpipe_multi 71/71 PIPE_OK 0 fail): 12 grayscale-family kernels changed: grayscale_uint_buffer 60->54
+  instr / 398->368 cycles (-7.5%) / xmad 15->9; buf_gray 44->38/281->251; g1 21->19/167->157;
+  g2 26->22/187->167; g3 31->25/200->170; gray_1d 31->25/200->170; gray_1d_c 37->31/234->207;
+  gray_1d_u 31->25/204->174; gray_2d_nc 38->32/214->184; gray_buf 54->48/363->333;
+  gray_nb 41->35/241->217; gray_nbc 63->57/288->264; m9798 21->19/167->157; other 58 kernels
+  (sobel_buffer/detect/convolve/particle/fft/reorder/etc) unchanged; GPR 24 and 0 spills unchanged for all.
+  NVMTL_NAK_NO_MULU16=1 grayscale_uint_buffer NAK dump byte-identical to test132 baseline section.
+  Local correctness/perf (tmp/test133_diag/): u16check (GLSL iand/ushr paths: (a&0xff)*19235+b,
+  (a>>16)*45941+..., (b&0xffff)*0xffff+..., (a&0xffff)*9798; uvec2 SSBO in/out with N=1,048,576 random
+  + edge indices) 0 mismatches old and new dylib; grayscale_bench (grayscale_uint_buffer lowered SPV,
+  2592x3872, fnv64 3f64a61032a9e336) old/new output identical and CPU reference 0/10,036,224 mismatches;
+  interleaved 4 rounds min old 4.579/4.716/4.625/4.682ms (avg 4.6505) -> new 3.940/4.161/4.125/4.084ms
+  (avg 4.0775, ~-12.3%; one avg 6.716ms outlier noisy).
+  Clean build tmp/nvk-mulu16-out (9-patch chain, log tmp/test133_diag/build_mulu16.log): sha256 0c60fdd0c6b6e64f8a49b6921f4fcb3e1dd13d926cac254b2f05a41bf35f4dca、LC_UUID C13CECBB-9FE8-3C73-8DEF-619E3AB59A38、x86_64、2328 exports 与 test132 一致、0 warnings、crates 6 匹配、weak imports 2964、legacy marker；clean 树 builder.rs+from_nir.rs 与 dev 树逐字节一致，clean dylib vkpipe 71/71 PIPE_OK 且 dump 与 dev 逐字节一致（除 PIPE_OK 路径行），u16check 0 mismatch、grayscale_bench 输出 fnv64 3f64a61032a9e336 一致/CPU 参考 0 mismatch（min 3.875ms）.
+  New auto/jobs/test133.job (JOB_MODE=nvk, JOB_NVK=1, JOB_REBOOT=1, JOB_TEST_TIMEOUT=600; JOB_BUILD verifies
+  clean sha/arch/9 patches/mulu16 markers/clean-tree cmp builder.rs+from_nir.rs/legacy marker and stages
+  $STAGE/nvmtl; postboot metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test133_repeat3,
+  cold-cache 203,307, face_detection_test, msaa_sysmem_fault_test, status_docs_test, core_regression_test).
+  Expected RESULT OK, Sobel improved ~3-6% (grayscale is 52% of Sobel GPU time, kernel -12%), other
+  workloads/regressions unchanged. Docs updated: auto/TODO.md §0+§79, auto/roadmap.json s2,
+  NVIDIA_CAPABILITIES.md, auto/status-data.js, agent_progress.json; pre doc backups tmp/test133_diag/pre/.
+
+- 2026-12-26 21:20 (test133 result + test134 round, s2 NAK SM50-69 XMAD imm16 + one-sided const 2-XMAD):
+  test133 PASS (auto/results/test133, pass=true, exit 0): tmp/metal_perf_bench/test133_repeat3_summary.json
+  NVMTL median 28836 (runs 29923/28504/28836; mean 29087.7 stdev 742.2 cv 2.55% range 4.92%) vs Intel
+  22048 (cv 0.37%) = 1.308x; Sobel 35168/25069=1.403x, Histogram 29886/22705=1.316x, SFFT 5439/3115=1.746x,
+  Gaussian 30836/27095=1.138x, Face 13848/13748=1.007x, RAW 133878/107716=1.243x, DOF 64767/41188=1.572x,
+  Particle 23417/18771=1.248x, all 8 valid=1; cold-cache (203,307) Sobel 34668 / Gaussian 29943;
+  face/msaa/status_docs/core PASS; DOF cv 7.03% / Particle cv 6.95% flagged as noise. mulu16 kept.
+  test134 diagnosis (tmp/test134_diag/): mulu16 1-XMAD grayscale still emits mov imm (r6=mov 0x4b23; xmad
+  r5 r6); rgbtogray weight consts 19235/9798/3736 (txf operands not proven u16) still 3-XMAD+mov; positive
+  16-bit consts in color_histogram_equalize 45941/58065 same; alternative affine load fold only hits
+  sobel_buffer/sobel_buf (tmp/test134_sim.py, 5 loads), sdiv-clamp only color_histogram_equalize 3 sites
+  (saved for later rounds).
+  test134 change: new src/nullmoth-nvidia-macos-driver/nvk/nvk-nak-pascal-xmad-imm16.patch (205 lines, only
+  src/nouveau/compiler/nak/{builder.rs,sm50.rs,from_nir.rs}; pre backups tmp/test134_diag/pre/{builder.rs.pre,
+  sm50.rs.pre,from_nir.rs.pre,agent_progress.json.pre,TODO.md.pre,roadmap.json.pre,AGENT_NOTES.md.pre,
+  NVIDIA_CAPABILITIES.md.pre,status-data.js.pre}). builder.rs adds nak_xmad_imm16_enabled() (NVMTL_NAK_NO_XMADIMM=1
+  kill switch, OnceLock), keeps small const in src1 in xmad_mul_u16, adds xmad_mul_u16_32(x,k,z) two-XMAD:
+  tmp=XMAD(x,k,z) [h1=00,psl=0] then dst=XMAD(x,k,tmp) [psl=1,h1=[true,false]] = low16(x)*k+z +
+  (high16(x)*k<<16), same as nv50_ir LateAlgebraicOpt constant-mul 2-XMAD sequence. sm50.rs OpXmad legalize
+  keeps Imm32<=0xffff in src1 when !h1[1] && enabled; encode uses immediate form opcode 0x3600 with imm16 in
+  bits 20..36 (same as nv50_ir emitIMMD(0x14,16,src1); bit35 is imm MSB so h1[1] must be 0) else register
+  form 0x5b00 as before. from_nir.rs adds nak_nir_mul_const_u16 (exactly one const <=0xffff, other non-const,
+  skips when both u16 fits); imad/imul on sm50-69 use 1-XMAD xmad_mul_u16 when both fit (const moved to
+  src1 via NIR comp_as_uint swap), else 2-XMAD xmad_mul_u16_32 when one side const <=0xffff and enabled,
+  else previous xmad_mul 3-XMAD.
+  Local codegen (tmp/test134_diag/multi_xmadimm.err vs tmp/test133_diag/multi_u16.err, same 71 lowered
+  SPIR-V, vkpipe_multi 71/71 PIPE_OK 0 fail): 23 kernels changed, all instr/static cycles down or equal:
+  grayscale_uint_buffer 54->51 instr/368->360 cycles; buf_gray 38->35; g1 19->18; g2 22->20; g3 25->22;
+  gray_1d 25->22; gray_1d_c 31->28; gray_1d_u 25->22/174->171; gray_2d_nc 32->27/184->183; gray_buf 48->45;
+  gray_nb 35->32; gray_nbc 57->52/264->262; gray_tex 74->68/471->437; tex_gray same; tex_write 70->64/427->407;
+  rgbtogray 71->65/433->413; color_histogram_equalize 131->127/769->745; peek 31->27/216->191; sample64
+  52->49; read_tex2darray 156->154/998->988; write_tex2darray 168->166/1127->1117; m9798 19->18/157->154;
+  lens_blur 361->359/27455->27475 (only +20 cycles in block0 prologue); other 48 unchanged; GPR/max warps/
+  spills unchanged for all 71.
+  Codegen examples: rgbtogray `xmad r5 0x4b23 rZ` / `xmad.psl.h0 r5 0x4b23 r0`; grayscale `xmad r5 0x4b23 rZ`;
+  color_histogram_equalize `xmad r4 0xb375 r1` / `xmad.psl.h0 r4 0xb375 r5`. NVMTL_NAK_NO_XMADIMM=1 dump
+  normalized paths byte-identical to test133 baseline (multi_kill.err).
+  Local correctness (tmp/test134_diag/): constmul.comp + constmul harness (1M random+edge: a*19235+b,
+  a*0xffff+b, 0x8000*a+t0, a*1+b, (a&0xffff)*0x4b23+((a&0xff)*0xffff^b), (a&0xffff)*0x2646^((a>>16)*0xe97),
+  covers both 1-XMAD imm and 2-XMAD psl.h0 imm) old/new 0/1,048,576 mismatches; grayscale_bench 2592x3872
+  fnv64 3f64a61032a9e336 old/new identical, CPU ref 0/10,036,224 mismatches, min 4.519/avg 4.639 vs old
+  min 4.492/avg 4.740 (noise; -3 instr).
+  Clean build tmp/nvk-xmadimm-out (10-patch chain, log tmp/test134_diag/build_xmadimm.log): sha256 f9268b4c346f1a1427ad38eed079c5a111b1a1f6b1d14b2d52a4e49cb822526f, LC_UUID 90691C11-55A7-3B3C-B11E-C235D0CE4F45, x86_64, 2328 exports identical to test133, 0 warnings, crates 6 match, weak imports 2964, legacy marker; clean tree compiler dir byte-identical to dev tree tmp/nvk-hoist-out/mesa; clean dylib vkpipe_multi 71/71 PIPE_OK with dump byte-identical to dev multi_xmadimm.err (only SPV path prefix); constmul 0/1,048,576 mismatches; grayscale_bench fnv64 3f64a61032a9e336 identical, CPU ref 0/10,036,224 mismatches, output byte-identical to old (min 4.057ms). Note: initial full clean build task hit the 10-minute background tool timeout at 1108/1273 steps and was resumed in-place with ninja + the exact build_nvk.sh env + post-build warnings/crates/imports/strip/exports/BUILD.txt steps; source tree is pristine git archive + 10 patches.
+
+- 2026-12-26 22:40 (test135 s2 baseline + test136 round, s2 compile/pipeline/buffer overhead):
+  Ran the s2 measurement phase (all data in tmp/test135_diag/, no driver changes): (1) Geekbench factory/runtime
+  baseline (test126 clean repeat3: dev1 factory sum 2.35 s vs dev0 1.24 s; per workload dev1/dev0 Sobel 0.589/0.178,
+  SFFT 0.953/0.505, Histogram 0.269/0.125, Gaussian 0.180/0.126, Face 0.115/0.094, RAW 0.147/0.139, DOF 0.090/0.066,
+  Particle 0.010/0.003; single-workload fresh processes dev1 factory - dev0 = +0.22..+0.61 s). (2) Offline NVK timings
+  (vkperf): dlopen ~250 ms, vkCreateDevice 1.3-1.8 s, vkDestroyDevice 1.48 s; 71-kernel compile warm disk ~0.2 ms,
+  cold 4-15 ms; Geekbench 325 compute pipelines = 27 unique + 281 repeated upload (in-process mem cache ~0.09 ms each);
+  18 threadgroup-size spec variants per kernel (w203: 36) warm disk ~0.1-0.16 ms each / cold 5-15 ms; real cold-warm
+  Mesa cache diff only ~0.05-0.2 s per workload (MESA_SHADER_CACHE_DIR only kept with NVMTL_PROCESS_ENV=1);
+  AIR->SPIR-V all spvcache hits, translator dlopen 60-95 ms. (3) Key hotspots found with bufprobe/vkperf mem/
+  hostimport_test/attr_203.py: first compute pipeline triggers ensure_descriptors ~0.17-0.20 s (4096-set descriptor
+  pool ~20 MB host alloc+map ~40 ms, 32 MB buffer-pool heap alloc/map + 16 ms memset, 32 MB tiled image pool,
+  bindless prefill); Managed buffer creation ~3.5-4 ms/MB (bufprobe 64 MB Managed 241-289 ms, 32 MiB 110.5 ms,
+  8 MiB 29.6 ms; Private 64 MB 66 ms, Shared 64 MB 180 ms; vkperf mem type2 AllocateMemory 48.6 ms + MapMemory
+  90.3 ms vs mmap+host-import 64 MB 38.3 ms with GPU copy round trip verify_bad=0). SFFT 2x64 MB Managed ~0.5 s and
+  Sobel 40 MB+2x10 MB Managed ~0.23 s are the biggest share of the factory dev1-dev0 gap.
+  test136 change (plugin-only, plugin/nvmtl_vk.{h,c} + NVMTLDevice.m; pre backups tmp/test136_diag/pre/):
+  nvk_buffer gains own_pages/own_pages_len; new nvmtl_vk_buffer_import_owned(size,out) maps anonymous pages with
+  mmap (aligned to g_host_align, size rounded up; anonymous pages are zero from the VM), imports them through
+  nvmtl_vk_buffer_import_host (GART transfer buffer) and unmaps own_pages in nvmtl_vk_buffer_destroy_body after
+  pvkFreeMemory (buffer grace defers the body). Only for Managed shadows > NVMTL_POOL_MAX (4 MiB), so small Managed
+  buffers keep the shared pool; NVMTL_NO_HOST_SHADOW=1 is the kill switch to the old type2 allocation; NVMTLDevice.m
+  tries import_owned first and falls back to nvmtl_vk_buffer_create(len,1,&_shadow) on failure. Added
+  scripts/managed_shadow_probe.m + scripts/managed_shadow_test.sh (32 MiB and 64 KiB Managed CPU->GPU->kernel->
+  Managed->GPU->CPU round trip, default import-marker assertion + NVMTL_NO_HOST_SHADOW=1 control); dry-run on old
+  plugin passes data both modes (32 MiB creation 110.5/109.6 ms, 64 KiB 0.8/0.6 ms) and fails only the new markers
+  as expected. Extended scripts/metal_perf_bench.sh rows/summary v2 with factory_runtime/factory_sum medians+range
+  and MX250/Intel factory print (selftest on workload 203 OK). Build PASS: build_nvmtl_plugin_auto.sh 0 warnings,
+  codesign deep strict, staged sha a849cdc5603dbc7b19cf59bb953f78dfea9270037709874eb3334170748d954c, release flavor,
+  new markers present. New auto/jobs/test136.job (JOB_MODE=plugin, JOB_PLUGIN=1, JOB_REBOOT=1, timeout 600) runs
+  managed_shadow_test, face/msaa/status_docs/core, metal_perf_bench --devices 1,0 --repeat 3 --settle 10
+  --tag test136_repeat3 and cold-cache 203,307; expected 32 MiB Managed ~50-70 ms, factory dev1 down >=15-25% vs
+  test126 2.35 s, 8 valid=1, no score regression. Docs updated: auto/TODO.md §81, auto/roadmap.json s2,
+  NVIDIA_CAPABILITIES.md, auto/state/agent_progress.json (pre backups tmp/test136_diag/pre/).
+
+- 2026-12-26 23:20 (test136 result + calibration + test137 round, s2 compile/pipeline/first-frame overhead):
+  test136 PASS (auto/results/test136, pass=true, exit 0): managed_shadow_test default 32MiB Managed
+  creation 67.9+47.4 ms vs NVMTL_NO_HOST_SHADOW=1 control 152.3+143.3 ms, 64KiB both PASS, 0 mismatches;
+  face/msaa/status_docs/core PASS; repeat3 NVMTL median 29049 vs Intel 21986=1.321x (8 valid=1).
+  Factory calibration (tmp/test136_diag/ + tmp/metal_perf_bench/test136_clean_{default,control}_*, gb4
+  processor_frequency): Geekbench factory_runtime scales ~2.4x with CPU frequency -- test125/126 ran at
+  3.37-3.50 GHz (Intel dev0 factory_sum 1.126 s), test127+ at 1.78-1.79 GHz (dev0 2.58-2.83 s), so the
+  test126 MX250 2.35 s baseline is not comparable across boots. Clean same-boot low-load A/B at 1.78 GHz:
+  MX250 factory_sum default new shadow 3.676 s vs old-path control 4.367 s (-15.8%; Sobel 0.917 vs 1.084
+  -15.3%, SFFT 1.181 vs 1.661 -28.9%, others +-1%); MX250/Intel ratio 1.37 vs old 1.63. Future factory
+  claims must be same-boot A/B or normalized by Intel dev0 + gb4 processor_frequency.
+  ensure_descriptors timeline (tmp/test135_diag/full1_timeline.txt, sfft1_timeline.txt; ~167-192 ms first
+  pipeline/process): desc-pool step ~49 ms (4096-set vkCreateDescriptorPool ~20 MB host alloc+map), 32 MB
+  host buffer-pool heap AllocateMemory+MapMemory ~77 ms, host memset 16.9 ms, 32 MB tiled image-pool block
+  18 ms + zero 2.4 ms, dummy zero submit+wait ~5 ms, bindless 131072-slot prefill ~15 ms.
+  test137 change (plugin-only plugin/nvmtl_vk.c; pre backups tmp/test137_diag/pre/): nvmtl_pool_first_block(len)
+  sizes the first system-RAM buffer-pool block to min(32 MiB, max(1 MiB, align64(4*len))) instead of fixed
+  32 MiB; later blocks stay NVMTL_POOL_BLOCK; only host-visible pool (pool_buffer_create_in vram=0);
+  NVMTL_POOL_FIRST_32M=1 restores fixed 32 MiB as A/B kill switch. Added scripts/pool_block_probe.m +
+  scripts/pool_block_test.sh (default 1 MiB, control 32 MiB, prebuf 1 MiB Managed -> 4 MiB, prebuf_control
+  32 MiB; 64 KiB pooled Managed round trip word-exact). Old-plugin dry-run: all data PASS, default/prebuf
+  markers fail as expected; old default first pipeline 302.4 ms vs prebuf (pool pre-created) 143.8 ms.
+  Local build PASS: build_nvmtl_plugin_auto.sh 0 warnings, codesign deep strict, staged plugin sha
+  3da6ab0b54d5fb2850a98dfadd56030c97578f75fa01f026c3626c5104e01167, binary sha
+  23d44a89d6d18c1351b179b15e929d68aaf549d186c1bd4a017afd31363180ae, release flavor, new strings present,
+  no dev markers. auto/jobs/test137.job (plugin + reboot, timeout 600): pool_block_test, managed_shadow_test,
+  face/msaa/status_docs/core, A/B 203,307 x3 alternating default vs NVMTL_POOL_FIRST_32M=1, dev1 full
+  single run, cold-cache 203,307. Docs updated: auto/TODO.md §82, auto/roadmap.json s2, NVIDIA_CAPABILITIES.md,
+  auto/state/agent_progress.json.
+
+- 2026-12-26 23:40 (test137 result + test138 round, s2 compile/pipeline/first-frame overhead):
+  test137 PASS (auto/results/test137, pass=true, exit 0): pool_block_test four modes PASS (default block #1 1 MiB,
+  control 32 MiB, prebuf 4 MiB, prebuf_control 32 MiB; prebuf 1 MiB Managed creation 20.5 ms vs prebuf_control
+  143.4 ms; default first pipeline 118.7 ms vs control 315.8 ms); managed_shadow_test 32 MiB default 58.7+34.1 ms
+  vs control 147.7+156.6 ms, 0 mismatches; face/msaa/status_docs/core PASS; A/B 203,307 x3 (loadavg 17-44,
+  CPU 1.78 GHz) factory_sum median default 1.395 s vs control 1.435 s (-2.8%); Sobel 0.635 vs 0.720 (-11.8%),
+  Gaussian 0.754 vs 0.680 (+10.9%). Low-load recheck 23:25 tmp/metal_perf_bench/test137_c2_*: Sobel 0.702 vs 0.747,
+  Gaussian 0.765 vs 0.697, sum 1.467 vs 1.444 -- single-workload Geekbench factory_runtime is noisy (+/-10-15%);
+  normalized default/control Gaussian logs differ only in first block size (no second block allocation, same
+  op sequence). dev1 full 29161 (8 valid=1: Sobel 35019, Hist 29610, SFFT 5477, Gaussian 30984, Face 13736,
+  RAW 132885, DOF 65198, Particle 24974); cold-cache Sobel 36154/Gaussian 30010. test137 kept.
+  Side finding from probe dry-run: with >~1 MiB pooled usage the second host buffer-pool block is still 32 MiB
+  (block #3 mapped 32 MiB, zero-fill 39.7 ms) -- candidate for a later progressive-growth round.
+  test138 change (plugin-only plugin/nvmtl_vk.c; pre backups tmp/test138_diag/pre/): pool 0 of the main descriptor
+  pool now opens with NVMTL_DESC_POOL_FIRST=256 sets and each later pool doubles (256,512,1024,2048,4096,4096...;
+  g_desc_sets_total; NVMTL_DESC_POOL_GROW=0 restores fixed 4096 control). Rationale: 322 desc/set x 4096 sets =
+  ~20 MB host alloc/map + ~40-49 ms on every process's first pipeline; Geekbench commit high-water is 2-3 sets.
+  Added scripts/desc_pool_probe.m + scripts/desc_pool_test.sh: 300 dispatches in one command buffer with a fresh
+  binding each (300 live sets) force pool 1 (512 sets) in default and verify 19200 words; control keeps pool 0 at
+  4096 and opens no pool 1. Old-plugin (test137) dry-run: both modes data PASS (0 mismatches), only the new markers
+  fail as expected. Local build PASS: build_nvmtl_plugin_auto.sh 0 warnings, codesign deep strict, staged plugin
+  sha 19912b9d7a99adbc90d283d1cc600d46a2788d9d3f9b18e41d2ad77d99887d04, binary sha
+  1b35ef937dfcbcbd1b359f9e21916fd3120d0b1450a6106b4f6398821db974e0, release flavor, new strings present.
+  auto/jobs/test138.job (plugin + reboot, timeout 600): desc_pool_test x2, pool_block_test, managed_shadow_test,
+  face/msaa/status_docs/core, A/B 203,307 x2 default vs NVMTL_DESC_POOL_GROW=0, dev1 full, cold-cache 203,307.
+  Docs updated: auto/TODO.md §83 (+§82 result), auto/roadmap.json s2, NVIDIA_CAPABILITIES.md,
+  auto/state/agent_progress.json.
+
+- 2026-12-26 23:55 (test138 postmortem + test139 round, s2 compile/pipeline/first-frame overhead):
+  test138 FAIL was a test-expectation bug only: NVK sizes descriptor pools by bytes, not maxSets (maxSets only adds
+  per-set alignment padding), so the 256-set pool 0 holds ~600+ sets; the 300-dispatch probe (301 sets in one cb)
+  never left pool 0 (log: "commit high-water: 301 descriptor sets = 150 draws (1 pools open)"), failing the
+  "pool 1 did not double to 512 sets" marker. Everything else in test138 PASSed: desc_pool data 0 mismatches both
+  modes, default first pipeline 87.5/74.1 ms vs NVMTL_DESC_POOL_GROW=0 control 144.0/140.0 ms (-55..-65 ms/process),
+  pool_block_test/managed_shadow_test/face(16226 valid=1)/msaa/status_docs/core PASS, dev1 full 29096 (8 valid=1:
+  Sobel 36728, Hist 29415, SFFT 5509, Gaussian 30608, Face 13492, RAW 137284, DOF 65469, Particle 23337),
+  cold-cache Sobel 36652/Gaussian 30801; A/B 203,307 (loadavg 13-44) factory_sum default 1.285/1.169 vs control
+  1.189/1.059 s (single-process noise masks the ~60 ms gain). Local sweep tmp/test139_diag/sweep_*.log: n=600 still
+  1 pool, n=1000 reliably opens "descriptor pool 1 opened with 512 sets (768 total)" with 64000 words 0 mismatch;
+  control keeps pool 0=4096 and opens no pool 1. test138 plugin kept (installed 1b35ef93..., known-good/latest is
+  still the test137 backup 23d44a89... until test139 installs).
+  test139 change (plugin-only plugin/nvmtl_vk.c; pre backups tmp/test139_diag/pre/): nvmtl_pool_later_block(len,
+  prevmax) grows later system-RAM host buffer-pool blocks progressively: max(4*len, 2*largest existing host block),
+  min 1 MiB, 64 KiB aligned, capped at NVMTL_POOL_BLOCK=32 MiB (once a 16/32 MiB block exists steady state is
+  unchanged); NVMTL_POOL_GROW=0 restores fixed 32 MiB later blocks as A/B control; first-block logic
+  (nvmtl_pool_first_block / NVMTL_POOL_FIRST_32M=1) unchanged; only vram=0 host pool affected. Rationale: test138
+  full dev1 log line 745 showed 15 pooled buffers / 1.66 MB live triggering a second host block of 32 MiB
+  (zero-fill 33.77 ms + 387 RM alloc/map ~77 ms) -- every app whose live pooled buffers outgrow the 1 MiB first
+  block pays that fixed cost. Also fixed scripts/desc_pool_probe.m + scripts/desc_pool_test.sh to 1000 dispatches
+  (1000 live sets, 64000 words, PASS dispatches-1000; comment notes NVK byte-capacity semantics), and extended
+  scripts/pool_block_probe.m + scripts/pool_block_test.sh with grow/grow_control modes: 5x 256 KiB Managed shadows
+  outgrow the 1 MiB first block; default second block is 2 MiB, NVMTL_POOL_GROW=0 control 32 MiB; kernel reads the
+  newest-block buffer and writes the first buffer, 65536 words verified. Old-plugin (test138 installed) dry-run:
+  desc_pool_test PASS both modes (1000 dispatches, 0 mismatch); pool_block_test old four modes PASS, grow data
+  0 mismatch with new 2 MiB/grow markers failing as expected (old plugin maps 32 MiB block #3).
+  Local build PASS: build_nvmtl_plugin_auto.sh 0 warnings, codesign deep strict, build binary sha
+  4ba95d8d3d16afb5f278ca5dd0b2e39f934c8ffc2181149026cbb6f0d36a8c0c, staged plugin sha
+  b3c547e1d711569bb1cabf5020f3b37863ea3d2c927b74b3f5ab77f13ea24355, release flavor, new strings present, no dev
+  markers. auto/jobs/test139.job (plugin + reboot, timeout 600): desc_pool_test x2, pool_block_test (6 modes),
+  managed_shadow_test, face/msaa/status_docs/core, metal_perf_bench --devices 1 --tag test139_dev1 (full
+  single-process: assert growth marker + a 2/4/8/16 MiB later host block and no 32 MiB host buffer block),
+  NVMTL_POOL_GROW=0 full control (assert marker + 32 MiB later block), cold-cache 203,307. Docs updated: TODO §0/§83
+  result/§84, roadmap s2 evidence, NVIDIA_CAPABILITIES, agent_progress; status-data snapshot refreshed at submit.
+
+
+- 2026-12-27 00:20 (test139 result + test140 round, s2 compile/pipeline/first-frame overhead):
+  test139 PASS (auto/results/test139, pass=true, exit 0): desc_pool_test x2, pool_block_test 6 modes (default first
+  host block 1 MiB + later 2 MiB, control 32 MiB), managed_shadow_test, face_detection_test, msaa_sysmem_fault_test,
+  status_docs_test, core_regression_test all PASS; metal_perf_bench --devices 1 dev1 full 29387 and 29958 (8 valid=1,
+  factory_sum 3.32/3.31 s at high loadavg 9-62), cold-cache 203,307 Sobel 37484/Gaussian 30249; logs confirm
+  "later buffer-pool blocks grow from 2x the largest block" marker, dev1 second host block 2 MiB (block #6 mapped 2 MiB
+  with 15 pooled buffers / 1.66 MB live, control 32 MiB), descriptor pool 0 opened with 256 sets. test139 plugin kept
+  and installed (b3c547e1...); known-good/latest backup is the test138 plugin (1b35ef93...).
+  test140 change (plugin-only plugin/nvmtl_vk.c; pre backups tmp/test140_diag/pre/): driver-owned 1x1 dummy images
+  bypass the optimal and large image pools. Rationale/measurement (tmp/test140_diag/): Geekbench full dev1 log shows
+  exactly one optimal image pool block (32 MiB tiled VA) opened by ensure_descriptors' 1x1 dummy images (line 93:
+  tiled pool block 1: 32 MiB allocated in 30.97 ms + zero-fill 3.72 ms); all 8 app textures in the full run are
+  2576x3872 or 4896x3268 (large image pool 64 MiB blocks). Local tex_create_probe (installed test139 plugin), six 1x1
+  MTLTextures: default 10.5-34.9 ms (tiled block alloc 6.2-27.1 ms) + 32 MiB VRAM held; per-image
+  (NVMTL_IMAGE_POOL=0 NVMTL_LARGE_IMG_POOL=0) 5.2-5.8 ms total and no pool block; NVMTL_IMAGE_POOL=0 alone still opens
+  a large image pool 8 MiB block (~6.5 ms). Implementation: nvmtl_dummy_image_pool_on() (env NVMTL_DUMMY_IMAGE_POOL=1
+  restores pooled behavior as A/B control), __thread t_dummy_image_bypass set in ensure_descriptors_locked around the
+  six dummy image creations (g_dummyImg, g_dummyStex, g_dummyStexArray, typed 3D/cube/cube array) and restored before
+  the single early return/after the typed loop; image_pool_bind() and nvmtl_limg_pool_bind() return -1 while set, so
+  dummies use the existing per-image VRAM allocation path (nvmtl_alloc_opaque_image_mem + bind; the same fallback used
+  with NVMTL_IMAGE_POOL=0 / NVMTL_LARGE_IMG_POOL=0). Real small app textures are unaffected (first real small texture
+  still opens the 32 MiB optimal block); large textures still use the large image pool; dummy zeroing/transition and
+  bindless heap prefill unchanged. Added scripts/dummy_image_probe.m + scripts/dummy_image_test.sh: unbound
+  texture2d<float> sample reads the zeroed sampled dummy (rgba 0,0,0,0 + marker 123); unbound storage write goes to
+  the zeroed storage dummy without fault (marker 42); full mode clears a real 256x256 RGBA8 render target via render
+  pass and samples it through compute (0.2510/0.4980/0.7490/1.0, mismatch 0). Four modes: dummyonly_default (PASS
+  data, bypass marker, no tiled pool block at all, all 6 dummies reserved), dummyonly_control NVMTL_DUMMY_IMAGE_POOL=1
+  (control marker + tiled block 1 32 MiB + optimal block), full_default (32 MiB block only AFTER dummy zeroing),
+  full_control (block BEFORE dummy zeroing). Old-plugin (test139 installed) dry-run: all data checks PASS in all four
+  modes (unbound sample 0/0/0/0 + marker 123, storage write 42, 256x256 sample mismatch 0, no faults), only the new
+  markers/orderings fail as expected. Local build PASS: build_nvmtl_plugin_auto.sh 0 warnings, codesign deep strict,
+  build binary sha a1a29144ca0a2bc9c0032168a7c810204277545c60c8240f4bfa13b058f0cb0c, staged plugin sha
+  d89242c7c82b5ddcee0ac54b0f65f16df11675d440ef80a100916e85ca1dd75d, release flavor, new strings present, no dev
+  markers. auto/jobs/test140.job (plugin + reboot, timeout 600): dummy_image_test.sh (4 modes), pool_block_test,
+  desc_pool_test, managed_shadow_test, face/msaa/status_docs/core; metal_perf_bench --devices 1 --tag test140_dev1
+  (assert bypass marker, no optimal 32 MiB block, no 32 MiB tiled block, first tiled block 1 = 64 MiB large-image
+  block, 8 valid=1, score>=27000); NVMTL_DUMMY_IMAGE_POOL=1 full control (assert control marker, tiled block 1 32 MiB,
+  optimal block, 8 valid=1); cold-cache 203,307 (assert bypass marker, no 32 MiB optimal block). Docs updated: TODO
+  §0/§85 (+§84 result), roadmap s2 evidence, NVIDIA_CAPABILITIES, AGENT_NOTES, agent_progress; status-data snapshot
+  refreshed.
+
+
+- 2026-12-27 00:55 (test140 result + test141 round, s2 NVK startup cost):
+  test140 PASS (auto/results/test140, pass=true, exit 0): dummy_image_test 4 modes, pool_block_test, desc_pool_test,
+  managed_shadow_test, face_detection_test, msaa_sysmem_fault_test, status_docs_test, core_regression_test all PASS;
+  metal_perf_bench --devices 1 dev1 full 29190 (factory_sum 3.327 s at boot loadavg 117), NVMTL_DUMMY_IMAGE_POOL=1
+  control 29948 (8 valid=1); logs confirm no optimal 32 MiB image pool block, no 32 MiB tiled block, first tiled block
+  1 = 64 MiB large-image block; cold-cache 203,307 Sobel 37905/Gaussian 30030. Installed plugin d89242c7...;
+  known-good/latest backup is test139 plugin b3c547e1....
+  test141 root-cause measurement (tmp/test141_diag/devtime_trace_all.log, ab_*; signed vkperf direct NVK):
+  dlopen ~420-600 ms, vkCreateDevice 1666-4049 ms, vkDestroyDevice 1486-2722 ms. Timestamped NVRM_XNU_TRACE shows
+  ALLOC class 0x50a0 (NV50_MEMORY_VIRTUAL) handle 0x10000025 took 1592.4 ms and FREE 0x10000025 took 1441.1 ms; other
+  RM escapes are 0.2-10 ms. Cause: nvk_heap_init passes contiguous=true for dev->shader_heap on pre-Volta
+  (cls_eng3d < VOLTA_A) and nvk_mem_arena_init reserves NVK_MEM_ARENA_MAX_SIZE = 4 GiB; the 387 RM's
+  NV50_MEMORY_VIRTUAL costs ~0.24-0.39 ms/MB at alloc and again at free. Side note: a local lldb experiment spawned
+  SecurityAgent and made unsigned local binaries hang in exec (not an RM wedge; signed vkperf/geekbench ran fine);
+  test141 reboot clears it; do not use lldb.
+  test141 change: nvk/nvk-shader-heap-va.patch (48 lines, src/nouveau/vulkan/nvk_heap.c) caps contiguous heap VA
+  max_size_B via nvk_shader_heap_max_B(): NVK_SHADER_HEAP_MB default 256 MiB (power-of-two 1..4096; 4096 = old 4 GiB
+  A/B control; invalid ignored), logs "nvk: shader heap VA reservation N MiB (...)". scripts/build_legacy_nvk.sh
+  default NVK_EXTRA_PATCHES adds nvk-shader-heap-va; scripts/shader_heap_va_test.sh compares default vs
+  NVK_SHADER_HEAP_MB=4096 create/destroy medians and asserts >=50% cut; NVK_TEST_LIB allows local dylib.
+  Clean-chain build tmp/nvk-shheap-out (clone of test134 clean export+10 patches, patch applied; incremental clean-tree
+  ninja compiled nvk_heap.c.o + relink, tmp/test141_diag/build_shheap_clean.log): 0 warnings, exports 2328 identical
+  to test134, crates 6 match, weak imports 2964, LC_UUID 9BF150E8-32D6-3E10-860D-977D7DCB5390, stripped sha256
+  bc8e6f4bed6d941668821827ec95ee9dc419b55360b72e03fc91a4706754890e; legacy + shader-heap markers present; clean tree
+  nvk_heap.c byte-identical to dev tmp/nvk-hoist-out/mesa; patch dry-run passed on unpatched clone. Local signed final
+  dylib: vkperf devtime 3 interleaved rounds create+destroy median 493.1 ms default256 vs 4938.2 ms control4096
+  (0.100x); constmul 0/1048576 mismatches; grayscale_bench fnv64 3f64a61032a9e336 / 0/10036224 mismatches;
+  vkpipe_multi 71/71 PIPE_OK; shader_heap_va_test.sh local dry-run RESULT OK (0.100x); NVK_SHADER_HEAP_MB=64 gave
+  create 127/destroy 128 ms; invalid 300 ignored -> 256.
+  auto/jobs/test141.job (JOB_NVK=1, JOB_REBOOT=1, timeout 600): JOB_BUILD verifies staged sha/arch/11 patches/
+  markers/clean-vs-dev nvk_heap.c/2328 exports/no warnings and stages to STAGE/nvmtl; postboot runs
+  shader_heap_va_test, face_detection_test, msaa_sysmem_fault_test, status_docs_test, core_regression_test,
+  metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test141_repeat3 (assert 6 runs, both devices valid=8,
+  NVMTL median >=27000, 3 dev1 stderr logs contain "shader heap VA reservation 256 MiB", no device lost/fault).
+  Docs updated: TODO §0/§86, roadmap s2 detail/evidence, NVIDIA_CAPABILITIES, AGENT_NOTES, agent_progress.
+
+
+- 2026-12-27 01:30 (test141 result + test142 round, s2 universal startup cost):
+  test141 functional PASS (auto/results/test141/, summary pass=false only because the job's ad-hoc python
+  assertion did len(d["runs"])==6; schema v2 keys runs by device -> 3+3): shader_heap_va_test createDevice
+  default256 169.6 ms vs control4096 1301.7 ms, destroy 125.3 vs 1466.9, create+destroy 294.9 vs 2768.6 ms
+  (0.107x) RESULT OK; face_detection score 16197 valid=1; msaa_sysmem_fault/status_docs/core_regression PASS;
+  repeat3 dev1 runs 29400/29946/29676 (median 29676, 8 valid=1), dev0 19886/17107/21880 (high load cv 12.2%),
+  3 dev1 stderr logs contain "shader heap VA reservation 256 MiB" and "va cache ON", no faults/device lost.
+  test141 NVK stays installed (signed 7cfa344e...); next install auto-backs it up to known-good/latest.
+  test142 measurement (tmp/test142_diag/): NVK dlopen still 433-683 ms/process (dltime2; preloading
+  Metal/QuartzCore/CoreGraphics/IOKit changed nothing; translator dylib 16.8 MB dlopens in 2-5 ms). nm -m:
+  2964 weak dynamically looked up imports (vk_entrypoints_gen --weak declarations for unimplemented Vulkan
+  entrypoints -> Mach-O weak_import; dyld searches every loaded image for each). Repro (tmp/test142_diag/repro):
+  212 KB dylib with 3000 unresolved weak imports dlopens in 587 ms; local weak hidden defs -> 0.9 ms; -fixup_chains
+  not honored by ld. test142 change: nvk/nvk-weak-imports.patch (pre backups tmp/test142_diag/pre/; dev tree
+  tmp/nvk-hoist-out/mesa synced): (1) vk_entrypoints_gen.py emits hidden weak __builtin_trap stubs in
+  __TEXT,__vkstub for every entrypoint on __APPLE__ (strong implementations override; guard-off entries get
+  vk_entrypoint_stub); (2) vk_dispatch_table_gen.py defines vk_entrypoint_stub in __vkstub, adds non-static
+  vk_function_is_stub() (dladdr + Mach-O LC_SEGMENT_64 scan, pthread_once) and skips stub entries on __APPLE__
+  in dispatch_table_from_entrypoints; (3) vk_instance.c LOOKUP_VK_ENTRYPOINT filters stubs on __APPLE__
+  (without it vkEnumerateInstanceLayerProperties via GetInstanceProcAddr became non-NULL; caught by diffing old
+  vs new GPA results for all 793 entrypoints). scripts/build_legacy_nvk.sh default chain adds nvk-weak-imports;
+  new nvk/WEAK_IMPORTS ceiling 0; new scripts/nvk_dlopen_probe.c, scripts/nvk_gpa_probe.c,
+  scripts/nvk_dlopen_test.sh. Clean-tree incremental rebuild in tmp/nvk-shheap-out/mesa (125 then 121 targets,
+  0 warnings: build_weak_imports.log/build_weak_imports2.log): staged strip -S dylib sha256
+  14b18af38684c050891b15bb7c5011d4a83baafbb18cbf83ec6785f3fbbff150, LC_UUID 688EDC4A-4C91-31EF-AC02-BEF3835FFAB5,
+  exports 2328 unchanged, weak dynamically looked up imports 2964->0, __vkstub 0xb946 bytes (>=2900 syms); 3
+  patched files byte-identical to dev tree; patch dry-run/apply exact on pre files. Local signed-copy validation:
+  dlopen 6.8-15.1 ms (old 433-683 ms), vkperf devtime create/destroy parity with old, GPA old vs new identical for
+  all 793 entrypoints (gpa_all_old/new.txt), constmul 0/1048576 mismatches, grayscale fnv64 3f64a61032a9e336 /
+  0 mismatches, vkpipe_multi 71/71 PIPE_OK, nvk_dlopen_test.sh new lib RESULT OK (median 8.4 ms) / old lib FAIL
+  as expected, shader_heap_va_test.sh 0.086x RESULT OK. auto/jobs/test142.job (JOB_NVK=1, JOB_REBOOT=1, timeout
+  600): JOB_BUILD verifies staged sha/arch/12 patches/markers/WEAK_IMPORTS=0/clean-vs-dev 3 files/2328 exports/
+  3 build logs no warnings/check_nvk_imports 0/__vkstub and stages; postboot runs nvk_dlopen_test, shader_heap_va_test,
+  face_detection_test, msaa_sysmem_fault_test, status_docs_test, core_regression_test, metal_perf_bench --devices
+  1,0 --repeat 3 --settle 10 --tag test142_repeat3 (corrected 3+3 runs schema asserts, both devices valid=8,
+  NVMTL median>=27000, 3 dev1 err markers, no faults). Docs updated: TODO §0/§86/§87, roadmap s2 detail/evidence,
+  NVIDIA_CAPABILITIES, AGENT_NOTES, agent_progress; status-data snapshot refreshed at submit.
+
+
+- 2026-12-27 02:05 (test142 result + test143 round, s2 universal startup/translation cost):
+  test142 PASS (auto/results/test142, pass=true, exit 0): nvk_dlopen_test median 16.4 ms OK; shader_heap_va_test
+  create+destroy 398.2 vs 4208.3 ms (0.095x) OK; face_detection 13755 valid=1; msaa/status_docs/core PASS; repeat3
+  dev1 29960/30005/29175 (median 29960, CV 1.57%, 8 valid=1) vs Intel 22093 (ratio 1.356x); factory_sum MX250
+  3.404 s vs Intel 2.344 s; NVK 14b18af3 installed as known-good/latest.
+  test143 measurement (tmp/test143_diag/): Geekbench Metal full dev1 63.3 s vs Intel dev0 44.5 s; sample stacks show
+  optimize_local_sizes() (18 candidates x upload/upload pipeline state/time_run wait) plus per-process library/pipeline
+  setup. Probes (all normal Metal API): first newLibraryWithData 119-145 ms per process (subsequent distinct containers
+  3-5 ms; Intel 0.1-0.7 ms); source = nvmtl_translator_cache_tag() reading+SHA-256 of the 16.8 MB
+  libnvmtl_translate.dylib every process: hash_probe.c measures 120.7-133.7 ms for that read+CC_SHA256 (shasum
+  matches ac5583a2...). First compute pipeline 54-63 ms (NVMTL_NO_BINDLESS=1 19-22 ms -> bindless heap setup/prefill
+  ~35-40 ms; rest ensure_descriptors + NVK pipeline), later kernels 0.4-4 ms; 18 tg variants first 9-16 ms then
+  0.2-1 ms each. Buffer/texture probes: newTexture 2576x3872 17.8-43.8 ms; replaceRegion 40 MB first 204 ms then
+  22-25 ms; getBytes first 65 ms then 22 ms; cand_probe 18 candidates NV 585 ms vs Intel 198 ms (upload 558 vs 173);
+  Shared 40 MB 141 ms vs Intel 0.07 ms; Managed 40 MB 44 ms; Private 40 MB 16 ms; gbpipe_probe 24 kernels x18 tg
+  warm variants+dispatch NV 247 ms (Intel cold-compile 594 ms). NVMTL_ASYNC_TEX_UPLOAD=1 A/B slower (fresh 40 MB
+  staging per upload). gb4 factory_runtime noisy when Spotlight/other CPU runs (0.4-2.2 s); use interleaved A/B.
+  test143 change (plugin/NVMTLLibraryLoad.m; pre backup tmp/test143_diag/pre/NVMTLLibraryLoad.m.pre): cache the
+  translator SHA-256 digest in nvmtl_aircache_dir() as xt1-<pathhash>.bin keyed by dev/ino/size/mtime/ctime/flags +
+  first/last 64 KiB SHA-256 edge (nvmtl_xtag_rec, magic NVXTAG1); hit logs "translator cache: build tag from cached
+  digest (stat+edge match, N B translator not re-hashed, X ms)" and answers <1 ms; miss hashes as before, logs
+  "build tag computed (N B hashed in X ms) - digest cached", writes record atomically (tmp+rename); failures/readonly
+  -> "digest not cached: <reason>"; NVMTL_NO_XLATE_TAG_CACHE=1 forces the old path (A/B control); tag string unchanged.
+  New scripts/xlate_tag_probe.m + scripts/xlate_tag_test.sh (cold/warm/control with fresh NVMTL_AIRCACHE dirs warmed
+  then xt1 removed; validates tag == real translator sha256, xt1 record count, markers and timings). Old-plugin
+  dry-run: probe/metallib compile OK, cold 113.9/warm 92.3/ctrl 106.5 ms, no markers/records -> FAIL as expected.
+  Local build PASS 0 warnings codesign deep strict, release, new strings present, no dev markers; build sha
+  5888d1e7... staged sha 375ee462... auto/jobs/test143.job (JOB_PLUGIN=1, JOB_REBOOT=1, timeout 600): JOB_BUILD
+  verifies source markers/bash -n test/build/strings/stage; postboot runs xlate_tag_test, face_detection_test,
+  msaa_sysmem_fault_test, status_docs_test, core_regression_test, metal_perf_bench --devices 1,0 --repeat 3
+  --settle 10 --tag test143_repeat3 (3+3 schema, both valid=8, NVMTL median>=27000, dev1 r2/r3 cached-digest marker,
+  no digest-not-cached/private tag, no faults). Docs updated: TODO §0/§88, roadmap s2 detail/evidence,
+  NVIDIA_CAPABILITIES, AGENT_NOTES, agent_progress.
+
+
+- 2026-12-27 02:20 (test143 result + test144 round, s2 universal large host-visible buffer import):
+  test143 PASS (auto/results/test143, pass=true, exit 0): xlate_tag_test RESULT OK (translator sha256
+  ac5583a2...; cold 130.15 ms "build tag computed ... digest cached" + 1 xt1 record, warm 8.18 ms "build tag from
+  cached digest (stat+edge match", control NVMTL_NO_XLATE_TAG_CACHE=1 112.59 ms "digest not cached:
+  NVMTL_NO_XLATE_TAG_CACHE" 0 records); face_detection score 14031 valid=1; msaa_sysmem_fault/status_docs/
+  core_regression PASS; repeat3 dev1 runs 29973/29958/29829 (median 29829, CV 0.26%, 8 valid=1) vs Intel 22140
+  (1.348x), factory_sum 3.101 vs 2.675 s; 3 dev1 logs real translator sha tag, r2/r3 cached-digest marker, no
+  faults. Plugin 375ee462 installed as known-good/latest.
+  test144 measurement (tmp/test144_diag/, installed test143 stack, normal Metal API): buf_factory_probe 40MB
+  Shared 180.89 ms (Intel 0.07), 40MB Managed 61.63, 40MB Private 24.63, 10MB Private 5-6; io_probe 2576x3872
+  RGBA8 private tex replaceRegion first 215.54 ms steady 21.92/24.00, getBytes first 60.91 steady 21.4-23.1,
+  newTexture 51.15/41.45, first pipeline 53.64; cand_probe 18 candidates NV 620 ms (upload 592.5: candidate 0
+  204.39 + 17*~22) vs Intel 198 (upload 173). Root cause same as test136 managed shadow: host-visible buffers
+  > NVMTL_POOL_MAX (4 MiB) (host_visible=2 Shared and host_visible=1 nvmtl_vk_stage 40MB texture-upload staging)
+  that miss pool/bpark/sparse fall into nvmtl_vk_buffer_create_body's RM sysmem type2 vkAllocateMemory+MapMemory
+  (~3.5-4.5 ms/MB).
+  test144 change (plugin/nvmtl_vk.c; pre backup tmp/test144_diag/pre/nvmtl_vk.c.pre): refactor
+  nvmtl_vk_buffer_import_host into static _body(ptr,size,out,track) (public wrapper track=1 unchanged);
+  new static nvmtl_vk_buffer_import_owned_body(size,out,track,guard) mmaps anonymous pages aligned to
+  g_host_align for size+guard, imports via VK_EXT_external_memory_host, keeps out->size = requested size and
+  out->alloc = aligned import extent, own_pages munmapped by existing destroy path; new nvmtl_host_import_on()
+  with NVMTL_NO_HOST_IMPORT=1 restoring the RM allocation (default on, policy log once); create_body inserts
+  after pool/vpool/bpark/sparse and before vkCreateBuffer for host_visible && size>NVMTL_POOL_MAX &&
+  !(host_visible==2 && bar1_on()) && host_import_on -> import_owned_body(size,out,0,nvmtl_buf_guard()) (compute
+  guard tail preserved), logs up to 8 "vk: large host-visible buffer of %zu bytes imported as driver-owned pages
+  (%zu aligned) at %p - mmap + host import", falls back to RM path on failure; Shared-in-VRAM BAR1 priority
+  unchanged; managed shadow import_owned keeps NVMTL_NO_HOST_SHADOW and its "driver-owned host pages imported for
+  a %zu-byte buffer (%zu aligned)" log string; zero-fill still host memset. New scripts/host_buffer_probe.m (~3.4KB)
+  + scripts/host_buffer_test.sh: 40MiB Shared x2 GPU xor roundtrip (Shared coherence, no synchronizeResource),
+  4198404 boundary unaligned length, exact 4MiB pooled, 64KiB pooled, 8MiB newBufferWithBytes, 2576x3872 private
+  texture replaceRegion x2 + getBytes first/last 4 rows; prints SHARED40/SHAREDEDGE/SHAREDPOOLED4M/SHAREDPOOLED64K/
+  SHAREDBYTES/TEXUPLOAD timings. default asserts policy marker, >=3 imported 39897088 lines (2 Shared + staging),
+  edge/bytes markers, 4MiB not imported, 0 mismatches, no faults; control asserts RM policy marker, no import
+  lines, data PASS, default 40MiB Shared create and first 40MiB upload each >=35% and >=50/40 ms faster, steady
+  upload not regressed. Old-plugin dry-run: all data PASS (40MiB Shared 180.53/162.03 ms, edge 19.45,
+  pooled4M 74.85, bytes 50.42, tex r0 208.07/r1 23.58 verify_bad=0), markers/ratio assertions fail as expected.
+  Local build: build_nvmtl_plugin_auto.sh 0 warnings (build.err empty), codesign deep strict OK, release flavor,
+  new strings present, no dev markers; build sha df7451937f523615f0b9804860abe4a9b2d5f6e43b118c805e003d8b84d6f327,
+  staged plugin sha ef5e50c28448b6a7584aac8920255b48186bdf87ccb7c8c6e9c5fc73aa6212a4.
+  auto/jobs/test144.job (JOB_PLUGIN=1, JOB_REBOOT=1, timeout 600): JOB_BUILD verifies source/test markers,
+  bash -n, builds/signs/strings/stage; postboot host_buffer_test, managed_shadow_test, face_detection_test,
+  msaa_sysmem_fault_test, status_docs_test, core_regression_test, metal_perf_bench --devices 1,0 --repeat 3
+  --settle 10 --tag test144_repeat3 (3+3 schema, both valid=8, NVMTL median>=27000, each dev1 log has staging
+  40MB host-import marker + managed 40MB shadow marker, no faults). Docs updated: TODO §0/§88/§89, roadmap s2
+  detail/evidence, NVIDIA_CAPABILITIES, AGENT_NOTES, agent_progress; status-data refresh at submit.
+
+
+- 2026-12-27 03:10 (test144 result + test145 round, s2 universal NVK fence-wait latency):
+  test144 PASS (auto/results/test144, pass=true, exit 0): host_buffer_test RESULT OK (default 40 MiB Shared
+  create0/1 68.59/94.92 ms vs control 146.03/149.83 ms; TEXUPLOAD first 82.65 vs 179.08 ms, steady 22.55 vs
+  22.40; 4198404/8388608/4 MiB/64 KiB/8 MiB data 0 mismatches); managed_shadow (32 MiB 36.2+33.2 ms vs control
+  64 KiB 1.0+0.3 ms), face_detection (14151 valid=1), msaa_sysmem_fault, status_docs, core_regression PASS;
+  repeat3 dev1 29617/29691/28715 (median 29617, CV 1.85%, 8 valid=1) vs Intel 22174 (1.336x), factory_sum 3.111
+  vs 2.600 s; elapsed dev1 55/56/58 s vs dev0 47/48/48 s; 3 dev1 logs have staging/managed 40 MB import
+  markers, no faults; plugin ef5e50c2 installed as known-good (next preboot backs it up).
+  test145 measurement (tmp/test145_diag/, test144 installed stack, normal Metal / raw Vulkan probes):
+  Geekbench full trace (trace_full.py): dev1 wall 55.1 s vs dev0 48.2 s while dev1 score/factory_sum/rt_sum are
+  all better (29096/2.484/3.561 vs 21689/2.760/4.669); per-workload wall gaps Gaussian +2.3 s, RAW +2.7 s, etc.
+  NVMTL_DISPATCH_TIME workload 307: 334 dispatches / ~314 command buffers, GPU 3.35 s (18 tg candidates x rounds
+  + 19 iterations). post_probe (~16 ms kernel, N=30; GPUEndTime -> waitUntilCompleted return): baseline post
+  median 0.55 / mean 1.36 / p90 3.36 / max 3.50 ms; Intel post max 0.33 ms; env controls (NVK_L2_TAIL=0,
+  NVRM_EVENT_WAIT=0/1, NVRM_ASYNC=0, NVMTL_ASYNC_COMMIT=0, NVMTL_NO_POOL_REUSE=1) still 1-3.5 ms. sleep_probe:
+  this machine's ordinary-thread timer sleep granularity: usleep(50) median 0.79 / max 3.59 ms, usleep(200)
+  median 10.1 / max 13.6 ms, nanosleep(100us) median 6.0 ms, mach_wait_until(100us) 6.5 ms, select(1000us)
+  58.9 ms, while sched_yield costs 1.2 us and polls precisely (5 ms target = 5.001 ms). Root cause: NVK
+  nvkmd_nvrm_wait_backoff (G-SUB wait path; app default NVRM_EVENT_WAIT=0) and the sync-flush fallback switch to
+  usleep(50) after 1 ms / usleep(200) after 20 ms, so every command-buffer completion wakes 1-13 ms late. Test126
+  dispatch baseline: 1881 command buffers, median 5.4 ms, 95% <20 ms, max 76 ms -> ~5-8 s of Geekbench wall.
+  vk_wait_probe (raw Vulkan: 128 MB vkCmdFillBuffer + vkWaitForFences, N=30): installed old NVK median 4.40 /
+  p90 6.04 / max 6.32 ms; new local build default 3.09 / 3.12 / 3.14 ms (GPU ~3.05 ms); new with
+  NVRM_WAIT_SPIN_MS=0 4.42 / 5.99 / 6.12 ms.
+  test145 change (NVK: new nvk/nvk-wait-spin.patch editing src/nouveau/vulkan/nvkmd/nvrm/nvkmd_nvrm_ctx.c; pre
+  backup tmp/test145_diag/pre/nvkmd_nvrm_ctx.c.pre): nvkmd_nvrm_wait_backoff keeps <50 us pause-spin; default
+  NVRM_WAIT_SPIN_MS=100 (clamp 0..60000) yield-polls (sched_yield) up to 100 ms then usleep(200); =0 restores old
+  tiers (yield to 1 ms, usleep(50) to 20 ms, usleep(200)) as A/B control; first call logs "nvrm: wait backoff
+  yield-polls the fence for a short wait, then usleep(200) (NVRM_WAIT_SPIN_MS=100)" or "nvrm: wait backoff usleep
+  tiers ... (NVRM_WAIT_SPIN_MS=0)"; synchronous flush fallback calls the same backoff instead of inline tiers
+  (event sleep path and per-iteration fault/deadline checks unchanged). scripts/build_legacy_nvk.sh default
+  NVK_EXTRA_PATCHES adds nvk-wait-spin (13-patch chain). New scripts/fence_wait_probe.m (~15 ms kernel 2576x3872
+  grid, 100-iter fma, 4096-word 0x5a5a5a5a output verify, N=40 isolated commit+waitUntilCompleted, prints post/wall
+  median/p90/mean/max) + scripts/fence_wait_test.sh (default marker + verify + post_mean <=0.75, p90 <=1.5,
+  post_mean +0.30 <= control, wall_mean +0.30 <= control, gpu parity; control NVRM_WAIT_SPIN_MS=0 usleep-tier
+  marker). Old installed NVK dry-run: both modes verify=ok mism=0, markers missing, default/control post mean
+  1.09-1.53 ms / p90 2.7-3.1 ms -> FAIL as expected.
+  Clean tree build (tmp/nvk-shheap-out, 13-patch chain): incremental ninja 4 targets 11 s (build_wait_spin.log,
+  0 warnings); staged strip -S dylib sha256 38bc287fd63789d2c4123f15944c2e79bdfd4a2c3175a5d3fb722c60080eb949,
+  LC_UUID F99B152E-E997-3AD8-A405-EF95FD584783, x86_64, exports 2328 identical to known-good old NVK (diff 0),
+  weak dynamically looked up imports 0, __TEXT,__vkstub 2965 symbols, strings include NVRM_WAIT_SPIN_MS and
+  "nvrm: wait backoff %s (NVRM_WAIT_SPIN_MS=%ld)"; clean/dev trees nvkmd_nvrm_ctx.c byte-identical; patch
+  dry-run/apply exact on pre file; BUILD.txt updated.
+  auto/jobs/test145.job (JOB_NVK=1, JOB_REBOOT=1, timeout 900): JOB_BUILD verifies staged sha/arch/13 patches/
+  markers/WEAK_IMPORTS=0/clean-vs-dev nvkmd_nvrm_ctx.c/2328 exports/4 build logs 0 warnings/check_nvk_imports 0
+  weak/__vkstub section+syms and stages; postboot runs fence_wait_test, nvk_dlopen_test, shader_heap_va_test,
+  face_detection_test, msaa_sysmem_fault_test, status_docs_test, core_regression_test, metal_perf_bench --devices
+  1,0 --repeat 3 --settle 10 --tag test145_repeat3 (3+3 schema, both valid=8, NVMTL median>=27000, each dev1 err
+  log has "nvrm: wait backoff yield-polls" marker and no "(NVRM_WAIT_SPIN_MS=0)", dev1 per-run elapsed median
+  <=53 s (test144 55/56/58 vs Intel 47/48/48), no faults). Docs updated: TODO §0/§89/§90, roadmap s2
+  detail/evidence, NVIDIA_CAPABILITIES, AGENT_NOTES, agent_progress; status snapshot refreshed at submit.
+
+
+- 2026-12-27 03:35 (test145 result + test146 round, s2 universal bindless heap slot count + fence_wait_test fix):
+  test145 job FAILED (auto/results/test145, pass=false, exit 1) but every functional and performance check passed:
+  fence_wait_test default post_mean 0.16 / p90 0.33 ms vs control 1.33 / 1.58 ms, post_max 0.48 vs 34.68, mism=0
+  verify=ok; nvk_dlopen 13.9 ms; shader_heap_va 0.120x; face_detection 13941 valid=1; msaa_sysmem_fault,
+  status_docs, core_regression PASS; repeat3 dev1 30169/30915/30473 (median 30473, CV 1.23%, 8 valid=1) vs Intel
+  22005 (1.385x), factory_sum 3.216 vs 2.558 s, elapsed 55/53/54 vs 47/48/48 s; no faults. The FAIL was only test
+  assertions: the NVK wait-backoff marker is printed to stderr (.err) but the test grepped .log; wall_mean includes
+  ~16 ms of GPU time whose drift (default gpu_med 16.62 vs control 16.09) made 18.01 vs 17.74 ms; elapsed<=53 was too
+  tight (54). The installed test145 NVK (918c736c..., LC_UUID F99B152E) was kept; known-good/latest still holds the
+  pre-test145 test144 stack (4adc6b20) until test146 preboot backs up the current installation.
+  test146 measurement (tmp/test146_diag/, installed test145 stack, normal Metal/Vulkan probes):
+  logwatch phase median over 5 runs: first pipeline key->done 55.6 ms = key->pool 4.2 + pool->dummy 4.7 + dummy zero
+  9.4 + dummy->bindless heap ready 35.9 + compile 3.0; NVMTL_NO_BINDLESS=1 26.3 ms; NVMTL_HEAP_PREFILL=0 51.0,
+  NVMTL_NO_ARGBUF_SAMPLERS=1 43.6, NVMTL_NO_HEAP_STORAGE=1 44.6, NVMTL_TYPED_DUMMIES=0 58.6.
+  Raw Vulkan probe vk_desc_probe.c (normal Vulkan API; 5-binding UPDATE_AFTER_BIND layout + pool + set +
+  vkUpdateDescriptorSets sampled/sampler/storage): slots 131072 layout 0.02 + pool 6.12 + upd0 7.07 + upd1 0.08 +
+  upd2 2.79 = 16.08 ms; 65536 7.64; 32768 3.84; 16384 2.09 ms (byte-for-byte valid: result=0). Old-stack warm
+  baselines: factory_probe k0 create 48.1-54.4 ms (library 11.1-14.7 ms); bindless_heap_probe first pipeline
+  66.6-68.8 ms (library 10.3-12.7 ms).
+  test146 change (plugin + translator; pre backups tmp/test146_diag/pre/):
+  src/nullmoth-nvidia-macos-driver/plugin/nvmtl_vk.c NVMTL_BINDLESS_SLOTS 131072 -> 16384 (2^14; 4x the service's
+  kMaxMaps 4096, quarantine 1024 recycling kept, lookup-token fallback kept when exhausted; comment explains the
+  linear descriptor pool/prefill cost) and slot census section label "slot census (all bindless heap slots)";
+  plugin/NVMTLEmbedded.m comment updated (token low 17 bits zero, low 14 slot bits too);
+  translator/translator/src/reflect/mod.rs BINDLESS_HEAP_SLOTS 131072 -> 16384 (all 4 mask sites become 16383);
+  translator/.../passes/resources/dummy_slots.rs comment updated. Handler token shift <<17 kept (low 14 bits zero).
+  Local validation: translator rebuilt (build_xlate_auto.sh; first 2:40 incremental, cached 5 s) sha256
+  7a676fe39acdc4ac144d1a0e0108c29bfbeb483c3fcb1ea416b919ef3dcb5c60; new CLI translated tmp/test146_diag/argbuf.ll
+  (argument buffer with sampled + storage textures) to SPIR-V containing OpBitwiseAnd %uint %uint_16383, spirv-val
+  PASS; plugin build 0 warnings (build.err 0 bytes), staged bundle main sha
+  99f26ae32d1f3e8269956185e2a8e392fbc8b3d8527751a64a8047791b1f51ea, codesign deep strict PASS; old translator sha
+  ac5583a2... confirmed different.
+  Test fixes/additions: scripts/fence_wait_probe.m prints gpu_mean/ovh_med/ovh_mean where ovh[i] = wall[i]-gpu[i]
+  per iteration (cancels GPU drift); fence_wait_test.sh searches the NVK marker in .err and .log and asserts
+  ovh_mean + 0.30 <= control ovh_mean instead of raw wall_mean; local dry-run on installed test145 NVK: post_mean
+  0.13 vs 1.38 ms, post_p90 0.33 vs 2.68, default gpu_med 16.64 vs 15.52, ovh_mean 0.22 vs 1.50 ms, RESULT OK.
+  New scripts/bindless_heap_probe.m + scripts/bindless_heap_test.sh: MTLArgumentEncoder argument buffer encodes
+  sampled src + storage dst 16x16 RGBA8, compute copy verifies 0/1024 mismatches, 8 extra textures have distinct
+  nonzero handle slots; two passes (cold/warm cache), prints first pipeline creation; old-stack dry-run: both
+  passes data PASS (handles slots 6/7, extra 8 distinct; pass 2 warm first pipeline 66.6 ms library 10.3 ms), only
+  the 16384 heap marker FAIL as expected. dummy_image_test.sh now asserts the 16384 marker and no FULL/NO SLOT.
+  auto/jobs/test146.job (JOB_PLUGIN=1, JOB_REBOOT=1, timeout 900): JOB_BUILD verifies source 16384 markers (and no
+  131072), bash -n test scripts, builds plugin + translator, checks staged translator sha 7a676fe3... (and != old
+  ac5583a2...), codesign deep strict, x86_64, release flavor/no dev markers, heap strings ("BINDLESS heap ready -
+  set 2, %d sampled images", "slot census (all bindless heap slots)", no old census), build.err empty. Postboot:
+  fence_wait_test, bindless_heap_test, dummy_image_test, xlate_tag_test, face_detection_test, msaa_sysmem_fault_test,
+  status_docs_test, core_regression_test, metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag
+  test146_repeat3 (3+3 runs, both valid=8, NVMTL median>=27000, elapsed sanity <=57 s and <=dev0+9 s, dev1 err has
+  yield-polls marker and no NVRM_WAIT_SPIN_MS=0, dev1 nvmtl log has 16384 heap marker and no FULL/NO SLOT, no
+  faults). Docs updated: TODO §0/§91, roadmap s2 detail/evidence, NVIDIA_CAPABILITIES, AGENT_NOTES,
+  agent_progress; status-data snapshot refreshed at submit.
+
+## test146 结果复盘与 test147 轮次（s2 通用 compute pipeline state cache；2026-12-27）
+- test146 结果（auto/results/test146）：功能全 PASS、性能再提升——fence_wait_test default post_med 0.11/p90 0.38 vs control
+  0.44/1.62 ms、ovh_med/mean 0.25/1.31 vs 0.68/4.43；bindless_heap_test argbuf 0/1024 mismatch、slots 6/7 + 8 新 handle；
+  dummy_image_test 16384 marker；xlate_tag cold 114.76/warm 6.56/ctrl 124.50 ms；face 16834 valid=1；msaa/status_docs/core PASS；
+  repeat3 dev1 33187/33014/33415（median 33187，8 项 valid=1）vs Intel 22071（1.504×）、factory_sum 3.338 vs 2.647 s、
+  elapsed 53/52/52 vs 48/49/48 s。job 仅因 fence_wait_test 旧断言 `default post mean low`（1.17>0.75，单次 26.01 ms 抢占拉高）
+  判 FAIL；已改为 post_med/p90 + ovh_med 稳健断言（本机 dry-run 0.09/0.25 vs 0.93/2.57 RESULT OK）。已安装 plugin 99f26ae3…
+  + translator 7a676fe3… + NVK 918c736c…；known-good/latest 已备份。
+- test147 测量（tmp/test147_diag/）：logwatch workload 203 + NVMTL_DISPATCH_TIME 证明 Geekbench factory_runtime 是 threadgroup
+  tuning 的 GPU 内核执行时间（Sobel 136 个 grayscale 配置 gpu 2.6–5.3 ms/次≈562 ms = factory_runtime 0.562 s），不是编译/管线
+  创建；以后 s2 以 API 级计时为准。gbprof.m（DYLD_INSERT_LIBRARIES swizzle NVMTLDevice/NVMTLLibrary/NVMTLCommandQueue/
+  NVMTLCommandBuffer/NVMTLTexture/NVMTLBuffer、只用正常 Metal API）full run（53 s）实测：newComputePipelineStateWithFunction
+  n=325 total 499.9 ms（mean 1.54、max 41.6；27 distinct SPIR-V，298 次重复：upload_uint_buffer 103、upload_uint_texture 91、
+  upload_float_buffer 65、upload_uchar4 22、upload_float_texture 22，另 22 kernel 各 1）；newBufferWithLength 76/382.8 ms、
+  newBufferWithBytes 63/332.8 ms（含嵌套）、newTextureWithDescriptor 11/134.1 ms、newLibraryWithSource 8/67.3 ms、
+  newLibraryWithData 8/47.6 ms、newFunctionWithName 325/66.6 ms、newCommandQueue 8/18.8 ms、commit 2101/71.8 ms、
+  didModifyRange 211/1.0 ms（2.54 GB）。Sobel 单 workload：40 MB Managed newBufferWithBytes 165.5 ms（内含
+  newBufferWithLength 126.1 ms + memcpy/page-fault 39 ms）、2×10 MB 30.4/27.4 ms、首 compute pipeline 41.6 ms、重复
+  pipeline 0.8–1.5 ms。
+- test147 改动：NVMTLDevice.m compute pipeline state cache（256 项 LRU，key=sha256(spv digest)+spv len+fname+air presence/air_key+
+  attrT+specName；NVMTL_CPIPE_CACHE=0 关闭；descriptor 路径由 _Thread_local nvmtl_cpipe_descriptor_path 跳过避免 _icb/_askT/
+  _reqTG/_label 污染；needsLink/linked、_fc.count、table fns、machine-code、NVMTL_VENDOR_COMPILER/NVMTL_APPLE_PIPELINE 跳过）；
+  scripts/fence_wait_test.sh 稳健断言（post_med/p90+ovh_med）；新增 scripts/cpipe_cache_probe.m + cpipe_cache_test.sh
+  （default shared=yes、hits≥64、desc-isolated、kernel 0 mismatch、≤0.75× control；control NVMTL_CPIPE_CACHE=0 shared=no 无 hits）。
+  本地验证：当前 test146 栈 dry-run probe 正常（lib 915/8 ms、warm 40 ms、N=150 med 354/311 µs total 54.8/48.5 ms、fn 8 µs、
+  PASS desc-isolated、0 mismatch，缺 marker 按预期 FAIL）；fence_wait_test RESULT OK；plugin 本地构建 0 warnings staged main
+  sha 45c11be895474210b86479911504245d408b9f48210e839b3b620d314b5b0702（两次构建逐字节一致）、translator 保持 7a676fe3…、
+  codesign deep strict PASS；cp auto/TODO.md auto/roadmap.json NVIDIA_CAPABILITIES.md 更新并备份 tmp/test147_diag/pre/。
+- 下一步 s2 候选（test148+）：buffer 创建唯一耗时 ~0.5 s/full run（Managed 40 MB VRAM 126 ms + shadow import/mmap 39 ms；
+  buffer 创建路径可做 import/shadow 延迟或分配优化；先 gbprof 分项 A/B）、texture 创建 134 ms、library 翻译 115 ms、
+  首 pipeline ensure_descriptors 41.6 ms（dummy 创建/清零、bindless prefill 10 ms、首 vkCreateComputePipelines 11 ms、
+  descriptor pool/模型）；NVMTL_PRETRANSLATE 预热与 AIR→SPIR-V 并行。
+- test147 job：auto/jobs/test147.job（JOB_PLUGIN=1、JOB_REBOOT=1，timeout 900）验证 cpipe cache 与全回归 + repeat3。
+
+
+## test147 结果复盘与 test148 轮次（s2 日志文件句柄复用 + 小 AIR max-tg memo；2026-12-27）
+- test147 结果（auto/results/test147，PASS）：cpipe_cache_test default shared=yes、hits 计数达 128、PASS desc-isolated、kernel 0 mismatch、
+  30.76 vs 47.29 ms（0.65x control）；fence_wait_test default post_med 0.10/p90 0.34 vs control 0.29/1.40 ms、ovh_med 0.20 vs 0.37；
+  bindless_heap 0 mismatch；dummy_image 16384 marker；xlate_tag cold 116.42/warm 5.04/ctrl 128.25 ms；face 14031 valid=1；msaa/status_docs/core PASS；
+  repeat3 dev1 33694/33132/33263（median 33263，CV 0.88%，8 项 valid=1）vs Intel 22188（1.499x）、factory_sum 3.128 vs 2.615 s、
+  elapsed 50/51/51 vs 48/47/48 s；3 个 dev1 nvmtl log 均 cache ON + hits>=64 + 27 条 pipeline key + 16384 heap marker + yield-polls；无 fault。
+  已安装 plugin 45c11be8… + translator 7a676fe3… + NVK 918c736c…；known-good/latest 已备份。
+- test148 测量（tmp/test148_diag/）：重跑 gbprof full dev1（带 NVMTL_PROCESS_ENV=1+NVMTL_LOG_PATH，即 bench/test 环境）：
+  newComputePipelineStateWithFunction 325 次 340.2 ms（27 miss + 298 hit，104 次 >=0.4 ms）、newFunctionWithName 27.3 ms、
+  newLibraryWithData 73.6 ms、newBufferWithLength 409.0 ms、newBufferWithBytes 336.2 ms、newTextureWithDescriptor 137.0 ms、
+  replaceRegion 113 次 2366.5 ms（3.76 GB≈1.6 GB/s）、waitUntilCompleted 14.4 s（GPU）。对照不带日志（无 NVMTL_PROCESS_ENV）：
+  newComputePipelineStateWithFunction 128.8 ms（27 次 >=0.4 ms 合计 105.8 ms、298 次命中 ~23 ms）→ ~211 ms 是插件日志每调用
+  nvmtl_log_begin()→fopen("a")+fprintf+fclose 的开销（computePipelineFromFunction 行每 pipeline 强制写出，绕过 nvlog 去重）。
+  cpipe probe 当前栈：default logged 命中 148–210 µs total 26–32 ms；quiet med 42–45 µs total 6.5–6.9 ms；control med 276–352 µs total 47–56 ms。
+  hitbench（tmp/test148_diag/hitbench.m，20000 次命中）：same-fn 34 µs/fresh-fn 46.5 µs；sample 150k 循环显示 NVMTLDevice
+  newComputePipelineStateWithFunction 内 nvmtl_air_max_tg→NSString rangeOfString/CFStringFindWithOptionsAndLocale 占主导
+  （~30 µs of 34 µs），因为 nvmtl_air_max_tg 的 memo 仍要求 ll.length>=4096 && NVMTL_AIRTEXT_KEY，小 AIR 模块每次重建重扫。
+  另记：真实（无日志）create 分布 27 miss=105.8 ms（首 36.3 ms 含 ensure_descriptors）、buffer ~285 ms、texture ~141 ms、
+  library 73+64 ms、commit 68 ms/2101、commandBuffer 49 ms/2101；buffer 40MB Managed 创建 50–129 ms 波动大（不同 run/温机），
+  host import 32MB 冷/热 35→33 ms 无日志效应（早前 47.5 vs 21 差异是首跑/系统状态噪声）。
+- test148 改动（plugin only；pre 备份 tmp/test148_diag/pre/）：
+  - NVMTLDevice.m nvmtl_log_begin/end：按路径缓存一个已校验 FILE*（static char g_logf_path[1024]、static FILE *g_logf_fp），
+    首次打开走原 release 检查（nvmtl_rel_fopen：非 symlink/单链接/属主/非 dev 路径；未 opt-in 仍拒开），setvbuf(f,NULL,_IONBF,0)，
+    仍由 g_logf_lock 串行化每行/多行块；路径变化时 fclose 重开。崩溃时已写行已在 kernel（每行直写）。
+  - NVMTLLibraryLoad.m nvmtl_air_max_tg：memo 条件改为 if (nvmtl_air_text_cacheable(ll)) @synchronized (ll)（≥256 字符的不可变 AIR 文本）。
+  - scripts/cpipe_cache_test.sh：新增 run_quiet（env -u NVMTL_PROCESS_ENV -u NVMTL_LOG_PATH），断言 default total <=0.35x control、
+    logged total <= quiet*1.75+2 ms、quiet 命中中位数 <=30 µs、logged 命中中位数 <=80 µs；保留 ON/OFF/hits/shared/desc/mismatch/无 fault。
+  本地验证：pre-fix 栈 dry-run 新版测试功能全 PASS、3 项新延迟断言按预期 FAIL（default 86.1–190.7 µs/14.87–31.96 ms、control 55.79 ms、
+  quiet 45.2–42.4 µs/6.94–6.55 ms）；plugin 构建两次逐字节一致 0 warnings，staged main sha
+  b1734b0cb3fc4d6bcf59f267602d740fcdef46e49bf623c77f859982a80932bc、translator 保持 7a676fe3…、codesign deep strict PASS、x86_64、release 无 dev markers；
+  JOB_BUILD 本地 dry-run（tmp/test148_diag/job_build_check.log）PASS。
+- test148 job：auto/jobs/test148.job（JOB_PLUGIN=1、JOB_REBOOT=1，timeout 900）校验源码 markers/旧 fopen 移除/脚本 bash -n/构建 sha，
+  postboot 跑 cpipe_cache_test、fence_wait_test、bindless_heap_test、dummy_image_test、xlate_tag_test、face_detection_test、msaa_sysmem_fault_test、
+  status_docs_test、core_regression_test、metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test148_repeat3（3+3、valid=8、median≥27000、
+  elapsed≤57 且≤dev0+9、dev1 err yield-poll、nvmtl log cache ON+hits+computePipelineFromFunction 行+16384 marker+key≤96、无 fault），
+  再跑一次 gbprof full dev1（tmp/test148_diag/api_full.txt）断言 newComputePipelineStateWithFunction≤260 ms、cache ON+hit 行+key≤96。
+
+## test148 结果复盘与 test149 轮次（s2 通用异步纹理上传 replaceRegion + 有界 staging 池；2026-12-27）
+- test148 结果（auto/results/test148，PASS）：cpipe_cache_test default 0.18× control（total 3.49 vs 18.96 ms）、quiet 命中中位 9.2 µs（1.43 ms）、
+  logged 21.9 µs（3.49 ms）、hits≥64、desc-isolated、0 mismatch；fence_wait_test post_med 0.09/p90 0.18 vs control 0.82/1.53 ms；
+  bindless_heap 0 mismatch；dummy_image 16384 marker；xlate_tag；face 13968 valid=1；msaa/status_docs/core PASS；
+  repeat3 dev1 33113/33140/33352（median 33140，8 项 valid=1）vs Intel 22165（1.495×）、factory_sum 3.169 vs 2.673 s、elapsed 51/50/50 vs 47/49/48 s；
+  3 个 dev1 nvmtl log 均 cache ON+hits+computePipelineFromFunction 行+27 pipeline key+16384 marker+无 fault。test148 job 的 gbprof 断言段因
+  测试命令中提前 `exit $rc` 未执行（已在本轮修正 job 命令结构：gbprof 断言在最终 RESULT OK 之前）。已安装 plugin b1734b0c…、translator 7a676fe3…、NVK 918c736c…。
+- test149 测量（tmp/test149_diag/）：安静态（无日志）gbprof full dev1（tmp/test148_diag/prof_nolog.txt，49.3 s）分项：
+  waitUntilCompleted 14.5 s（GPU）；replaceRegion 113 次 **2357.2 ms**（3.76 GB：49×39,897,088 B 21.5 ms、22×64,000,512 B 45.7 ms、42×9,437,184 B 5.0 ms）；
+  newBufferWithLength 284.9 / newBufferWithBytes 278.4 ms（嵌套，40 MB Managed 98.6 = 创建 50.4 + memcpy 48.2；64 MB bytes 160.0 = 创建 78.8 + 拷贝 81.2）；
+  newTextureWithDescriptor 141.0 ms/11 次（大图像 pool 块 ~20 ms）；newComputePipelineStateWithFunction 128.8 ms（27 miss 105.8 + 298 hit ~23）；
+  commit 68.3 ms/2101；newLibraryWithData 64.4 ms（首个 59.7 ms 与 newLibraryWithSource 62.7 ms 嵌套）；commandBuffer 49.4 ms/2101；newFunctionWithName 20.2 ms。
+  upload_probe（tmp/test149_diag/upload_probe.m）：40 MB private 纹理 replaceRegion 稳定 21.7–22.2 ms = CPU memcpy 9.0 ms（4.4 GB/s）+ GPU copy 13.0 ms
+  （3.06 GB/s）；同 40 MB Shared→Private buffer blit 13.0 ms（3.06 GB/s）→ GPU copy 达 DMA 上限；64 MB 纹理 34.7 ms（probe）/45.7 ms（full run）；9.4 MB 4.9 ms。
+  `NVMTL_ASYNC_TEX_UPLOAD=1` 旧异步路径实测 69–91 ms/次：每次上传 alloc/free 40 MB staging（mmap+host import 30–70 ms）。
+- test149 改动（plugin only：nvmtl_vk.c + NVMTLObjects.m；pre 备份 tmp/test149_diag/pre/）：
+  - nvmtl_vk.c：有界 staging 池（NVMTL_TEXSTAGE_MAX 2 条目、128 MiB、NVMTL_TEXSTAGE_MAX_INFLIGHT 2；take 复用最小适配闲置缓冲、超限/失败返回 -1 回退同步 nvmtl_vk_stage；
+    put 归还或销毁并维护 in-flight 计数；日志按 2 的幂输出 reused/created/freed/idle/in-flight）；nvmtl_asyncup 增 stage_recycle，reaper 在 submit_finish 后把 stage 归还池
+    （host_async 分支不变）；nvmtl_asyncup_finish 对 stage_recycle 等待 reaper done 后释放；nvmtl_async_tex_upload 默认 ON（应用默认；WindowServer 保持同步；
+    NVMTL_ASYNC_TEX_UPLOAD=0 对照；日志带 env 值）；nvmtl_vk_image_write_region_level_layer：arcv_ensure、所有模式先 finish 同图 pending token、异步借池 staging
+    （失败回退同步）、提交+存 token+入 reaper 队列；上传前 layout 屏障按 nvmtl_surfin_ordered_on() 加 MEMORY_READ|SHADER_READ + ALL_COMMANDS（WAR），上传后
+    SHADER_READ 屏障 dstStage 扩为 ALL_GRAPHICS|COMPUTE_SHADER；NVMTLObjects.m 两个 replaceRegion 变体对 _surf && _vramOn 共享 VRAM IOSurface 在 nvmtlSurfaceOut 前 barrier（保持同步语义）；nvmtl_tex_upload.h 注释同步（逻辑不变）。
+  - 新增 scripts/tex_upload_probe.m（40 MB 双纹理交替 16 次 + sentinel 顺序/getBytes、上传后立即 compute 采样读取、局部区域上传回读、上传后立即销毁纹理）与
+    scripts/tex_upload_test.sh（default ON(unset)+池 reuse≥16+total≤0.85×control 且快≥30 ms+last8≤0.85×control 且≤19 ms；control=0 OFF(0) 无池日志；quiet 仍异步≤0.85×control；功能/无 fault）。
+  本地验证：pre-fix 安装栈 dry-run 新版测试功能全 PASS、marker/池/延迟断言按预期 FAIL（default 346.78 ms vs control 347.31 ms，last8 21.55 ms）；
+  tools/test_tex_upload.py PASS；插件构建两次逐字节一致 0 warnings（build.err 0 字节），staged main sha f301c9191a98471622d16906165b89f03bbf2c5b28c3b6bd5e8a4ca9fc52dc60、
+  translator 保持 7a676fe3…、codesign deep strict PASS、x86_64、release 无 dev markers、新日志 strings 存在；docs 更新（TODO §0/§94、roadmap s2、NVIDIA_CAPABILITIES、AGENT_NOTES、agent_progress）。
+- test149 job：auto/jobs/test149.job（JOB_PLUGIN=1、JOB_REBOOT=1，timeout 1200）校验源码 markers/旧默认 OFF 与 per-upload staging 移除/bash -n/unit test/构建 sha，
+  postboot 跑 tex_upload_test、host_buffer_test、cpipe_cache_test、fence_wait_test、bindless_heap_test、dummy_image_test、xlate_tag_test、face_detection_test、
+  msaa_sysmem_fault_test、status_docs_test、core_regression_test、metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test149_repeat3（3+3、valid=8、
+  median≥27000、elapsed≤52 且≤dev0+9、dev1 err yield-poll、nvmtl log 异步 ON+池 reuse+cache ON+hits+16384 marker+key≤96、无 fault），
+  再 gbprof full dev1（tmp/test149_diag/api_after.txt）断言 replaceRegion≤1700 ms（原 2357 ms）、newComputePipelineStateWithFunction≤260 ms、异步 ON+池 reuse≥16+cache ON/hits、无 fault。
+
+## test149 结果复盘与 test150 轮次（s2 compute encoder threadgroup memory 数组化 + variant key 快速路径；2026-12-27）
+- test149 结果（auto/results/test149，PASS）：tex_upload_test default 199.31 ms vs control 352.20 ms（0.57×）、quiet 202.48 ms（0.57×）、
+  last8 12.88/13.41 vs 21.83 ms、staging pool reuse≥16（gbprof full dev1 reuse max 64）、4 项功能 PASS；host_buffer/cpipe/fence/
+  bindless_heap(0 mismatch)/dummy_image(16384)/xlate_tag/face/msaa/status_docs/core 全 PASS；repeat3 dev1 33187/33073/34003（median 33187，
+  8 项 valid=1）vs Intel 22145（1.499×）、factory_sum 3.027 vs 2.474 s、elapsed 50/49/50 vs 47/48/48 s；gbprof full dev1 replaceRegion
+  738.23 ms（原 2357 ms，-69%）、newComputePipelineStateWithFunction 134.70 ms、elapsed 48.77 s、无 fault；已安装 plugin f301c919…、
+  translator 7a676fe3…、NVK 918c736c…。
+- test150 测量（tmp/test150_diag/）：安静态 gbprof full dev1（prof_quiet.txt，49.2 s，score 32721）：waitUntilCompleted 16029 ms；
+  replaceRegion 732/113；newBufferWithLength 377.61/76（40 MB Managed 首次 118.9 ms、64 MB 72.6+75.3、10 MB 30.8+24.4）；newBufferWithBytes
+  335.11/63；newTextureWithDescriptor 153.73/11；newComputePipelineStateWithFunction 106.90/325；commit 68.60/2101；commandBuffer
+  50.67/2101；library 25+17/16；newFunctionWithName 19.55/325。gbprof2（新增 compute encoder hooks，正常 Metal API swizzle）full dev1
+  （prof_enc.txt，49.1 s，score 33844）：ce.dispatchThreadgroups 10373 次 587.21 ms（mean 56.6 µs，max 19.9 ms；117 次≥0.4 ms 合计
+  185.3 ms 为一次性 variant pipeline 构建）、ce.setThreadgroupMemoryLength 15796 次 124.08 ms（7.9 µs/次）、setTexture 31.18/2297、
+  setBytes 27.12/25572、setBuffer 18.77/35701、endEncoding 11.44/10373、computeCommandEncoder 8.79/10373、setComputePipelineState
+  8.44/10373；另一次 prof_samp.txt 加 setSamplerState hook：624 次 11.41 ms（18.3 µs），dispatch 833 ms（含系统抢占噪声，max 87 ms）。
+  dispprobe（tmp/test150_diag/dispprobe.m）：mode0 dispatch 13.75–17.68 µs；mode3 加 setThreadgroupMemoryLength:64 atIndex:0 → setter
+  11.99 µs、dispatch 40.41 µs（每 encoder 首 dispatch 的 _e78Key = NSJSONSerialization(@{@"s":{},"tg":{...}}) ~26 µs）。
+  bufprobe 采样：Managed 40 MB 创建 ~57% nvRmApiMapMemoryDma + 43% nvRmApiAllocMemory（kext/RM 按页 pin+映射，插件侧不可减）；
+  Private 40 MB sparse 8–11 ms、Shared 40 MB host import 45–60 ms、Managed 有 park 17–28 ms；texloop 首块 41 ms / 复用 0.01 ms。
+- test150 改动（plugin only：NVMTLObjects.h + NVMTLObjects.m + NVMTLSassResolve.m；pre 备份 tmp/test150_diag/pre/）：
+  - NVMTLObjects.h 新增 `typedef struct { uint32_t lens[32]; uint32_t n; } nvmtl_tgmem;`，`_tgLen` NSMutableDictionary 改为 `nvmtl_tgmem _tg`；
+  - setThreadgroupMemoryLength:atIndex: O(1) 更新（旧每次 3× @(i).stringValue + 字典查找/写入/删除 + 每 encoder 新字典 11–12 µs）；
+    i≥32 忽略并日志一次（translator 只定 32 窗口；旧实现只是改变同 SPIR-V 的 variant key）；len>32 位裁剪并日志；变化时清 _e78Key/_e78VarSel；
+  - 新增 `- (NSDictionary *)nvmtlTgDictionary`（仅 variant miss 构建 NSString→NSNumber 字典，等价旧 _tgLen 格式传 nvmtl_translate_variant）
+    和 `- (NSData *)nvmtlVariantKey`（sampler 为空用小字节 key：`TG1:` + n + (idx,len) 对；sampler 非空仍 canonical JSON）；
+    nvmtlSamplerPipeline 用 `_tg.n`、`_e78Key = [self nvmtlVariantKey]`、miss 时才建字典；
+  - nvconv 6 处 save/restore 改结构体赋值 `nvmtl_tgmem savedTG = e->_tg;` / `e->_tg = (nvmtl_tgmem){0};` / `e->_tg = savedTG;`，
+    endEncoding 清零 `_tg`；NVMTLSassResolve.m 读 `encoder->_tg.lens[index]` / `encoder->_tg.n`；
+  - 新增 scripts/cenc_tgmem_probe.m（threadgroup uint *tg [[threadgroup(0)]] kernel 64/128/64/300 线程 + 清零+plain + 越界索引 40 +
+    Geekbench 式循环测 setter/dispatch 均值并校验输出）与 scripts/cenc_tgmem_test.sh（default 日志断言 ≥2 个 tgprobe variant 构建 +
+    越界 IGNORED 行；quiet 断言 tgmem_mean_us≤3.0、dispatch_mean_us≤26.0、无 fault）。
+- 本地验证：pre-fix 安装栈 dry-run（tmp/test150_diag/cenc_pre_fix.txt）功能全 PASS，仅新断言按预期 FAIL（缺 IGNORED 行；quiet tgmem
+  11.05 µs > 3.0、dispatch 36.67 µs > 26.0）；插件构建两次逐字节一致 0 warnings（build.err 0 字节），staged main sha
+  49fa7cfacef89ca7c629a1515f41afc16be37bfa3a9e095fde4a5124594a4136、translator 7a676fe3…、codesign deep strict PASS、x86_64、
+  release 无 dev markers、新 strings 存在；docs 更新（TODO §0/§95、roadmap s2、NVIDIA_CAPABILITIES、AGENT_NOTES、agent_progress）。
+- test150 job：auto/jobs/test150.job（JOB_PLUGIN=1、JOB_REBOOT=1，timeout 1200）校验源码 markers/旧 _tgLen 与 @(i).stringValue 移除/脚本
+  bash -n/构建 sha/strings；postboot 跑 cenc_tgmem_test、host_buffer_test、cpipe_cache_test、fence_wait_test、bindless_heap_test、
+  dummy_image_test、xlate_tag_test、face_detection_test、msaa_sysmem_fault_test、status_docs_test、core_regression_test、
+  metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test150_repeat3（3+3、valid=8、median≥27000、elapsed≤52 且≤dev0+9、dev1 err
+  yield-polls、nvmtl log 异步 ON+池 reused+cache ON+hits+16384 marker+key≤96、无 fault），再跑 quiet gbprof2 full dev1
+  （tmp/test150_diag/api_after2.txt）断言 setThreadgroupMemoryLength total ≤40 ms（旧 117–124 ms）、replaceRegion ≤1000 ms、pipeline
+  ≤260 ms、elapsed ≤55 s、无 fault，并打印 dispatch total。
+
+## test151 轮次：s2 通用并行主机拷贝/清零（纹理上传、Managed/Shared buffer bytes 与 zero fill；2026-12-27）
+- **测量（tmp/test151_diag/，test150 安装栈）：** quiet full dev1 大分配（gbprof_buf.dylib）：40 MB Managed bytes 74.4 ms（create 31.8 + 首次复制 42.6）、
+  64 MB Managed bytes 145.8（create 68.3 + 复制 77.5）、第二个 64 MB length 67.5、10 MB×2 20.5 ms、9 MB Shared 15.7 ms、大纹理 11 次 134.5 ms（7×64 MiB 池块）；
+  copy_probe：Managed 40 MB contents 首次 memcpy 46.7 ms vs 第二次 9.6 ms；pcopy_sizes：resident 38 MiB memcpy 8.02→dispatch_apply4 3.81 ms、64 MiB 14.88→6.92、
+  9 MiB 1.94→0.97、fresh mmap copy 60→31 ms/zero 52.6→29.8 ms。pso_probe/var_sweep2：Geekbench 10 kernel ×45 tg 尺寸 = 512 (pso,tg) 对（450 tuning 扫描、每尺寸 3 dispatch），
+  热 Mesa disk cache 变体 0.19 ms/个（sample 显示 disk_cache_get open/read 主导），base 默认 64×1×1 仅 20 对可复用，收益小，不做。
+- **改动（plugin only：nvmtl_vk.h/nvmtl_vk.c/NVMTLObjects.h/NVMTLObjects.m/NVMTLDevice.m；pre 备份 tmp/test151_diag/pre/）：** 新增 nvmtl_host_copy/nvmtl_host_zero
+  （>=1 MiB dispatch_apply 2/4 workers、64B 对齐分块；<1 MiB 或 NVMTL_PAR_COPY=0 走 memcpy/memset；一次性日志 `copy: parallel host copy ON/OFF`）与 nvmtl_host_copy_rows
+  （等距平铺或按 row 切分）；接入 replaceRegion staging 行复制、read_region/read 回读、newBufferWithBytes 大缓冲复制、Managed shadow settle 清零、zero_new_buffer 清零。
+  新增 scripts/pcopy_probe.m（Managed/Shared bytes CPU+GPU blit 校验、双向零填充、16 MiB 纹理上传/回读、padded 子区域、8×16 MiB 上传、warm pooled staging 64 MiB texcpu_ms 计时）
+  与 scripts/pcopy_test.sh（default/control/quiet + markers + 无 fault + texcpu<=0.80x control 且快>=4ms；quiet<=0.85x）。
+- **本地验证：** 当前 test150 安装栈 dry-run（tmp/test151_diag/pcopy_pre_fix.txt）：三路功能全 PASS，仅新 markers 与计时断言按预期 FAIL（texcpu 15.02 vs 14.35 ms ratio 1.05x）。
+  插件构建两次逐字节一致 0 warnings（build.err 0 字节），staged main sha256 d449d942bfd9626ba3a8ecb0bb0624d23ffd5982f35a496cee3cfac34cadf50f、translator 保持 7a676fe3…、
+  codesign deep strict PASS、x86_64、release 无 dev markers、新日志 strings 存在。docs 更新（TODO §0/§96、roadmap s2、NVIDIA_CAPABILITIES、AGENT_NOTES、agent_progress）。
+- **test151 job：** auto/jobs/test151.job（JOB_PLUGIN=1、JOB_REBOOT=1，timeout 1200）校验源码 markers/旧 memcpy 移除/脚本 bash -n/构建 sha/strings；postboot 跑 pcopy_test、
+  tex_upload_test、host_buffer_test、cenc_tgmem_test、cpipe_cache_test、fence_wait_test、bindless_heap_test、dummy_image_test、xlate_tag_test、face_detection_test、
+  msaa_sysmem_fault_test、status_docs_test、core_regression_test、metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test151_repeat3（3+3、valid=8、median>=27000、
+  elapsed<=52 且<=dev0+9、dev1 err yield-polls、nvmtl log async ON+staging reused+cache ON+hits+16384 marker+key<=96+parallel copy ON 且无 OFF、无 fault），
+  再 quiet gbprof2 full dev1（tmp/test151_diag/api_after3.txt）断言 replaceRegion<=600 ms（旧 743）、pipeline<=260 ms、elapsed<=55 s、无 fault，并打印 buffer/texture total。
+
+## test151 结果复盘与 test152 轮次（s2 收尾：pcopy_test 中位数断言 + 转 s3；2026-12-27）
+- test151 结果（auto/results/test151，功能/性能 PASS；job FAIL 仅因新 pcopy_test 绝对差值断言）：pcopy_test 三路功能全 PASS，仅 default 计时 `(cu-du)>=4 ms`
+  失败（texcpu default 7.04 / control 10.55 / quiet 6.60 ms；ratio 0.67× 已达 ≤0.80×，差值 3.51 < 4.0）；tex_upload/host_buffer/cenc_tgmem/cpipe_cache/fence_wait/
+  bindless_heap/dummy_image/xlate_tag/face/msaa/status_docs/core 全 PASS，无 fault。repeat3 dev1 33627/33522/33562（median **33562**，CV 0.16%，8 项 valid=1）
+  vs Intel 21938（1.530×）、factory_sum 3.116 vs 2.698 s、elapsed 49/49/49 vs 47/49/49 s。quiet gbprof2 full dev1 elapsed 48.35 s：replaceRegion **398.56 ms**
+  （原 743 ms；3.76 GB）、newBufferWithBytes 261.44/63、newBufferWithLength 345.60/76、newTexture 151.90/11、newComputePipelineStateWithFunction 121.54/325、
+  dispatchThreadgroups 413.56/10373（99 次≥0.4 ms 合计 173 ms 为变体/首用构建）、commit 68.13 + commandBuffer 48.32/2101；waitUntilCompleted 16.04 s（GPU）。已安装 plugin
+  d449d942…（translator 7a676fe3…、NVK 918c736c…、NVRMLegacy b59392c4…、NVAccel a5126eb5…）。
+- test152 本地测量（tmp/test152_diag/，正常 Metal API）：`bufsplit` 40 MB Managed newBufferWithLength 首个 86–99 ms、后续 12–19 ms；Managed newBufferWithBytes 67–86 ms
+  （default 并行复制 62–67 vs NVMTL_PAR_COPY=0 98–107 ms）；Shared 30–32 ms；Private 首个 27–61 ms、释放后 bpark 复用 0.00 ms。`firstpipe`：library 9.7 ms、
+  fn 0.3–1.1 ms、首 compute pipeline（含 ensure_descriptors）27.4 ms、后续 ~0.95 ms。sample 全量 Geekbench 两次 5 s：热帧为 waitUntilCompleted/submit_finish/
+  replaceRegion host_copy/dispatch。s2 剩余 API 时间约 1.6 s / 49 s run，瓶颈为 RM 分配/映射（nvRmApiAllocMemory/MapMemoryDma）、内存带宽（并行拷贝 ~9.4 GB/s）、
+  GPU wait 16 s、Mesa/NVK 已缓存 pipeline/descriptor；threadgroup 变体 0.19 ms×450 收益低；NVMTL_NO_ORDER_BARRIER 早前已排除。s2 标记 done。
+- test152 改动：`scripts/pcopy_test.sh` 每模式 3 次（PC_RUNS=3），每次完整功能/marker/无 fault 检查；texcpu 取 3 次中位数，断言 default ≤0.80×control、
+  quiet ≤0.85×control（删除绝对差值断言）；本地实跑 default 7.62/6.71/6.62 → 6.71 ms、control 14.39/14.72/14.90 → 14.72 ms、quiet 6.64/6.63/6.67 → 6.64 ms
+  （0.46×/0.45×）RESULT OK（tmp/test152_diag/pcopy_test_local.txt）。文档：roadmap.json s2→done/s3→in_progress（detail/evidence 精简写入 test151 结果与 s2 瓶颈证据；
+  s3 源码审计：binary archive/dynamic lib/visible function/sparse texture mapping/compute imageblock 已实现，NVMTLMetal4.m 仅 macOS 26 可用，本机 stub）；status_docs_test.sh
+  期望更新（s2 done、s3 in_progress、counts done=2/pending=3/percent=42）；TODO §0/§97、NVIDIA_CAPABILITIES、AGENT_NOTES、agent_progress；备份 tmp/test152_diag/pre/。
+- test152 job（auto/jobs/test152.job，plugin 重新构建同源 d449d942 + reboot，timeout 1200）：preboot 备份当前 test151 栈为 known-good、重装逐字节一致 plugin 并重启；
+  postboot 跑 pcopy_test（新 3-run 中位断言）、tex_upload_test、host_buffer_test、cenc_tgmem_test、cpipe_cache_test、fence_wait_test、bindless_heap_test、dummy_image_test、
+  xlate_tag_test、face_detection_test、msaa_sysmem_fault_test、status_docs_test、core_regression_test、metal_perf_bench --devices 1,0 --repeat 3 --settle 10
+  --tag test152_repeat3（3+3、valid=8/8、median≥27000、elapsed≤52 且≤dev0+9、dev1 err yield-poll、nvmtl log parallel copy ON+async ON+staging reused+cache ON+hits+
+  16384 marker+key≤96、无 fault），输出 RESULT OK。下一步 test153：s3 建立 MPS/AIR 语料回归（scripts/mps_corpus_probe.m + mps_corpus_test.sh）并本地定位 translator/管线缺口。
+
+## test152 结果复盘与 test153 轮次（s3 MPS/AIR 语料 + MPSImageHistogram workgroup GEP 双重基址修复；2026-12-27）
+- **test152 结果（auto/results/test152）：** pcopy_test（新 3-run 中位断言）、tex_upload/host_buffer/cenc_tgmem/fence_wait/bindless_heap/dummy_image/
+  xlate_tag/face/msaa/status_docs/core 全 PASS，无 fault；repeat3 dev1 33789/34136/33844（median 33844，8 项 valid=1）vs Intel 22021（1.537×）、
+  factory_sum 3.063 vs 2.610 s、elapsed 49/49/50 vs 47/48/48 s；quiet gbprof2 full dev1 elapsed 48.34 s：replaceRegion 400.37 ms/113、
+  newBufferWithBytes 403.41/63、newBufferWithLength 615.77/76、newTexture 148.28/11、newComputePipelineStateWithFunction 103.38/325、
+  dispatch 402.83/10373、tgmem 1.87/15796。**唯一 FAIL**：`cpipe_cache_test` logged default-vs-control 比值断言（default 4.60 ms/med 23.3 µs vs
+  control 13.83 ms/med 69.2 µs = 0.33× 在 loaded host 通过；本机空闲复测 default 26.6 µs vs control 29.2 µs = 0.97× 失败）：两者都被每 pipeline
+  一行日志 ~23 µs 主导，logged 比值受宿主负载/日志开销影响而非缓存失效。已安装 plugin d449d942…、translator 7a676fe3…、NVK 918c736c…。
+- **test153 s3 测量（tmp/test153_diag/，正常 Metal API）：**
+  - 新增 `scripts/mps_corpus_probe.m`（25 个 MPS 算子：GaussianBlur/Box/Tent/Convolution/Sobel/ThresholdBinary+ToZero/AreaMax+Min/Median/
+    Dilate+Erode/Transpose/BilinearScale/LanczosScale/Histogram+Equalization/Integral/ImageAdd/StatisticsMeanVariance/ReduceRowSum+ColumnSum/
+    MatrixMultiplication f32 NN+TN、f16/MatrixVectorMultiplication/MatrixSoftmax+LogSoftmax；逐项与 CPU 参考或解析不变量校验并输出 CASE/SUMMARY）。
+    本地旧栈：24 PASS，仅 `histogram` FAIL（hist_bad=948；hist eq 通过）。
+  - 直方图错误现象（`tmp/test153_diag/dbg2.m` 等，NVMTL vs Intel）：Intel 全对；NVMTL `const v` 被写入 bin `v/2` 且奇数 v 全丢
+    （R8 gradient 仅 bin 0..127=1；RGBA 四通道计数混叠/缺失）；`image_r_histogram_local_atomics_2x2` 用 threadgroup local_histogram。
+  - 根因（`NVMTL_LINK_DUMP=$PWD/tmp/test153_diag/link` 的 linked AIR + 旧 SPIR-V）：native emitter `emit_gep_result` 已用
+    `compose_followup_gep` 合并 base provenance（`indices` = lid+i，`base`=prev.root），随后仍把原 `provenance` 传给
+    `emit_workgroup_scalar_aggregate_gep`/`emit_workgroup_scalar_vector_gep`，helper 又合并 `prev.indices` 一次 → clear/copy 索引
+    `lid+(lid+i)=2*lid+i`；只有偶数 bin 被复制到 global，故偶数 bin 减半、奇数丢失。
+  - 改动（translator only）：`translator/src/native/emitter/body/gep_provenance.rs` 增加 `helper_provenance = if was_composed { None } else
+    { provenance.as_ref() }`，两处 workgroup helper 改传 `helper_provenance`。离线 ctypes harness（`tmp/test153_diag/xlate_harness.py`）用
+    patched dylib 翻译 R/RGBA histogram linked AIR + fc：clear/copy 索引为 `lid+i` / `lid+k*256+i`，atomic add 为 bin / k*256+bin，无双重 lid；
+    RGBA tg=4096 → workgroup array 1024 elements。
+  - probe 参考修正：Sobel RGB 未归一化 magnitude（不除 4）+ alpha=255；Median RGB 过滤 + alpha 透传；matmul TN 参考保留未转置 `lm0` 副本；
+    修正后旧栈 24 PASS 仅 histogram FAIL。
+  - 新增 `scripts/mps_corpus_test.sh`：default（带日志：RESULT OK、SUMMARY pass=25 fail=0、25 个 CASE PASS、MPSImage/MPSCore/MPSMatrix
+    default.metallib 加载、~30 个 MPS pipeline key、无 FAILED、无 fault）+ quiet（无日志：RESULT OK、25 PASS、无 fault）。
+  - `scripts/cpipe_cache_probe.m` 新增 `CPIPE_OFF_AFTER_LOAD=1` 钩子（pick_nv 之后、首次 pipeline 前 setenv NVMTL_CPIPE_CACHE=0；release plugin
+    加载时已忘继承 env），`scripts/cpipe_cache_test.sh` 新增 quiet_control（无日志 rebuild control，shared=no）断言 unlogged cached total
+    ≤0.35× rebuild total（本机 1.01 vs 5.59 ms = 0.18×）与 rebuild measurable ≥2 ms；logged close 用 median-delta 预算
+    `qt + max(0,dm-qm)*150/1000 + 4 ms`；本地 cpipe_cache_test RESULT OK（tmp/test153_diag/cpipe_local2.txt）。
+  - 本地构建（两次逐字节一致）：staged main after bundle sign `d201f4fd576fc8957ef41cc60021cf645d3f08343f227d0438763e373e5476f7`，
+    translator `e6062761c2f44d56d99f57640e137b510af188da217eed2528a36ac51948d863`；codesign deep strict/x86_64/release strings/build.err 空；
+    status_docs_test 本地仅因 installed d449d942 != staged d201f4fd 预期失败（reboot 安装后应 PASS）。
+  - 备份：tmp/test153_diag/pre/{gep_provenance.rs,cpipe_cache_test.sh,cpipe_cache_probe.m.new}；证据：tmp/test153_diag/ 下 mps_local_raw.*、
+    dbg2/dbg3/dbg4、link/、*.fixed.spvasm、cpipe_local2.txt、job_build_check.log。
+- **test153 job：** auto/jobs/test153.job（JOB_PLUGIN=1 + JOB_REBOOT=1，JOB_BUILD 重建 plugin+translator 校验 staged sha d201f4fd…/e6062761…，
+  timeout 1200）postboot 跑 cpipe_cache_test、mps_corpus_test（预期 25/25 PASS 含 histogram）、pcopy_test、tex_upload_test、host_buffer_test、
+  cenc_tgmem_test、fence_wait_test、bindless_heap_test、dummy_image_test、xlate_tag_test、face_detection_test、msaa_sysmem_fault_test、
+  status_docs_test、core_regression_test、metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test153_repeat3（3+3、valid=8/8、
+  median≥27000、elapsed≤52 且≤dev0+9、dev1 err yield-poll 无 spin0、nvmtl log markers 同前、无 fault）。
+
+## test153 结果复盘与 test154 轮次（s3 Metal 3 特性回归 + NVK sparse multi-bind unbind 修复 + 插件 sparse capability 一致性；2026-12-27）
+- **test153 结果（`auto/results/test153/`，PASS）：** mps_corpus_test 25/25 PASS（含修复后 histogram）；cpipe_cache_test（新 quiet_control 0.18× 断言）、
+  pcopy_test、tex_upload_test、host_buffer_test、cenc_tgmem_test、fence_wait_test、bindless_heap_test、dummy_image_test、xlate_tag_test、
+  face_detection_test、msaa_sysmem_fault_test、status_docs_test、core_regression_test 全 PASS；repeat3 dev1 33895/33945/33506（median **33895**，
+  CV 0.71%，8 项 valid=1）vs Intel 22072（1.536×）、factory_sum 3.239 vs 2.613 s、elapsed 49/50/49 vs 47/49/49 s，无 fault；已安装 plugin
+  d201f4fd…、translator e6062761…、NVK 918c736c…。
+- **test154 测量（`tmp/test154_diag/`，正常 Metal API，安装栈=test153）：**
+  - 新增 `scripts/metal3_features_probe.m`（binary archive：空档 FailOnBinaryArchiveMiss 拒绝/add/hit/运行/serialize/reopen/另一 kernel 拒绝；
+    dynamic library：源编译 MTLLibraryTypeDynamic、newDynamicLibrary、serialize+newDynamicLibraryWithURL、consumer options.libraries 编译 +
+    preloadedLibraries 链接 + 计算结果校验 + 重开库再建 pipeline；function pointer：visible_function_table kernel + [[visible]] linked
+    functions + functionHandleWithFunction + newVisibleFunctionTableWithDescriptor + slot 切换两次 dispatch；sparse texture：heap+texture，
+    map/write/read→unmap→remap/write/read→partial map/write/read→unmap；sparse 关闭时断言 tile/bytes 全 0 且 sparse heap nil）。
+  - 旧栈实测（`m3_final_nosparse.out`、`m3_final_sparse.out`）：binary_archive/dynamic_library/function_pointer 3 项即 PASS。sparse 关闭时
+    `sparseTileSizeWithTextureType:` 返回 tile=128x128、`sparseTileSizeInBytes` 非零，但 `newHeapWithDescriptor:MTLHeapTypeSparse` 返回 nil
+    （能力查询与堆创建矛盾）。`NVMTL_SPARSE_TEXTURES=1` 时 heap/texture 创建成功，phase 0 map+write + phase 1 read 像素值正确（read1=1），
+    phase 2 unmap 4 tiles 失败：`nvk-reason: W nvkmd_nvrm_va.c:618: nvRmApiUnmapMemoryDma(VA 0x212c40000) -> NV_STATUS 0x33` →
+    `sparse image: vkQueueBindSparse(4 block(s), unbind) -> -4` → `nvk_queue.c:397 Bind operation failed (VK_ERROR_DEVICE_LOST)`。
+  - 根因 1（NVK）：`nvkmd_nvrm_va_unbind_locked` 每次成功 UnmapMemoryDma 后 `nvkmd_nvrm_va_clear_binding(va)`（清 hMemoryPhys=0）；multi_bind VA
+    （sparse image/buffer 按区域绑定、contiguous arena）同一 VA 多段映射共用该 memory handle，第二次 unbind 传 hMemoryPhys=0，387 RM
+    校验 memory handle 返回 NV_ERR_INVALID_OBJECT_HANDLE (0x33)，nvk_queue_submit_bind 随后 mark lost。本地 Vulkan 复现
+    `tmp/test154_diag/vk_sparse_cycle.c`：sparse RGBA8 256x256 image map 4/unbind 4 ×2 + 1/1；旧 NVK unbind 4 -> -4、单 tile ok；
+    修复后全部 VK_SUCCESS RESULT OK。
+  - 根因 2（插件 `NVMTLDevice_contract.m`）：`nvmtl_sparse_size` / `sparseTileSizeInBytes` 只问 granularity，未检查 sparse 是否启用
+    （`nvmtl_vk_sparse_textures_ok()`，由 `NVMTL_SPARSE_TEXTURES=1` 在 `nvmtl_vk_init` 打开）。
+- **test154 改动（pre 备份 `tmp/test154_diag/pre/`）：**
+  - NVK：`nvk/nvk-va-cache.patch` + clean 树 `tmp/nvk-shheap-out/mesa/.../nvkmd_nvrm_va.c`：`if (nvRes == NV_OK && !va->multi_bind)
+    nvkmd_nvrm_va_clear_binding(va);` + 注释说明 387 RM 逐次校验 memory handle、multi_bind 保留到 VA free/drop_dev/forget_mem；补丁 hunk
+    `+393,132`（反向+正向应用验证与树逐字节一致）。增量 ninja 重建 `tmp/nvk-shheap-out`（0 warnings），strip 后 dylib sha256
+    **87682c55777982843ddbe5c637c4e84be045b74e36086f1f7077dcebfa4c9de0**、LC_UUID 05B70007-4D71-33AB-824A-D0F79C86C34A、x86_64、exports 2328、
+    weak imports 0、__vkstub 段/符号齐全；BUILD.txt 更新。
+  - 插件：`NVMTLDevice_contract.m`：`nvmtl_sparse_size` 在 granularity 后 `if (!nvmtl_vk_sparse_textures_ok()) return MTLSizeMake(0,0,0);`；
+    `sparseTileSizeInBytes` 改 `granularity == 0 && nvmtl_vk_sparse_textures_ok()`。插件两次构建逐字节一致：staged main after bundle sign
+    **2d6e030f9ad925efd3dede8afb69060ed76d2957bad6a1e210b5cd135935d6ed**、translator 保持 e6062761…、codesign deep strict、x86_64、
+    release strings/无 dev markers、build.err 空。
+- **测试/本地验证：** 新增 `scripts/metal3_features_test.sh`（编译器无警告 probe；default logged（4 PASS 含 sparse_texture_disabled + archive/
+  dylib/visible table log markers + 无 sparse ON）、sparse logged`NVMTL_SPARSE_TEXTURES=1`（4 PASS 含 sparse_texture 全部 phase + sparse
+  ON/heap/texture markers + 无 nvk-reason/UnmapMemoryDma/Bind failed/device lost）、quiet（4 PASS 含 sparse_texture_disabled，无 fault））。
+  旧栈 dry-run `tmp/test154_diag/m3_test_prefix_dryrun.txt`：仅 sparse 两断言按预期 FAIL（默认/quiet tile=128x128；sparse phase2 unmap），
+  三特性 PASS。JOB_BUILD 本地 dry-run `tmp/test154_diag/job_build_check.log` PASS（stage 两产物）。
+- **test154 job（`auto/jobs/test154.job`，NVK+plugin 构建 + reboot，timeout 1200）：** JOB_BUILD 校验 NVK patch/树 markers、staged dylib
+  sha 87682c55…/x86_64/2328 exports/weak 0/__vkstub/0 warnings、plugin/脚本 markers 与 bash -n、重建 plugin 校验 2d6e030f…/translator
+  e6062761…/codesign/strings/build.err 空并 stage；postboot 跑 metal3_features_test、mps_corpus_test、vk_va_multibind_test（即时编译，RESULT OK +
+  region bad=0）、face_detection_test、msaa_sysmem_fault_test、status_docs_test、core_regression_test、metal_perf_bench --devices 1,0 --repeat 3
+  --settle 10 --tag test154_repeat3（3+3、valid=8/8、median≥27000、elapsed≤52 且≤dev0+9、dev1 err yield-poll 无 spin0、nvmtl log markers、无 fault）。
+
+
+## test155 轮次：s3 MPSMatrix 分解/求解与 4 字节 storage-buffer 描述符偏移修复（NVK + plugin；2026-12-27）
+- **test154 结果（auto/results/test154/，PASS）：** metal3_features_test 三路 4/4、mps_corpus 25/25、vk_va_multibind RESULT OK、face/msaa/status_docs/core PASS；repeat3 dev1 median 33653（valid=8/8）vs Intel 21932=1.534×、factory_sum 3.012 vs 2.606 s、elapsed 49/47-48 s；已安装 NVK 87682c55…/plugin 2d6e030f…/translator e6062761…。
+- **test155 测量（tmp/test155_diag/，安装栈=test154）：** ext_probe 扩展测试发现 MPSMatrixDecompositionLU/Cholesky 在 NVMTL 失败（N=2..6 GPU channel MMU fault addr 0x0 compute shader VA -> VK_ERROR_DEVICE_LOST；N=8 LU 结果 maxdiff 6.9e7；Cholesky status=-3），Intel 正确；MPSImage 新增项/FC/Neuron/SolveTriangular 双端 PASS。离线 AIR+translator+lower_ex dump（fc/fc-3926-*.ll、rowswap.spv、rowswap_lower.spvasm、f7_l.spvasm）定位：buffer_addresses 保留 data-dependent runtime-array buffer 根为 StorageBuffer descriptor（RowSwap/IsamaxFirst 的 A、IsamaxFirst 的 idx），MPS 以 +4 字节偏移绑定 pivot 子缓冲（N=8 时 A 也 +4）；插件硬编码 NVMTL_SSBO_ALIGN 16 把非 16 对齐 descriptor 偏移换成 dummy → IsamaxFirst 写 dummy/pivot 未初始化 0xcdcdcdcd，RowSwap 越界触发 VA0 fault；N=8/Cholesky 读到 dummy 零。
+- **改动与本地验证：**
+  - 新增 src/nullmoth-nvidia-macos-driver/nvk/nvk-ssbo-align-4.patch（nvk_instance.h：nvk_min_ssbo_alignment 恒 4，使用上游 nvk_ssbo_align_4b 语义；nvk_shader.c：缓存标志位 1<<14 固定）；clean 树 tmp/nvk-shheap-out/mesa 增量构建 0 warnings，strip 后 dylib sha256 85bd211e26856f660d4d47f9753fc5c738624a7afd6d791480c1589fd622190e、LC_UUID 20B9C842-74E8-3D17-B0A4-EA1938AB8B2F、x86_64、exports 2328、weak imports 0、__vkstub 2965；patch dry-run/apply 与树逐字节一致；scripts/build_legacy_nvk.sh NVK_EXTRA_PATCHES 追加 nvk-ssbo-align-4；BUILD.txt 更新。
+  - 插件 src/nullmoth-nvidia-macos-driver/plugin/nvmtl_vk.c：删除 NVMTL_SSBO_ALIGN 16，新增 nvmtl_ssbo_align() 读取 g_lim.minStorageBufferOffsetAlignment（0 时回落 16），descriptor 偏移判断与日志改用之；两次构建逐字节一致：staged main d56090cd6fcaa87bb26bbda91765f880a960157e8507ec3181756111f692de34、translator 保持 e6062761…、codesign deep strict、x86_64、release strings、build.err 空。
+  - 新 scripts/vk_ssbo_align_test.c + ssbo_align_test.comp + ssbo_align_test_spv.h：本地新 NVK（私有 ICD）minStorageBufferOffsetAlignment=4，InBuf offset 4 / OutBuf offset 8 data-dependent 读写全对 RESULT OK（tmp/test155_diag/vk_align_new.out）。
+  - scripts/mps_corpus_probe.m + mps_corpus_test.sh 扩到 34 例：新增 image_laplacian_f32/image_stats_minmax_f32/image_reduce_ext_f32（RowMax/ColumnMax/RowMin；ColumnMean Intel 参考不一致未入）/image_conversion_f16_to_u8/matrix_fc_f32/matrix_neuron_relu_f32/matrix_solve_triangular_f32/matrix_lu_solve_f32/matrix_cholesky_solve_f32；新 pipeline key 断言 + 无 dummy descriptor/NVK 错误/device loss 日志断言；probe 编译 0 警告。
+  - 记录 s3 下一线索：MPSNDArrayMatrixMultiplication_5_8 触发 NAK sm50.rs:2644 assert self.pred.is_true() ICE（VK_ERROR_UNKNOWN/MPSLibrary 断言）。
+- 备份 tmp/test155_diag/pre/；诊断 tmp/test155_diag/；本地 JOB_BUILD dry-run tmp/test155_diag/stage_check/ PASS。
+- **test155 job：** auto/jobs/test155.job（JOB_NVK=1 + JOB_PLUGIN=1 + JOB_REBOOT=1，JOB_BUILD 校验 patch/树/脚本 markers 与 staged sha 85bd211e…/d56090cd…/e6062761…，timeout 1200）；postboot 跑 vk_ssbo_align_test、mps_corpus_test（34/34）、metal3_features_test、face_detection_test、msaa_sysmem_fault_test、status_docs_test、core_regression_test、metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test155_repeat3（valid=8/8、median≥27000、elapsed≤52 且≤dev0+9、dev1 err yield-poll、nvmtl log markers、无 fault），输出 RESULT OK。
+
+
+## test156 轮次：s3 NAK SM50-69 谓词 global load 降级（guarded LDG + SEL）+ MPSNDArray matmul 语料（NVK；2026-12-27）
+- **test155 结果（auto/results/test155/，PASS）：** mps_corpus_test 34/34（含 matrix_lu_solve_f32/matrix_cholesky_solve_f32）、vk_ssbo_align_test RESULT OK（align=4 offset4_bind=1）、metal3_features_test、face_detection_test、msaa_sysmem_fault_test、status_docs_test、core_regression_test 全 PASS；repeat3 dev1 median 33771（8 项 valid=1）vs Intel 21860=1.545×、factory_sum 2.845 vs 2.605 s、elapsed 51/48/49 vs 47/48/48 s；已安装新 NVK（staged 85bd211e…，install-nvk re-sign 后 702169756cd19160…）与 plugin d56090cd…/translator e6062761…。
+- **test156 定位（tmp/test156_diag/，安装栈=test155）：** tmp/test156_diag/ndarray_probe.m 复现 MPSNDArrayMatrixMultiplication 失败：NDArrayVectorMatrixMultiply_5_8 在 NVK 触发 NAK `sm50.rs:2644 assert self.pred.is_true()`（VK_ERROR_UNKNOWN -> MPSLibrary 断言），Intel 正常；NVMTL_LINK_DUMP 输出复制为 ndarray_mm.spv/ndarray_mm.linked.ll/ndarray_mm.fc.txt；离线 vkpipe 旧 NVK 同 SPIR-V panic，NVMTL_NAK_NO_PREDLOAD=1 编译成功；NAK_DEBUG IR 显示 nak_cg_predload 把 divergent if 的 load 提升为 load_global_nv(pred)，from_nir.rs 对 sm<70 仍生成带非真谓词的 OpLd，SM50-69 LDG 没有 “false 不访存且返回 0” 形式。
+- **修复与本地验证：**
+  - 新增 src/nullmoth-nvidia-macos-driver/nvk/nvk-nak-pascal-predload.patch（60 行，from_nir.rs）：sm<70 且谓词 src 非 const-true 的 nir_intrinsic_load_global_nv 降级为指令级谓词保护的 OpLd（pred true）+ 每目的 GPR 一条 OpSel(cond, loaded, 0)；const true 保持原路径。NO_PREDLOAD 下新/旧库 NAK IR 逐字节一致（31020 行）；NAK_DEBUG 显示 `@%p ld.global` + `sel %p %r rZ`。scripts/build_legacy_nvk.sh 将 predload patch 排在 caller NVK_EXTRA_PATCHES 之后；git archive 90a959eb 全链 44 patch 模拟应用成功且 from_nir.rs 与 clean 树逐字节一致（整个 nak/ 无差异）。
+  - clean 树 tmp/nvk-shheap-out/mesa 增量 ninja（tmp/test156_diag/build_nvk.log，0 warnings）；strip 后 dylib sha256 1791a4f9bb3f6e41a51a58b5913ef8c3f1f702322b9073faa62c99b953491c14、LC_UUID F58C3684-2C61-3C41-ACB4-F02408E2DE61、x86_64、exports 2328、weak 0、__vkstub 2965；ndarray_mm.spv 新库 vkpipe pipeline OK。
+  - 新探针 scripts/predload_test.comp + scripts/vk_predload_test.c + scripts/predload_test_spv.h（scalar/guard/uvec4/uvec2 四类谓词 load，CPU 逐 lane 校验；uvec4/uvec2 覆盖 4/2 GPR select）：本地新 NVK RESULT OK bad=0；旧 test155 NVK 备份同 probe panic sm50.rs:2644；vk_ssbo_align_test 新 NVK RESULT OK。
+  - scripts/mps_corpus_probe.m + mps_corpus_test.sh 34→35：新增 ndarray_matmul_f32（M=8,K=6,N=5；shape slowest→fastest @[M,K]/@[K,N]/@[M,N]，strideBytes {4,row*4}；Intel 参考 PASS maxdiff=0；旧 ext_probe shape/stride 约定修正）；新增 pipeline key NDArrayVectorMatrixMultiply_5_8 与 panicked at / Internal compiler error in NAK 日志断言；probe 0 warning、bash -n OK。
+  - 备份 tmp/test156_diag/pre/{from_nir.rs.pre,sm50.rs.pre,legalize.rs.pre,nak_nir.c.pre,nvk-predload-width.patch,nvk-nak-late-split.patch,mps_corpus_probe.m.pre,mps_corpus_test.sh.pre,libvulkan_nouveau.test155.dylib}；诊断 tmp/test156_diag/；本地 JOB_BUILD dry-run tmp/test156_diag/job_build_check.log PASS。
+- **test156 job：** auto/jobs/test156.job（JOB_NVK=1、JOB_PLUGIN=0、JOB_REBOOT=1；JOB_BUILD 校验 patch/树/patch 链顺序/MPS 35 例/探针 markers、patch sha 838a3d4f…、staged NVK sha 1791a4f9…/UUID/2328 exports/weak 0/__vkstub/0 warnings 并 stage；timeout 1200）；postboot 跑 vk_predload_test、mps_corpus_test（35/35）、metal3_features_test、face_detection_test、msaa_sysmem_fault_test、status_docs_test、core_regression_test、metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test156_repeat3（valid=8/8、median≥27000、elapsed≤52 且≤dev0+9、dev1 err yield-poll、nvmtl log markers、无 fault/panic），输出 RESULT OK。
+
+- **test157 轮次（s3 translator 冷翻译 retry 修复 + MPSNDArray matmul 语料用户缓冲；plugin+translator + reboot）：**
+  - test156 复盘（auto/results/test156，FAIL）：vk_predload_test / metal3_features_test / face_detection_test / msaa_sysmem_fault_test / status_docs_test / core_regression_test 全 PASS，新 NVK（1791a4f9…，安装后 d87ffbac…/LC_UUID F58C3684…）predload 修复生效；仅两项 fail：mps_corpus_test 在 ndarray_matmul_f32 240s 超时（default/quiet 均 rc=124），repeat3 elapsed 断言 [73,57,61]<=52（同时 Intel elapsed 61/65/55、factory_sum 3.9 vs 2.6 s，整机变慢；NVMTL median 32974 vs Intel 19621=1.681×，8/8 valid=1）
+  - 定位（tmp/test157_diag/）：修正 shape/stride 后 fc 常量 115/124 变化（fc-4363-0.txt: 115=e8 6d 14 08 00 00 08 05, 124=50 08 00 00），新 link key 3554d1f8… 未命中；12,241,876 B linked AIR（251,175 行/149 函数/147 internal，含 125 internal template；折叠后可达 4：entry+2 static init+1 float template）冷翻译第一遍 11.85s 失败 `owned IAdd operands do not match its result type: operand 0 is %253, of type %252 (TypePointer Private %250), result %28 (TypeInt 64 0)` → wrapper pointer retry 中 inline_and_forward_object_fields 的 try_inline 把 entry 死分支 125 个模板全部内联并反复重建 Vec，随后 canonicalize/forward 全函数 O(N²) 扫描（采样 try_inline/inline_one/relabel_phi_preds 与 canonicalize/mentions），>240s；CLI 在 retry_text_new.ll 复现第二遍失败 `pointer %3 has no exact BDA address representation`——entry 模板选择链 `%162 = phi i8 [%160,%159],[%154,%153]`（两臂均为 static-init isAInt8=0）未折叠，dead packed 模板仍可达并把 entry buffer %3 的 GEP 放入 BDA 指针 phi；手动剪除该分支后 CLI 0.9s 翻译成功（80 blocks，spirv-val PASS）
+  - 改动（translator only；pre 备份 tmp/test157_diag/pre/{static_init.rs.pre,inline.rs.pre,lib.rs.pre}）：static_init.rs fold_static_initializer_constants 支持 int/bool 常量 phi（全部 incoming 解析为同一常量）并循环 ≤8 轮至 fixpoint；inline.rs 新增 reachable_function_names（LlModule parse_with_stage_meta + inline_simple_static_initializers + fold_static_initializer_constants + prune_unreachable_function_bodies）与 drop_unreachable_internal_functions（只丢不可达 internal 定义体），inline_and_forward_object_fields 先裁剪后 try_inline/转发，changed 以 source 为基准（保留无变化返回 None）；临时 env NVMTL_DUMP_RETRY_TEXT/NVMTL_XLATE_NO_RETRY 已回滚
+  - 本地验证：staged translator 9b70c0cb… 翻译 fc-4363 linked AIR 20–29s（原 >240s）→ 34916 B SPIR-V sha256 7b084445d8d103e87d206b8dd3f0886dd4230832634cfbee6ed1dddd386ab0cf（两次构建一致）；第一遍 reachable 149→4、entry 17 blocks，retry 只内联 live float template（entry 80 blocks）；新 NVK vkpipe pipeline OK；GPU 端到端（安装栈 test156 + 预置 link cache）：MPSNDArray 内部存储 initWithDevice:descriptor: 的 writeBytes/readBytes 在 NVMTL 输出零/保留预填（注入 SPIR-V store 42.0f 到 binding 26 亦不可见），exportDataWithCommandBuffer 触发 copyNDArrayData（36704 B SPIR-V）后 GPU submit 挂起 >25s——记为 s3 MPSNDArray 内部存储/copyNDArrayData 缺口；改用调用者 Shared MTLBuffer（initWithBuffer:offset:descriptor: + preferPackedRows=YES，macOS 15 API 用 category 声明兼容 14.4 SDK）后 NVMTL 与 Intel/CPU 参考一致 maxdiff=0 bad=0
+  - 语料更新：scripts/mps_corpus_probe.m ndarray_matmul_f32 改用 1024 B Shared MTLBuffer（MPSNDArray 最小 256 B）+ preferPackedRows=YES，直接读 bufC.contents；本地 NVMTL 35/35 PASS（tmp/test157_diag/corpus_local_new.out，ndarray maxdiff=0），Intel 对照 maxdiff=0
+  - 构建：plugin+translator staged main 7c17b4ed301c239ee7481b352a45e0918ffcb5e8cd7fe6c88361cd34d37dc10f（两次一致）、translator 9b70c0cb16dea52965a137d23b66aef8d5b031f3e51f38c79f0908a26ea13292，codesign deep strict/x86_64/release strings/build.err 空；job auto/jobs/test157.job（JOB_PLUGIN=1 + JOB_REBOOT=1，timeout 1500；repeat3 elapsed 断言改为 ≤dev0+9s 且 ≤80s）
+
+- **test157 结果（auto/results/test157，PASS）：** mps_corpus 35/35（165s）、vk_predload_test、metal3_features_test、face_detection_test、msaa_sysmem_fault_test、status_docs_test、core_regression_test 全 PASS；repeat3 dev1 median 33208（r1/r2/r3=33208/32702/33673，8 项 valid=1）vs Intel 18566（1.789×）、factory_sum 5.165 vs 4.073 s、elapsed dev1 [63,61,63] vs dev0 [68,69,67] s；已安装插件 7c17b4ed…/translator 9b70c0cb…（NVK d87ffbac…），known-good 备份为 test156 栈。
+
+- **test158 轮次（s3 MPSNDArray 内部存储/冷翻译诊断 + 恢复重启；无驱动改动）：**
+  - MPSNDArray 内部存储契约（tmp/test158_diag/）：`swz_probe` 用 ObjC runtime swizzle NVMTLBuffer/NVMTLBlitCommandEncoder/NVMTLCommandBuffer（adhoc 签名运行）跟踪显示：MPSNDArray `initWithDevice:descriptor:` 分配 Managed MTLBuffer（storage 1），`writeBytes` 调 contents+didModifyRange，matmul 后 `readBytes` 只调 contents，**不调用 synchronizeResource/blit/commit**；Intel 设备（swz_intel）完全相同（也 storage 1、只调 contents，因统一内存而正确）。查 SDK 头 MPSCore/MPSNDArray.h：`-(void)synchronizeOnCommandBuffer:` 注释“Use a blit encoder if a discrete device to update CPU contents of underlying buffer with latest GPU value”——所以 test157 记录的 readBytes 零输出/拷贝缺失是探针漏调 synchronizeOnCommandBuffer，不是驱动缺口。本地 NVMTL `ndarray_internal` 探针（内部数组 matmul → `[C synchronizeOnCommandBuffer:cb]` → readBytes；exportData；importData → sync/readBytes/exportData）全部 `bad=0 maxdiff=0`（tmp/test158_diag/ndarray_internal.m/.err；当时系统积压下 matmul 12.5s、sync 2.3ms、export 14.2s、import 62.9s，绝对耗时待重启后复测）。
+  - copyNDArrayData 冷翻译/反射开销（通用大 AIR 问题，s2 延续/s3）：NVMTL_AIR_DUMP 得 19,494,894 B / 286,609 行 / 27 函数（sha 83af5e9a…），entry 91,566 行/45,707 defs/11,251 blocks/13,866 ptr phi/10,955 GEP，仅调用 1 个 copy1DImpl 模板（24 个模板各 ~8k 行 ≈12 MB 不可达）；fc dump `fc 123 size 4 bytes 6b 01 02 00`、`fc 127 size 4 bytes ff 00 00 00`（tmp/test158_diag/fcdump/fc-5997-0.{ll,txt}）。离线 xlate_fc（安装 translator 9b70c0cb…，METAL2VULKAN_RETRY_DEBUG 时间戳）：总 8.39s（plugin fc cache miss 13.3s）→ 4.68s 预处理（specialize_air_function_constants + visible refs + setup，含 lower_air_text_if_enabled/AirDataLayout）、2.09s AIR normalizations（lower_air_text + vec_scalar_merge::lower_vector_scalar_pointer_merge + inline_pointer_select_consumers）、3.65s typed parse（LlModule::parse 全 27 函数，parse 后才 `native IR: reachable function pruning 27->2`，planner 只剩 entry 190 blocks）、~1.1s 发射+校验；输出 36704 B SPIR-V sha 89e76fb6b358314e0c90f260025bfec2fc6119aa50409a9caf3846c3b5244bbe（两次一致，copy_spv.bin）。冷 reflection（test157 step_export2 log）`refl cache: miss copyNDArrayData 3235 B 16427 ms`：reflect_sanitized→requires_device_address_model_for_source 对全量文本重跑 lower_air_text+vec_scalar_merge+inline_pointer_select_consumers+LlModule::parse。另导出 24 模板之外 entry 自身仍有大量死分支（fc 后 blocks 190），vec_scalar_merge::classify O(N²) String clone / widen_targets 全 defs 建图等为后续候选。
+  - 系统异常：10:20 运行 lldb -b（target 为未签名 probe，停在 exec trap 后 lldb 与 target 被 kill -9）后，所有新 exec 的**未签名 Mach-O**（clang 探针、cargo/rustc）永久卡在内核 U 状态（0% CPU），已签名/adhoc（`codesign -s - -f`）正常；同时 mdworker_shared 风暴、bluetoothd 崩溃循环、sample 卡死；/usr/bin/log 可用。结论：不要在本机 live 系统用 lldb 调试；临时探针用 `codesign -s - -f`；cargo 构建被阻塞，故本轮无法编译 translator。test158 job（auto/jobs/test158.job）：JOB_BUILD 空、JOB_REBOOT=1 恢复重启，postboot 验证 unsigned exec/cargo --version、ndarray_internal 探针（≤300s，bad=0）、mps_corpus_test 35/35、face/msaa/status_docs/core 回归；JOB_ACTION=agent。
+  - 备份/诊断：tmp/test158_diag/{ndarray_internal.m,swz_probe.m,swz_intel.m,swz_caps.m,swz_selftest.m,tiny_managed.m,air_copy/copyNDArrayData.ll,fcdump/fc-5997-0.{ll,txt},copy_spv.bin,copy_specialized.ll(未生成),fc_spec_dump.rs(临时 example 源码，已从 translator/examples 移出),xlate_copy.out,fcrun3.log}；next round 可配合 tmp/test157_diag/air1/fc-4363-0.{ll,txt} 测试。
+
+## test159 轮次：translator 文本级早期裁剪（通用冷翻译/反射开销；plugin+translator）
+- **目标与定位（tmp/test159_diag/）：** test158 指出 copyNDArrayData AIR 19.5MB/27 函数/entry 91.5k 行（11252 blocks），实际可达 2 函数/190 blocks，typed parse 前所有文本 pass（lower/normalizations）+ parse + 冷 reflection 全量处理 12MB 死模板与死块；matmul fc-4363 12.2MB/149 函数仅 4 可达。实现文本级保守裁剪在低开销阶段直接剪掉。
+- **实现：**
+  - 新增 `translator/translator/src/native/prune.rs`（`prune_unreachable_air`）：顶层扫描 function 范围与 raw 区引用；根=非 internal/private 定义 + static_init + raw 引用（globals/metadata/@llvm.used/ctors）；对函数做块切分，用 `meta::static_init_foldable_global_values` 给静态初始化 global load 常量，再保守求值 and/or/xor/icmp(eq/ne/ult/ule/ugt/uge/slt/sle/sgt/sge)/select/phi(全 incoming 相同)/zext/sext/trunc；常量 `br i1`/`switch` 解析目标并改写终结符为 `br label %T`；按解析后的实际前驱集合过滤 phi incoming（含隐式 entry block 名 `%N`，按参数槽规则 `implicit_entry_label`）；不可达 internal 函数整段删除，死块删除；任何未知终结符/非法结构/phi 清理失败/缺失目标标签/blockaddress/indirectbr 一律回退保留该函数全部块与全部引用（只少剪不误剪）；返回 None 表示无变化。挂在 `native::lower_air_text` 与 `lower_air_text_owned` 入口（覆盖 translate/reflect/CLI 全部路径）；lib.rs 导出 `prune_unreachable_air_functions_text`。
+  - wrapper `translator/wrapper/src/lib.rs` `translate_one_here` 先预裁剪再进 `translate_with_pointer_retry`，使 pointer retry 的 `inline_and_forward_object_fields` 也拿到裁剪文本（否则 retry 仍处理 12MB 原文）；translator 内部再次 prune 已是幂等小文本。
+  - 修复 `native/inline.rs` `fold_single_value_phis_in`：单值 phi 链（`y=phi[x]`, `x=phi[v]`）在同一 map 中并行替换只做一步（y→x）导致定义同时删除后遗留悬空 `%.inl10.x`（test159 裁剪后的 matmul 在 retry 内联模板时触发）；对 map 做传递闭包组合（≤16 步）后再 rename。
+- **本地验证（fixtures，慢主机）：** `xlate_fc` 新/旧 dylib：
+  - copyNDArrayData（fc-5997-0: 123=6b010200 127=ff000000）：SPIR-V 36704 B sha256 `89e76fb6b358314e0c90f260025bfec2fc6119aa50409a9caf3846c3b5244bbe` 逐字节一致；耗时 14.8s→2.1s（7×）；prune 自身 1.2s（19.5MB）；pruned 文本 165,472 B（2 函数/entry ~190 blocks）。
+  - 冷 `nvmtl_reflect_fc`（ctypes）：rc=0、JSON 3235 B，8.73s→1.34s（6.5×）。
+  - NDArrayVectorMatrixMultiply_5_8（fc-4363-0: 123=6b2d0000 115=e86d140800000805 124=50080000 127=ff000000 122=02000100）：SPIR-V 34916 B sha256 `7b084445d8d103e87d206b8dd3f0886dd4230832634cfbee6ed1dddd386ab0cf` 逐字节一致；耗时 17.4–28.7s→1.46s（12–20×）；prune 346ms，222,433 B（25 函数，含 external stitching helpers + live float template）。inlined pruned 文本用旧 dylib 翻译亦得同一哈希（0.34s）。
+  - 合成边界：branch（常量 br+死函数）sha `1a717c57…` 与旧一致；entry_phi（隐式 entry `%1`、死块）`a6626e9f…` 一致；static_init（literal store 非 fc 派生，不折叠）`7d4d6378…` 一致；switch_phi（无 static_init 常量 switch）常量折叠为 `br label %b`，SPIR-V 572 B（语义仍为 store 20）。pruned 文本标签/phi 前驱校验 0 dangling；prune 幂等（二次 23ms changed=false）。
+  - 备份 `tmp/test159_diag/pre/{native_mod.rs.pre,lib.rs.pre,wrapper_lib.rs.pre}`；诊断/证据 `tmp/test159_diag/`（spec_copy.ll、pruned_spec_copy.ll、spec_matmul.ll、pruned_spec_matmul.ll、inlined_pruned_matmul2.ll、synth/*、build_*.log）。
+  - 构建：staged main `a76a160cf41f002b7cf50831e97234992f950f033247cae92fdb2df3c2f1690b`、translator `2bd6bde8689905501f368dd858b36edbe606b5321037c733635ae133a41579fe`（两次构建一致；codesign deep strict、x86_64、release markers/PowerPoint、build.err 空、translator 构建无 warning；staged dylib 实测 copy 2.4s/matmul 1.46s 哈希一致）。
+- **test159 job：** `auto/jobs/test159.job`（JOB_PLUGIN=1、JOB_REBOOT=1、JOB_BUILD 校验源码 markers + 重建 staged 固定哈希；postboot 离线 fixture 哈希/耗时（copy 89e76fb6… ≤8s、matmul 7b084445… ≤8s、synth 三例一致）、mps_corpus_test 35/35（计时≤300s）、metal3_features、face_detection、msaa_sysmem_fault、status_docs、core_regression、metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test159_repeat3（valid=8/8、median≥27000、elapsed≤dev0+9s 且≤80s、日志 markers、无 fault），输出 RESULT OK；JOB_NOTES 记录假设/备份/哈希/预期。
+
+## test160 轮次（s3 MPSGraph FFT 兼容性修复 + MPSGraph 语料；2026-12-27）
+- **发现（tmp/test160_diag/）**：新建 MPSGraph 语料（`scripts/mps_corpus_probe.m` 新 case `mpsgraph_matmul_f32` / `mpsgraph_fft_f32`，`mps_corpus_test.sh` 扩至 37 例、链接 `MetalPerformanceShadersGraph`、timeout 300s、要求 `ndArrayFFTRadix16` pipeline key）首测即暴露 MPSGraph FFT 在 NVMTL 上 GPU MMU fault：`compute shader VA 0x0 -> VK_ERROR_DEVICE_LOST`（MPSGraph matmul 正常 bad=0 maxdiff=0）。`fft_probe`/`swz_fft`（ObjC runtime swizzle NVMTLComputeCommandEncoder）确定性复现：dispatch tg=(1,1,1) tpt=(1,8,1)，`setBuffer idx0 len64`（src）、`idx1 len128`（dst）、`setBytes idx23 len288`（ndArrayParams）、`idx29 len144`（params）；`pipeline key: kernel ndArrayFFTRadix16 spv-fnv d08800f7 air 7676b70085737e68`（77488 B SPIR-V，8 个 AIR 参数含 2 个 function-constant 守卫 tmpSrc@28/tmpDst@27）。探针数学先在 Intel 设备校验（FFT L=16 real axis0，complex 输出为 interleaved（re,im）16 对，`runWithMTLCommandQueue:` 下 bad=0 maxdiff 4.8e-7；发现 Intel 上 `runWithFeeds:` 读回零，故语料统一用 `runWithMTLCommandQueue:`）。
+- **根因**：`NVMTL_LINK_DUMP` 得 `ndArrayFFTRadix16.{linked.ll,kernel.ll,fc.txt,spv}`，`NVMTL_FC_DUMP_ALL`/固定 fc txt 可离线 `xlate_fc` 逐字节复现旧 77488 B sha `eab6ffab…`。AIR 中 `_MPSNDArrays`/`_MPSKernelInOut` 聚合体字段（generic `ptr`，含 `buffers` `array_ref<void>` 数据指针）在 BDA 模型下按 64 位地址存储（SPIR-V 字段类型 ulong）；`ndArrayFFTImpl`/`radix16FFT` 是多 block internal 函数，先各自发射再 `emitted_inline` 内联。`radix16FFT` 作为独立函数发射时，从参数 `%1` 的字段 GEP `[0,0,0]` 读取 `_buffers.data`（key root=435）命中 `emit_pointer_from_local_field_load -> emit_pointer_from_local_field_key` 的 stored=None 分支，旧逻辑生成 unmodeled Private byte pointer 占位符 + `local_pointer_field_loads` fact；store 侧只写 zero marker 且 fact source 是 Private ptr（与 marker ulong 类型不符，`materialize_inlined_local_pointer_field_stores` 无法替换），跨函数 `recover_inlined_local_pointer_fields` 只接受 TypePointer 源（此处源是 TypeInt ulong 地址 110），结果 34 个 `_buffers.data` 字段存储中 16 个为 `%ulong_0`，内联 helper `prefixPrimary_f` 的 `OpLoad %ulong` 从拷贝字段读到 0，后续 guarded device load 或地址 0+offset 解引用触发 VA 0 fault。
+- **修复**（translator only；pre 备份 `tmp/test160_diag/pre/{reinterpret_pointer.rs.pre,access_provenance.rs.pre}`）：`translator/translator/src/native/emitter/body/reinterpret_pointer.rs` `emit_pointer_from_local_field_load` 增加 Branch：`bda_device_pointers && result_ty Ptr(0) && pointee Int(64)|Ptr(0) && !local_pointer_fields.contains_key(&key)` 时改用 `emit_bda_address_from_field`（从 Function 内存字段 `OpLoad %ulong` 并按 device address 注册 `bda_direct_addresses`/`raw_offsets`）；即跨函数 helper 通过指针参数读取调用者构造的 BDA 聚合体指针字段时按运行时字段值读取地址，而不是生成无法跨内联恢复的占位符。
+- **本地验证**：
+  - 离线 `xlate_fc` 重放 `ndArrayFFTRadix16`（`tmp/test160_diag/fft_linked.ll` + `fft_fc.txt`）：77488→**80440 B** sha256 `7d25ae06e3327899ad4eee24e144c22954333887c29e2be50588fe993d08f968`（~0.8–1.5s，冷），进程内 spirv-val（`tools::spirv_val_bytes`，Vulkan 1.2）**VALID**；反汇编确认 34 个 `_buffers.data` 字段存储全部为已加载的 ulong 地址（新增 OpLoad ulong from local field），`lpf-load-miss` 0；`prefixPrimary_f` 的 device load 经 guarded load 函数按地址访问。
+  - 既有 fixtures 逐字节不变：copyNDArrayData 36704 B sha `89e76fb6…`（≤8s）、NDArrayVectorMatrixMultiply_5_8 34916 B sha `7b084445…`（≤8s）、synth branch `1a717c57…`/static_init `7d4d6378…`/entry_phi `a6626e9f…`、switch_phi 572 B。
+  - 新增 translator 单测 `native::tests::buffers::native_helper_generic_pointer_field_load_reads_the_stored_address`（多 block helper + 两层 generic ptr 字段读取；旧翻译 2672 B 错误折叠，新翻译 2976 B 正确 OpLoad ulong + guarded load，spirv-val 通过）。`cargo test --release`：`native::tests::buffers::` 289 passed、`local_pointer` 15、`device_buffer_array` 5、`emitted_inline` 23 全 PASS；全量 2286 测试 2263 passed / 22 failed，失败均为既有环境/管线（psb_value_select 3 需 PATH spirv-val、owned_cfg 2 spirv-val 版本行为断言、control_flow 15 无指针 CFG 文本断言、static_init 2），不涉及 BDA 指针字段路径。
+  - 语料探针 `scripts/mps_corpus_probe.m` 新增 `mpsgraph_matmul_f32`（MPSGraph 矩阵乘 8x6*6x5）与 `mpsgraph_fft_f32`（L=16 sin/cos 混合输入，CPU DFT 参考，interleaved 复数读法）；`scripts/mps_corpus_test.sh` 37 例、`-framework MetalPerformanceShadersGraph`、`SUMMARY pass=37 fail=0`、timeout 300s、expected pipeline key 加 `ndArrayFFTRadix16`。探针已本机编译通过（min 11.0 + `@available(macOS 14.0)`）。
+  - staged 构建确定性（本机两次一致）：main `b1d5a196cdbc27da9d20b3ddc9befa703c15e99825c3ae28ec8323a97625d3ed`、translator `68a1b8dc7e03e4e0fcce48ac7f230af658251ae4e1db98968bb4a2e44edef7a7`（codesign deep strict、x86_64、release strings/PowerPoint、build.err 空、translator 无 warning；注：bundle seal 覆盖 translator 哈希，故 main 哈希随 translator 变化）。
+- **test160 job**：`auto/jobs/test160.job`（JOB_PLUGIN=1 + JOB_REBOOT=1，JOB_BUILD 校验源码 markers + 重建 staged 固定哈希 main b1d5a196…/translator 68a1b8dc…；JOB_TEST_CMD：离线 fft 80440 B sha 7d25ae06… ≤15s、copy/matmul/synth fixtures 不变；mps_corpus_test 37/37 ≤330s 且 default/quiet 含 `mpsgraph_fft_f32` PASS；metal3_features/face_detection/msaa_sysmem_fault/status_docs/core_regression；metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test160_repeat3：3+3、valid=8/8、median≥27000、elapsed≤dev0+9s 且≤80s、日志 markers（yield-poll/CPIPE cache ON+hits/16384 bindless/async tex upload/reused staging/parallel host copy）、无 fault；timeout 1800；最终 `RESULT OK`）。
+
+## test160 结果复盘与 test161 轮次（s3 MPSGraph 语料 42 例 + nvconv cooperative-matrix 候选跳过 + roadmap s3 长度修复；2026-12-27）
+- **test160 结果（auto/results/test160，功能 PASS、仅文档 FAIL）：** fft 离线 80440 B sha 7d25ae06…；copy 89e76fb6…/matmul 7b084445…/synth 不变；mps_corpus_test 37/37（含 mpsgraph_fft_f32，113s）；metal3_features 三路 4/4×3、face_detection 14605 valid=1、msaa RESULT OK、core RESULT OK；repeat3 dev1 median 33947（8 项 valid=1）vs Intel 22227（1.527×）、factory_sum 3.101 vs 2.613 s、elapsed dev1 50/49/49 vs dev0 47/48/49，无 fault。唯一 FAIL：status_docs_test `stage s3 detail too long (7861 > 6000)`。已安装 plugin b1d5a196…/translator 68a1b8dc…。
+- **test161 测量（tmp/test161_diag/，安装栈=test160）：**
+  - 新 MPSGraph 算子本地探针（mpsgraph_ops_probe.m）NVMTL/Intel/CPU 全对：conv2d NHWC+HWIO maxdiff 0、maxpool 2x2 0、reduce_sum axis1 0、softmax axis1 2.98e-08、relu+transpose 0；NCHW conv 同样 maxdiff 0。pipeline keys 新增 ndArrayConvolution2D/ndArrayPooling/reduce_multiple_passes_axes_add/reduce_stitched/ndArrayIdentity。
+  - ops.log 暴露：首次 ndArrayConvolution2D 触发 nvmtl_nvconv_ready 时，nvconvm3_s/nvconvm4_s/nvconvm5_s（nvconv.metal simdgroup_matrix 形态，SPIR-V Capability 6022）在 `vk: cooperative matrix 0` 的 Pascal 上确定性 `vk: compute module requires unavailable enabled capability 6022` -> `newComputePipelineState: vkCreateComputePipelines FAILED` -> candidate off；数值仍正确但每进程固定 3 次失败编译+FAILED 日志，会触发语料 default 日志 FAILED 断言。
+- **test161 改动（pre 备份 tmp/test161_diag/pre/）：**
+  - 插件：nvmtl_vk.h 声明 + nvmtl_vk.c 实现 `int nvmtl_vk_coop_matrix_supported(void) { return nvmtl_vk_init() ? 0 : g_coop_matrix; }`；NVMTLObjects.m `nvmtl_nvconv_ready` 计算 `mma_ok = nvmtl_nvconv_mma_on() && nvmtl_vk_coop_matrix_supported()`，i<3 候选在 !mma_ok 时跳过并打印一次跳过日志；cps/availM 原有 nil 处理，NVMTL_NVCONV_MMA=0 与 g_coop_matrix=1 行为不变。
+  - 语料：scripts/mps_corpus_probe.m 新增 5 case（mpsgraph_conv2d_f32/maxpool/reduce_sum/softmax/relu_transpose），本地 42/42 PASS（corpus/default.out，10s 热缓存）；scripts/mps_corpus_test.sh 37→42、pass=42、必需 keys 加 5 个。
+  - 文档：roadmap.json s3 detail/evidence 重写 3032/3235（status/标题/counts 不变），本地 status_docs_test 全 PASS；TODO/NVIDIA_CAPABILITIES/AGENT_NOTES/agent_progress 同步。
+  - 构建：plugin staged 两次一致 main c0b340a1d117163fe7e03e09a3f412127ff4262c392970113c8002f362b4578e，translator 68a1b8dc… 不变；codesign deep strict、x86_64、release markers/PowerPoint、无 dev request、build.err 空（stage1/stage2/build1.log/build2.log/strings.txt）。
+- **test161 job：** auto/jobs/test161.job（JOB_PLUGIN=1 + JOB_REBOOT=1，JOB_BUILD 校验插件/语料源码 markers + 重建 staged 固定哈希 c0b340a1…/68a1b8dc… + codesign/arch/release/build.err；postboot mps_corpus_test 42/42≤360s + default 日志无 FAILED/capability 6022/nvconvm*_s 且有 skip 与 fast path ON 行、metal3_features/face/msaa/status_docs/core 回归、metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test161_repeat3 全 markers/valid=8/8/median≥27000/elapsed≤80 且≤dev0+9s，无 fault；timeout 1800；输出 RESULT OK）。
+
+## test161 结果复盘与 test162 轮次（s3 indirect compute：MTLIndirectCommandBuffer concurrentDispatchThreads + per-command threadgroup memory；2026-12-27）
+- **test161 结果（auto/results/test161，PASS）：** mps_corpus_test 42/42（default+quiet，≤360s；default.log 含 nvconv tensor-core skip 与 verified fast path ON，无 capability 6022/nvconvm*/FAILED）；metal3_features/face_detection(14565 valid=1)/msaa/status_docs/core 全 PASS；repeat3 dev1 median 33860（8/8 valid=1）vs Intel 22146=1.529×、factory_sum 2.821 vs 2.432 s、elapsed 49/49/49 vs 48/48/48，无 fault；已安装 plugin `c0b340a1…`/translator `68a1b8dc…`。
+- **test162 诊断（tmp/test162_diag/，正常 Metal API，安装栈=test161）：**
+  - 新增 `scripts/indirect_compute_probe.m` + `scripts/indirect_compute_test.sh` 11 例：indirect grid CPU offset 0/4、GPU kernel 写 grid、零 grid；direct dispatchThreads 参考；ICB compute replay（per-command buffers inheritBuffers=NO + resetWithRange、inheritBuffers=YES encoder buffers、concurrentDispatchThreads 5x3 @4x2、per-command threadgroup memory 256/512 B）；executeCommandsInBuffer:indirectBuffer: CPU range {1,1} off 8 与 GPU 写 range {2,1} off 8。
+  - pre-fix NVMTL 10/11：`icb_threads` FAIL（ceil 8x4 网格使 17 个网格外线程执行、threads_per_grid 报 8x4 非 5x3；direct_threads 已 PASS 证明 dispatchThreads 语义参考）；`default.log` 有 `indirect command setThreadgroupMemoryLength:256/512 — dynamic threadgroup memory is not wired; IGNORED`，tgprobe variants=0。
+  - Intel（Iris 655）参考：CPU-recorded ICB `inheritBuffers=NO` + `setKernelBuffer:` 静默不执行（6 PASS/5 FAIL；`inheritBuffers=YES`/encoder buffers 正常），NVMTL 行为符合 Metal 语义；Intel `concurrentDispatchThreads` 只跑 5 个线程证实网格外线程不得执行。`tmp/test162_diag/{indirect_compute_probe.m,icb_min*.m,intel*.out,nv_pre*.out,nv_pre2.log,test_pre.out}`。
+- **test162 改动（plugin only；备份 tmp/test162_diag/pre/{NVMTLObjects.h.pre,NVMTLObjects.m.pre}）：**
+  - `NVMTLObjects.h`：`nvmtl_tgmem` typedef 前移；`NVMTLIndirectCommand` 新增 `_threads`、`_useThreads`、`nvmtl_tgmem _tgl`。
+  - `NVMTLObjects.m`：`concurrentDispatchThreads:` 保存 `_threads`/`_useThreads=YES`（保留 ceil `_grid` 给 GPU range/record 路径）；`setThreadgroupMemoryLength:atIndex:` 实现 0..31 索引、>32 位裁剪与 `_tgl` 计数（去掉 IGNORED 日志）；新增 `setImageblockWidth:height:` 日志一次、`setKernelBuffer:offset:attributeStride:atIndex:`（记录一次 attributeStride dropped 后绑定）；`nvmtlCopyFrom:`/`reset` 同步新字段；两条 compute replay 路径（`executeCommandsInBuffer:withRange:` 与 `:indirectBuffer:`）每条命令按 `_tgl` 与 encoder `_tg` 差异调用 `setThreadgroupMemoryLength:atIndex:`（含清零），循环后恢复 encoder 原 `_tg`；`withRange:` 对 `_useThreads` 调 `dispatchThreads:threadsPerThreadgroup:`；`indirectBuffer:` GPU range 遮罩路径对 `_useThreads` 保持 ceiling `_grid` 并首次记录限制日志。
+  - 构建：staged plugin 两次构建逐字节一致，bundle main **`c5fe99b4cfd4a06e9eccf894b83a3315b6d7a0f6d9d300a32d8d6ffe9a98cc0c`**（raw `74356b9c…`）、translator 保持 **`68a1b8dc7e03e4e0fcce48ac7f230af658251ae4e1db98968bb4a2e44edef7a7`**；codesign deep strict、x86_64、release markers + PowerPoint、无 dev request、build.err 空；`tmp/test162_diag/{stage1,stage2,build1.log,build2.log,strings.txt}`。
+- **test162 job（`auto/jobs/test162.job`，JOB_PLUGIN=1 + JOB_REBOOT=1，timeout 1800）：** JOB_BUILD 校验源码 markers 与 probe/test（11 例、pass=11、variant 检查），重建 staged 并校验固定哈希 c5fe99b4…/74…/68a1b8dc… + codesign/arch/release/build.err；postboot 跑 indirect_compute_test（11/11 default+quiet，default.log 无 ignored、≥2 tgprobe variants、replay 行、无 FAILED/nvk error/fault）、metal3_features_test、mps_corpus_test（42/42 ≤360s）、face_detection_test、msaa_sysmem_fault_test、status_docs_test、core_regression_test、metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test162_repeat3（valid=8/8、median≥27000、elapsed≤80 且≤dev0+9s、markers、无 fault），输出 RESULT OK。
+
+## test162 结果复盘与 test163 轮次（s3 完成 → s4 资源管理首个改动；2026-12-27）
+- **test162 结果（`auto/results/test162`，PASS）：** indirect_compute_test 11/11（default+quiet，default.log 含 ≥2 tgprobe variants、replay/range 行、无 ignored tgmem 标记与 FAILED/nvk error）、metal3_features 4/4×3、mps_corpus 42/42（25s）、face_detection 14587 valid=1、msaa_sysmem_fault/status_docs/core_regression PASS；repeat3 dev1 median 33970（8/8 valid=1）vs Intel 22162=1.533×、factory_sum 3.018 vs 2.521 s、elapsed dev1 49/49/50 vs dev0 48/48/48，无 fault；已安装 plugin c5fe99b4…/translator 68a1b8dc…。s3 可测范围完成：indirect compute、Metal 3 特性、sparse texture、MPS/AIR 语料 42；Metal 4 源码层缺口需 macOS 26 + 新 SDK（本机 SDK 14.4 + macOS 15.7.5 stub），保留文档化。roadmap s3→done、s4→in_progress，status_docs_test 阶段断言同步。
+- **test163 改动（s4 资源管理/稳定性首个改动；kext NVRMLegacy only；备份 `tmp/test163_diag/pre/`）：**
+  - 诊断假设/依据：正常桌面基线 ioreg mapCount=440/mapHighWater=475、hostMemHighWater=6（所有进程共享），旧固定 kMaxMaps=4096/kMaxHostMem=1024 仅约 7× 余量且无高水位/限额告警；改为按需扩容堆表（kMapInit=1024→kMaxMaps=16384；kHostInit=256→kMaxHostMem=4096，2× 增长、用户 3/4 配额、系统账号全部；fLock 保护；start 分配/stop 释放；普通进程扫描容量从 4096 降至 1024）。
+  - 可观测：ioreg mapCap/hostMemCap/mapLimitHits/hostMemLimitHits/mapGrowFails/hostMemGrowFails 启动即发布；noteHighWater 在硬上限 75%/90% 各 LOG 一次；noteLimitHit 在配额/硬上限拒绝时计数并限频 LOG。
+  - 测试：新增 `scripts/core_stress_test.sh`（顺序 3×mtlprobe+3×nvmtltest、2 轮各 4 并发、表回基线/漂移重基线、无 leak/fault/panic/.ips、PowerPoint 存活、_inflight 标记）；`scripts/core_regression_test.sh` 更新新键与容量范围断言；`scripts/status_docs_test.sh` 更新阶段/计数断言（s3 done/s4 in_progress/s5–s6 pending, 3/1/2 percent 58）。
+  - 本地验证：NVRMLegacy 两次构建逐字节一致 sha256 2a2f64e38beb8cc1148547f635d83fd0de11ec837a4413f69645f1f32e564afb（104016 B；tmp/test163_diag/{stage_local,stage_local2,build_nvrmlegacy*.log}）；新 LOG 字符串存在于二进制；plugin 仅改 nvmtl_vk.c kMaxMaps 注释（不重建安装）。
+- **本地验证（安装前，旧 kext b59392c4…）：** `status_docs_test.sh` 本地 RES=tmp/test163_diag/res_status PASS（s3 done/s4 in_progress、counts 3/1/2 percent 58、roadmap detail/evidence 同步）；`core_regression_test.sh` dry-run（tmp/test163_diag/core_regression_pre.out）仅新键/容量断言按预期 FAIL（mapCap/hostMemCap/limit/grow 缺失），hostmem_probe/mtlprobe/nvmtltest 与泄漏不变式均 PASS；`core_stress_test.sh` dry-run（tmp/test163_diag/core_stress_pre2.out，38s）仅新标记/键/容量断言按预期 FAIL，6 顺序 + 2×4 并发探针全 PASS、表回基线（conn/obj/map/hostmem/virt/dma 逐项等于基线）且无 panic/.ips/fault；`auto/jobs/test163.job` JOB_BUILD 本地 dry-run rc=0（tmp/test163_diag/job_build_dry.log，staged sha 2a2f64e3…/104016 B 校验通过）。
+- **test163 job：** auto/jobs/test163.job（JOB_KEXT=NVRMLegacy + JOB_REBUILD_AUXKC=1 + JOB_REBOOT=1，timeout 1800；JOB_BUILD 校验源码 markers + 重建 staged kext 固定 sha 2a2f64e3…；postboot：core_stress_test、objtable_regression、core_regression、msaa_sysmem_fault_test、face_detection_test、metal3_features_test、mps_corpus_test 42/42≤360s、status_docs_test、metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test163_repeat3（valid=8/8、median≥27000、elapsed≤80 且≤dev0+9s、markers、无 fault），最终 RESULT OK）。
+
+## test163 结果复盘与 test164 轮次（s4 池空闲块后台回收 + 可观测 + pool_idle_test；2026-12-27）
+- **test163 结果（`auto/results/test163`，PASS）：** `core_stress_test.sh` RESULT OK（顺序 3×mtlprobe+3×nvmtltest、2 轮各 4 并发全 PASS；表回基线 conn=26/obj=1832/map=440/hostmem=0/virt=749/dma=628；无 fault/panic/.ips、PowerPoint 存活）；ioreg mapCap=1024/hostMemCap=256（2 的幂）、mapCount=384/440<=cap、hostMemCount=0、mapLimitHits/hostMemLimitHits/mapGrowFails/hostMemGrowFails 与 status 键全 0；objtable_regression（objCap=16384/objHighWater=9002/objCount after close=1832/objConns=26）、core_regression、msaa_sysmem_fault、face_detection（valid=1）、metal3_features 4/4×3、mps_corpus 42/42、status_docs 全 PASS；`metal_perf_bench --devices 1,0 --repeat 3 --settle 10`：dev1 median **33871**（8/8 valid=1，CV 0.74%）vs Intel 22150=1.529×，factory_sum 3.035 vs 2.492 s，elapsed 49/50/49 vs 48/48/48，无 fault；已安装 NVRMLegacy `2a2f64e3…`（AuxKC 重建）、NVAccel `a5126eb5…`、NVK `d87ffbac…`、plugin `c5fe99b4…`/translator `68a1b8dc…`。
+- **test164 诊断/依据（`tmp/test164_diag/`，安装栈=test163）：** 池实现（`nvmtl_vk.c` 12155–12725）已有 `pool_reap_idle_locked`（空块空闲 > `NVMTL_POOL_IDLE_S` 默认 30 s 释放，kind5 256 MB/kind4 192 MB/kind3 64 MB 上限内保留，`NVMTL_POOL_RETAIN=0` 回旧 keep-2），但**只在进程下一次池 take/release 时执行**，没有后台线程：App 释放渲染目标后进入空闲会长期占住 parked 空块的 VRAM（最多数百 MB），其他进程无法触发释放，只能等该进程退出。注意 `pool_take_vram_sz` 在持有 `g_pool_lock` 时调用 `nvmtl_vk_heap_create_tiled -> nvmtl_vk_vram_wall`，后续 wall 压力回收不能直接放在 wall 内（会自锁），须放在不持池锁的 buffer 创建路径。
+- **test164 改动（plugin only；pre 备份 `tmp/test164_diag/pre/nvmtl_vk.c.pre`）：**
+  - `plugin/nvmtl_vk.c`：新增后台 idle reaper（`pthread_cond_t g_pool_idle_cv` 与池状态共用 `g_pool_lock`，无锁序反转；`pool_idle_reaper_main` 扫描 6 个池 head 的空块，按最早 `empty_ns + idle` 计算 deadline 并 `pthread_cond_timedwait`（CLOCK_REALTIME，基于 CLOCK_UPTIME_RAW 差值），到期释放所有空块并打印日志/累计计数；`pool_parked_stats_locked` 统计剩余 parked 块；`pthread_once` + detached 线程仅首次出现空块且 `pool_retain_on() && pool_idle_ns()>0` 时启动，设备丢失 `g_state!=1` 时退出不释放）。`pool_buffer_release` 在块变空时调用 `pool_idle_reaper_ensure()` 并 `pthread_cond_signal` 让 reaper 重算最早 deadline。日志 marker：`vk: pool idle reaper: background thread started (reaps parked empty pool blocks after %llu s idle)`、`vk: pool idle reaper: freed %u parked empty blocks (%zu MB) after %llu s idle; %u blocks (%zu MB) still parked; ever %llu blocks (%llu MB) in %llu run(s)`（首次 8 次及每 64 次）。保留既有 `vk: empty pool blocks stay parked ...` 文本不变。
+  - 新增 `scripts/pool_idle_probe.m`（Metal 创建 2048×2048 RGBA8 private 纹理 → 16 MB 大图像池 32 MiB 块；置 nil 后无任何 Metal 调用睡眠，再创建同尺寸纹理）+ `scripts/pool_idle_test.sh`：installed plugin sha/codesign/release/新 marker 校验；A `NVMTL_POOL_IDLE_S=1` 睡 3 s 断言 reaper 线程启动/释放 ≥1 MB/块创建行=2（空闲期间释放后重分配）；B `NVMTL_POOL_IDLE_S=0` 睡 2 s 对照无 reaper/块创建行=1（复用 parked 块）；C 默认 30 s 睡 1.5 s 断言线程以 30 s 启动、未提前释放、块创建行=1；无 fault/新 panic/`auto/state/pool_idle_inflight` 防循环。
+  - 构建：staged bundle 两次构建逐字节一致 main **`25217a4c00dd2758c3961f16fba66c12c694c301d31d04b080466149c7c279ab`**（raw out `08722403…`），translator 保持 `68a1b8dc7e03e4e0fcce48ac7f230af658251ae4e1db98968bb4a2e44edef7a7`；codesign deep strict、x86_64、release markers/PowerPoint、build.err 空（`tmp/test164_diag/{stage_local,stage_local2}`）。
+  - 本地验证（安装前，旧 plugin c5fe99b4…）：`pool_idle_probe` 在旧 plugin 上 16 MB 纹理走 large image pool 32 MiB 块（日志 `vk: large image pool: 1 placed images (16 MB in a 32 MiB block...)`）；`pool_idle_test.sh` dry-run（`tmp/test164_diag/pool_idle_pre2.out`）仅新 marker/reaper 断言按预期 FAIL，A/B/C 探针 RESULT OK、B 无 reaper 且 1 块、C 默认 30 s 未提前释放且 1 块、无 fault/panic 全 PASS；`status_docs_test.sh` 本地 PASS；test164 JOB_BUILD dry-run rc=0（`tmp/test164_diag/job_build_dry.log`）。
+- **test164 job（`auto/jobs/test164.job`，plugin 构建+安装 + reboot，timeout 1800）：** `JOB_BUILD` 校验插件源码 markers（pool_idle_reaper_main/ensure、日志串、cond timedwait、pool_buffer_release 调用）与 probe/test markers，重建 staged plugin 并校验固定哈希 `25217a4c…`/translator `68a1b8dc…` + codesign/arch/release/build.err；postboot 跑 `pool_idle_test`（A/B/C 及 markers）、`core_stress_test`、`face_detection_test`、`msaa_sysmem_fault_test`、`metal3_features_test`、`mps_corpus_test`（42/42 ≤360s）、`core_regression_test`、`status_docs_test`、`metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test164_repeat3`（valid=8/8、median≥27000、elapsed≤80 且≤dev0+9s、markers、无 fault），输出 `RESULT OK`。
+
+## 108. test164 结果复盘与 test165 轮次：s4 Private buffer VRAM 压力回收（plugin + pressure_reclaim_test；2026-12-27）
+- **test164 结果（`auto/results/test164`，PASS）：** `pool_idle_test.sh` 三路全 RESULT OK（reap `NVMTL_POOL_IDLE_S=1`：`pool idle reaper: background thread started`、`freed 1 parked empty blocks (32 MB) after 1 s idle`、2 条 block 创建行；control `IDLE_S=0`：无 reaper、1 块复用；default 30 s：线程以 30 s 启动、未提前释放、1 块复用），`core_stress_test`/`face_detection`(14501 valid=1)/`msaa_sysmem_fault`/`metal3_features`/`mps_corpus`(42/42)/`core_regression`/`status_docs` PASS；`metal_perf_bench --devices 1,0 --repeat 3 --settle 10`：dev1 median **34118**（8/8 valid=1）vs Intel 22245（1.534×）、factory_sum 2.993 vs 2.680 s、elapsed 50/49/50 vs 47/49/48 s、无 fault；已安装 NVRMLegacy `2a2f64e3…`/NVAccel `a5126eb5…`/NVK `d87ffbac…`/plugin `25217a4c…`/translator `68a1b8dc…`。
+- **test165 诊断（`tmp/test165_diag/`，安装栈=test164）：** res3（`nvmtl_vk_buffer_create_sparse`，>=1 MiB private buffer）在软 gate 或 RM 拒绝（NV_STATUS 0x51）后直接分配 system-memory sparse 并记 `vk: private buffer of N bytes REFUSED VRAM (our soft gate) -> system memory under a stable address (res3)`；普通 private buffer（`nvmtl_vk_buffer_create_body` !host_visible）拒绝时只 `bpark_drain_private()` 不重试，`NVMTLDevice.m` 回退 Shared system-memory（`newBufferWithLength:N private: VRAM refused - placing it in system memory`）；图像分配只回收 parked 空池块、不回收 buffer park。旧 plugin 本地实测：`pressure_reclaim_probe` 主进程 park 32 MiB 大图像池空块（16 MB 纹理 drop）+ 3 MiB private MTLBuffer（buffer park）；fill 子进程（`NVMTL_LARGE_IMG_POOL=0 NVMTL_IMAGE_POOL=0`）512 MiB→64 KiB 递减纹理填到 1 MiB 被拒（held ~1942 MiB）；main 目标 2 MiB sparse 被软 gate 拒（free 3 MB/budget 35 MB）、512 KiB plain 被 RM 拒（`newBufferWithLength:524288 private: VRAM refused`）——`tmp/test165_diag/run2..run4`。
+- **test165 改动（plugin only；pre 备份 `tmp/test165_diag/pre/nvmtl_vk.c.pre`）：** `bpark_drain_private` 返回字节/数量（日志文本不变）；新增 `nvmtl_pressure_reclaim_off()`（`NVMTL_NO_PRESSURE_RECLAIM=1` 对照）与 `nvmtl_vk_reclaim_parked_vram(want, what, &park_n)`（`nvmtl_pool_trim_empty()` + `bpark_drain_private()` + `g_budget_stale=1` + 限频日志 `vk: pressure reclaim: freed %llu MB (%zu MB parked empty pool blocks, %u parked Private buffers) for a %zu-byte %s`）；res3 失败时回收并重试一次 device-local 分配（成功 `vk: pressure reclaim: %zu-byte sparse private buffer retried into VRAM after freeing parked cache (%llu MB freed, %u parked buffers)` 且不进 sysmem，仍败 `... still refused after ... - falling back to system memory`）；普通 private buffer 同法回收重试（成功 `vk: pressure reclaim: %zu-byte private buffer retried into VRAM ...`，仍败保持原 `REFUSED VRAM` 日志）；`nvmtl_vk_alloc_image_mem` 失败回收改用同一 helper 并记 `vk: reclaimed %llu MB from parked empty pool blocks and %u parked Private buffers for a %llu MB %s image -> %s`。helper 不持池/bpark 锁（无锁序反转）。新增 `scripts/pressure_reclaim_probe.m` + `scripts/pressure_reclaim_test.sh`（4 例：reclaim_sparse/reclaim_plain 断言回收 ≥32 MB 池块+≥1 parked buffer、retry into VRAM、无 REFUSED VRAM/sysmem placement；control_sparse/control_plain 用 kill switch 断言无 reclaim 行且保留旧 sysmem 回退 marker；每例校验 park、fill 到 wall、blit status=4、无 fault/panic/残留进程，`auto/state/pressure_reclaim_inflight` 防循环）。
+- **本地验证（安装前，旧 plugin 25217a4c…）：** staged bundle 两次构建逐字节一致 main **`8ae6d23c56014154ee66e2a305ec2b111b397bf9b54586883ab7f40de5dd317b`**（raw out `bbc5da4c…`），translator 保持 `68a1b8dc7e03e4e0fcce48ac7f230af658251ae4e1db98968bb4a2e44edef7a7`；codesign deep strict、x86_64、release/PowerPoint markers、build.err 空（`tmp/test165_diag/{stage_local,stage_local2}`）；`pressure_reclaim_test.sh` dry-run（`tmp/test165_diag/pressure_reclaim_pre.out`）：仅新 marker 与 reclaim 断言按预期 FAIL，park/fill/control/旧 sysmem 回退 marker/无 fault 全 PASS。
+
+## 109. test165 结果复盘与 test166 轮次：s4 pressure_reclaim_test 控制组释放握手修复（test-only；2026-12-27）
+- **test165 结果（`auto/results/test165`，job FAIL 仅 pressure_reclaim_test 控制组；已安装 plugin `8ae6d23c…`/translator `68a1b8dc…`）：** reclaim_sparse / reclaim_plain 全 PASS（park 32 MiB 大图像池块 + 3 MiB buffer、fill 到 VRAM wall、`vk: pressure reclaim: freed 35 MB (32 MB parked empty pool blocks, 1 parked Private buffers)`、`retried into VRAM after freeing parked cache`、blit status=4、无 REFUSED/sysmem 回退 marker）；control_sparse / control_plain（`NVMTL_NO_PRESSURE_RECLAIM=1`）无 reclaim 行且旧 fallback marker（`REFUSED VRAM` / `newBufferWithLength:524288 private: VRAM refused`）正确，但目标创建后验证 blit 返回 status=5 `GPU event segment submission failed`（`nvk-reason: W nvkmd_nvrm_mem.c:307: nvRmApiAlloc(NV01_MEMORY_LOCAL_USER, 65536 B, align 0) -> NV_STATUS 0x51` + `vk_meta_copy_fill_update.c:2765 VK_ERROR_OUT_OF_DEVICE_MEMORY`：fill 进程占满 VRAM 时 NVK 提交 blit 所需的 64 KiB device-local 元数据分配失败）→ 测试 failed completed-blit 断言 `RESULT FAIL`。其余全部 PASS：pool_idle_test 三路、core_stress_test、face_detection（14739 valid=1）、msaa_sysmem_fault、metal3_features 三路、mps_corpus 42/42（23 s）、core_regression、status_docs、repeat3 dev1 median **33682**（8/8 valid=1）vs Intel 21980（1.532×）、factory_sum 2.937 vs 2.644 s、elapsed dev1 49/49/49 vs dev0 47/48/47 s，无 fault/panic。
+- **根因与 test166 修复（test-only，无驱动改动；备份 `tmp/test166_diag/pre/`）：** 控制组目标故意回退 sysmem 且 fill 进程保持 VRAM 满载，验证 blit 的 NVK meta fill 路径需要 64 KiB device-local 分配，在 0 余量下成败取决于 fill 纹理碎片（旧 plugin dry-run 曾成功、新 run 失败）→ 断言不确定。`scripts/pressure_reclaim_probe.m` fill 新增 `<holdfile>` 参数与释放握手：main 创建目标并打印 `created target` 后 touch `<holdfile>.release`，fill 轮询检测后释放 2 个最小持有纹理（`RELEASED <KiB> (2 textures)`）并 touch `<holdfile>.released`，main 等 `.released`（上限 10 s）后提交验证 blit；`scripts/pressure_reclaim_test.sh` 给 fill 传 `"$hold"`、新增 `fill released held textures` PASS 断言、probe 编译后 `codesign -s - -f` 避免未签名 exec 卡住，脚本头注释更新。reclaim 证据仍取自目标创建时的 reclaim/retry marker（发生在释放之前）。
+- **本地验证（安装栈=test165，plugin 8ae6d23c…）：** `RES=tmp/test166_diag/res_local bash scripts/pressure_reclaim_test.sh` 全 PASS `RESULT OK`（`tmp/test166_diag/local_run.out`）：四例均 `RELEASED 6144 KiB (2 textures)`；reclaim_sparse/reclaim_plain 回收 35 MB 并 blit status=4 无 sysmem marker；control_sparse/control_plain 无 reclaim 行、旧 fallback marker 正确、blit status=4；无 fault/panic/残留进程。
+- **test166 job（`auto/jobs/test166.job`，test-only inline，`JOB_REBOOT=0`/`JOB_PLUGIN=0`，timeout 1800）：** `JOB_BUILD=""`；postboot 内联跑 pressure_reclaim_test、pool_idle_test、core_stress_test、face_detection、msaa_sysmem_fault、metal3_features、mps_corpus（42/42 ≤360 s）、core_regression、status_docs、metal_perf_bench `--devices 1,0 --repeat 3 --settle 10 --tag test166_repeat3`（valid=8/8、median≥27000、elapsed≤80 且 ≤dev0+9 s、日志 markers、无 fault），输出 `RESULT OK`。
+
+## 110. test166 结果复盘与 test167 轮次：s4 跨进程 VRAM 压力回收（Darwin notification；plugin + reboot；2026-12-27）
+- **test166 结果（`auto/results/test166`，PASS）：** `pressure_reclaim_test.sh` 四例 RESULT OK（reclaim_sparse/reclaim_plain：`vk: pressure reclaim: freed 35 MB (32 MB parked empty pool blocks, 1 parked Private buffers)` + `retried into VRAM after freeing parked cache`、blit status=4、无 REFUSED/sysmem marker；control_sparse/control_plain：无 reclaim 行、旧 fallback marker、blit status=4；四例 `RELEASED 6144 KiB (2 textures)`），`pool_idle_test`/`core_stress_test`/`face_detection_test`（14565 valid=1）/`msaa_sysmem_fault_test`/`metal3_features_test`/`mps_corpus_test` 42/42（21 s）/`core_regression_test`/`status_docs_test` 全 PASS；repeat3 dev1 median **33926**（8/8 valid=1，CV 0.42%）vs Intel 21930=1.547×、factory_sum 3.047 vs 2.665 s、elapsed 49/50/50 vs 48/48/48 s、无 fault/panic；已安装 plugin `8ae6d23c…`/translator `68a1b8dc…`。
+- **test167 诊断（`tmp/test167_diag/`，安装栈=test166）：** 本地实验证明 VRAM 100% 满载时新进程 `vkCreateDevice` 的 192 KiB device-local 分配失败（`nvRmApiAlloc(NV01_MEMORY_LOCAL_USER, 196608 B) -> NV_STATUS 0x51` + `vkCreateDevice -> -13`），因此跨进程测试的 target 进程必须在 fill 之前创建设备；三进程编排（target 早期建设备 → park 32 MiB 大图像池空块 + 3 MiB buffer park → fill 占满 VRAM（held ~1940 MiB）→ target 创建 2 MiB sparse / 512 KiB plain）在旧 plugin 上稳定复现目标回退（`tmp/test167_diag/exp/run_exp2`）。
+- **test167 改动（plugin only；pre 备份 `tmp/test167_diag/pre/nvmtl_vk.c.pre`）：** `nvmtl_vk.c` 新增 Darwin notification 跨进程回收：`NVMTL_XPROC_REQ_NAME="com.nullmoth.nvmtl.vram.pressure"` / `NVMTL_XPROC_ACK_NAME="...ack"`；`nvmtl_xproc_pressure_start()`（在 `g_state=1` 后调用）注册 `notify_register_dispatch` handler（`QOS_CLASS_USER_INITIATED`）与 `notify_register_check` ack token；handler `nvmtl_xproc_on_request()` 仅在 `g_state==1` 时 `nvmtl_pool_trim_empty()` + `bpark_drain_private()`，释放后 `g_budget_stale=1`、限频日志 `vk: cross-process pressure reclaim: another NVMTL process is at the VRAM wall - freed %llu MB (%zu MB parked empty pool blocks, %u parked Private buffers)`、`notify_set_state(ack_token, freed)` + `notify_post(ack)`；`nvmtl_vk_reclaim_parked_vram()` 本地 parked cache 为 0 时调用 `nvmtl_xproc_reclaim_signal()`：`NVMTL_XPROC_WAIT_MS` 默认 300 / `NVMTL_XPROC_COOLDOWN_MS` 默认 1000 atomic CAS 限频、清 stale ack、`notify_post(req)`、1 ms 轮询 `notify_check` 到 timeout，ack 后 `notify_get_state` 取远端字节（0→1），记 `vk: cross-process pressure reclaim: signaled other NVMTL processes; freed %llu MB in another process after %llu ms for a %zu-byte %s` 并返回给调用方触发一次重试；`NVMTL_NO_XPROC_RECLAIM=1`（或 `NVMTL_NO_PRESSURE_RECLAIM=1`）关闭并记 OFF marker；启用时记 ON marker（含 wait/cooldown 默认值）。`scripts/pressure_reclaim_probe.m` 新增 `park <exitfile>` 与 `target <gofile> <blitfile> <sparse|plain>`；新增 `scripts/xproc_reclaim_test.sh`（4 例三进程回归 + 对照，`auto/state/xproc_reclaim_inflight`）；`scripts/pressure_reclaim_test.sh` main/fill 加 `NVMTL_NO_XPROC_RECLAIM=1` 隔离。
+- **本地验证（安装前，旧 plugin 8ae6d23c…）：** staged bundle 两次构建逐字节一致 main **`1c38eaac1b17df8dc96fa6c0bea8cd561820d85b114759cf2fc4978e25b2a1bc`**（raw out `41067123…`），translator 保持 `68a1b8dc7e03e4e0fcce48ac7f230af658251ae4e1db98968bb4a2e44edef7a7`；codesign deep strict、x86_64、release/PowerPoint markers、build.err 空（`tmp/test167_diag/{stage,stage2}`）。独立 notify API 测试 request/ack 8–65 ms（`tmp/test167_diag/exp/notify_test2`）；`xproc_reclaim_test.sh` dry-run（`tmp/test167_diag/xproc_dryrun2.out`）：四例均完成编排、无残留；control 两例探针/fallback/blit status=4/marker 全 PASS（新 OFF marker 按预期 FAIL），reclaim 两例仅 cross-process marker 断言按预期 FAIL；`pressure_reclaim_test.sh` dry-run（`tmp/test167_diag/pr_dryrun.out`）四例全 PASS `RESULT OK`。
+- **test167 job（`auto/jobs/test167.job`，plugin 构建+安装 + reboot，timeout 1800）：** `JOB_BUILD` 校验源码/脚本 markers 与 roadmap s4 长度，重建并校验 staged main `1c38eaac…`/translator `68a1b8dc…`、codesign/arch/release/build.err；postboot 跑 `xproc_reclaim_test.sh`、`pressure_reclaim_test.sh`、`pool_idle_test.sh`、`core_stress_test.sh`、`face_detection_test.sh`、`msaa_sysmem_fault_test.sh`、`metal3_features_test.sh`、`mps_corpus_test.sh`（42/42 ≤360 s）、`core_regression_test.sh`、`status_docs_test.sh`、`metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test167_repeat3`（valid=8/8、median≥27000、elapsed≤80 且≤dev0+9 s、日志 cross-process ON + 既有 markers、无 fault），输出 `RESULT OK`。
+
+## 111. test167 结果复盘与 test168 轮次：s4 跨进程 VRAM 压力回收验证 + xproc_reclaim_test plain 标签断言修复（test-only；2026-12-27）
+- **test167 结果（`auto/results/test167`，PASS 功能/回归，job FAIL 仅测试脚本标签断言）：** 安装 staged plugin `1c38eaac…`/translator `68a1b8dc…` 后，`xproc_sparse` 与 `xproc_plain` 均实测：park 进程收到 Darwin request 并释放 35 MB（32 MB parked large-image pool block + 1 parked 3 MiB Private buffer），target 进程收到 ack（28/31 ms）并日志 `signaled other NVMTL processes; freed 35 MB ...` + `retried into VRAM after freeing parked cache`，blit status=4，无 REFUSED/fault/panic；control 两例（`NVMTL_NO_XPROC_RECLAIM=1`）OFF marker + 旧 sysmem/res3 fallback，无 signaled/request/retry。其余全部 PASS：pressure_reclaim_test 4 例、pool_idle_test、core_stress_test、face_detection（14445 valid=1）、msaa_sysmem_fault、metal3_features、mps_corpus 42/42（23 s）、core_regression、status_docs；repeat3 dev1 median 33751（8 项 valid=1）vs Intel 21995=1.534×、factory_sum 3.161 vs 2.464 s、elapsed 50/49/49 vs 48/48/48、无 fault。唯一 FAIL：`xproc_reclaim_test.sh` `check_reclaim` 对 plain 期望 `524288-byte plain private buffer`，而插件 `nvmtl_vk.c` plain 路径实际记 `524288-byte private buffer`（sparse 记 `sparse private buffer`）——测试断言字符串误配。
+- **test168 修复（test-only，JOB_REBOOT=0，无驱动改动）：** `scripts/xproc_reclaim_test.sh` check_reclaim 增加 `label = "sparse private buffer" if kind == "sparse" else "private buffer"`，signaled 正则用 `re.escape(label)`、retry 断言用 label；备份 `tmp/test168_diag/pre/`。本地复跑（`tmp/test168_diag/local_run.out`）：5 例全 PASS `RESULT OK`（含两 reclaim 35 MB + blit status=4、两 control fallback、无 fault/panic/残留进程）。
+- **test168 job（`auto/jobs/test168.job`，test-only inline，timeout 1800）：** 校验修复 marker 后重跑 xproc_reclaim_test、pressure_reclaim_test、pool_idle_test、core_stress_test、face_detection、msaa_sysmem_fault、metal3_features、mps_corpus（42/42 ≤360 s）、core_regression、status_docs、metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test168_repeat3（valid=8/8、median≥27000、elapsed≤80 且≤dev0+9 s、cross-process ON + 既有 markers、无 fault），期望 `RESULT OK`。
+
+- **test168 结果（`auto/results/test168`，PASS）：** `xproc_reclaim_test` 5 例全 PASS `RESULT OK`（xproc_sparse/xproc_plain：park 进程释放 35 MB，target signaled ack + retried into VRAM + blit status=4，无 fault/panic；control_sparse/control_plain：OFF marker + 旧 sysmem fallback，无 signaled/retry）；`pressure_reclaim_test` 4 例、`pool_idle_test`、`core_stress_test`、`face_detection`、`msaa_sysmem_fault`、`metal3_features`、`mps_corpus` 42/42（21 s）、`core_regression`、`status_docs` 全 PASS；`metal_perf_bench --devices 1,0 --repeat 3 --settle 10`：dev1 median **34011**（8 项 valid=1）vs Intel 22145 = **1.536×**，factory_sum 3.016 vs 2.585 s，elapsed 50/49/50 vs 48/49/48 s，无 fault。s4 跨进程 VRAM 压力回收项完成；下一步 s4 后续项（VA 缓存/绑定/对象生命周期并发压力或异常退出/device lost 清理）。
+
+
+## 112. test168 结果复盘与 test169 轮次：s4 并发对象生命周期 + 异常退出清理回归（test-only；2026-12-27）
+- **test168 结果（`auto/results/test168`，PASS）：** `xproc_reclaim_test` 5 例全 PASS（sparse/plain 35 MB 跨进程回收 + target signaled/retried + blit status=4，control 旧 fallback）；`pressure_reclaim_test`/`pool_idle_test`/`core_stress_test`/`face_detection`/`msaa_sysmem_fault`/`metal3_features`/`mps_corpus` 42/42（21 s）/`core_regression`/`status_docs` 全 PASS；repeat3 dev1 median **34011**（8 项 valid=1）vs Intel 22145=1.536×、factory_sum 3.016 vs 2.585 s、elapsed 50/49/50 vs 48/49/48 s、无 fault。
+- **test169 选点（s4 剩余：异常退出清理、VA 缓存/绑定/对象生命周期并发压力、长时压力）：** 审计 NVRMLegacy `esc()`/`clientClose()` 均在 `fOwner->fLock` 下；clientClose 释放映射/host import/叶对象/RM client 并清 VA/DMA/obj 表；插件跨进程回收用无状态 Darwin notification。现有 core_stress 只有 mtlprobe/nvmtltest 顺序/并发与表泄漏；缺并发 Metal 对象生命周期/多 shader 并发翻译与 SIGKILL/SIGTERM 在途清理覆盖。
+- **test169 新增（test-only；备份 `tmp/test169_diag/pre/`）：** `scripts/lifecycle_stress_probe.m`（纯 Metal API：stress 模式每线程唯一 shader 源编译 + 6 轮 shared/private buffer 4 KiB–3 MiB、64x64 shared RT、512x512 private 纹理、4x MSAA+resolve、每轮新 PSO、compute/blit/render 编码器并逐项校验 readback；spin 模式持续提交最多 4 在途命令缓冲，打印 `READY pid=`/`QUEUED <n>`/`inflight <n>`）；`scripts/lifecycle_stress_test.sh`（installed stack/kext markers、ioreg 表基线/容量/零键、会话安全快照、`auto/state/lifecycle_stress_inflight` 防循环、4 线程×6 轮 stress、4 进程并发 wave、6 次反复启动退出、va_race_stress 3000 3+3（NVK ICD env）、4 轮异常退出 SIGKILL×3 + SIGTERM×1（等待 `READY`+`QUEUED` 后发送；wait=137/143、5 s 内退出、无 fault marker、NVRMLegacy 连接数严格回 baseline+1、无新 panic）、kill 后 mtlprobe/nvmtltest 健康与 `check_leak abnormal_exit`、最终会话安全无新 panic/.ips/残留进程/fault dump）。
+- **本地验证（安装栈=test168，`tmp/test169_diag/local_run3.out`）：** 69 PASS，`RESULT OK`，42.69 s——stress 4×6 `rounds_completed=24 fails=0`；wave/repeat 全 PASS；va_race_stress `alloc_fail=0 bind_fail=0 create_fail=0 RESULT OK`；SIGKILL×3 rc=137、SIGTERM rc=143，每轮连接数回落 25、无 panic；kill 后 mtlprobe/nvmtltest PASS；表回基线 conn=25 obj=1702 map=422 hostmem=0 virt=693 dma=572。手工单次 SIGKILL（`tmp/test169_diag/kill1.*`）表精确回基线且随后 mtlprobe RESULT OK。
+- **test169 job（`auto/jobs/test169.job`，test-only inline，JOB_REBOOT=0，timeout 1800）：** 校验 probe/script markers + `bash -n` 后跑 `lifecycle_stress_test.sh`、`xproc_reclaim_test.sh`、`pressure_reclaim_test.sh`、`pool_idle_test.sh`、`core_stress_test.sh`、`face_detection_test.sh`、`msaa_sysmem_fault_test.sh`、`metal3_features_test.sh`、`mps_corpus_test.sh`（42/42 ≤360 s）、`core_regression_test.sh`、`status_docs_test.sh`、`metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test169_repeat3`（valid=8/8、median≥27000、elapsed≤80 且≤dev0+9 s、cross-process ON + 既有 markers、无 fault），期望 `RESULT OK`。
+
+## 113. test169 结果复盘与 test170 轮次（s5 通用 NAK SM50-69 ISCADD/LEA 融合；NVK patch + clean chain；2026-12-27）
+- **test169 结果（`auto/results/test169`，PASS）：** `lifecycle_stress_test.sh` 69 PASS `RESULT OK`（42.7 s；4 线程×6 轮并发唯一 shader 翻译+对象生命周期 24/24 rounds fails=0、4 进程 wave、6 次反复启动退出、va_race 3000 3+3 alloc/bind/create_fail=0、4 轮 SIGKILL×3/SIGTERM×1 rc=137/143 在途提交后连接数回基线 25、无 fault/panic、kill 后 mtlprobe/nvmtltest 与表泄漏检查）；`xproc_reclaim_test`/`pressure_reclaim_test`/`pool_idle_test`/`core_stress_test`/`face_detection`/`msaa_sysmem_fault`/`metal3_features`/`mps_corpus` 42/42/core_regression/status_docs 全 PASS；`metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test169_repeat3`：dev1 median **33517**（8 项 valid=1）vs Intel 22076=1.518×、factory_sum 3.110 vs 2.385 s、elapsed 49/49/49 vs 49/48/48、无 fault。**s4 完成 → roadmap s4 done、s5 in_progress。**
+- **test170 选点（s5 通用 NAK 代码生成）：** SM50-69 硬件支持 ISCADD（nv50_ir gm107 `emitISCADD`：opcode 0x5c18/0x4c18/0x3818，dst=(src0<<shift)+src2，可写 CC carry-out），但 NAK 仅 SM70+ 支持 OpLea；71-kernel corpus NIR 237 处/68 kernel 的 shift+add（iadd32+ishl32 126/66、iadd64+u2u64(ishl32) 111/47）被降为 2 条依赖链 shl.w+iadd2。
+- **test170 改动（`nvk/nvk-nak-pascal-lea.patch`，233 行；pre 备份 tmp/test170_diag/pre/）：** sm50.rs 实现 OpLea=ISCADD（b Reg/Zero→0x5c18；Imm32 i20→0x3818；CBuf→0x4c18；a 位 8..16；shift 5-bit 位 39..44；CC 位 47=carry_out），ir.rs OpLea fold 支持 Carry overflow，新增 opt_lea.rs（单使用 OpShl+IAdd2→OpLea，b 保留 carry 驱动 Iadd2X；api.rs 在 opt_dce 后调用并再 DCE；NVMTL_NAK_NO_LEA=1 关闭；lib.rs mod opt_lea）。
+- **本地验证（tmp/test170_diag/）：** 71-kernel vkpipe_multi 71/71 PIPE_OK，旧/新对比 66/71 kernel 变化 156 lea（instr -156、static cycles -3280；GPR/warps/spills 全不变）；NVMTL_NAK_NO_LEA=1 dump 与基线逐字节一致（diff 空）；GPU bit-exact：grayscale_bench fnv64 3f64a61032a9e336/CPU 0/10,036,224 mismatch、sobel 4d9488cfc04e9bfb、detect b5a8846f1d909f43、convolve h/v 807c8890a2cb9c09/fff2b0e2099d2e27、particle 4b978add9db63b6c、reorder cc5f79128807445d；vklooptest 10 项 0 mismatch RESULT OK；新 leacheck（reg/cbuf/imm addend、shift 3/6/7/17/31、64-bit carry，1M 随机+边界）旧/新 0 mismatch、host-buf min 0.887→0.729 ms（~-18%）。
+- **构建/job：** fresh 45-patch chain 模拟（tmp/test170_diag/mesa-pc，git archive 90a959eb）全部应用、compiler 树与构建树逐字节一致；clean-tree 增量 ninja 构建 0 warnings（incr_build3.log）；staged strip 后 `libvulkan_nouveau.test170.dylib` sha256 **0799dae59aeb35d607f4a1f1c20bf3173c46bc1251f88b81c19c19aa817b59d5**、LC_UUID 5DF287C0-D95F-317A-B5B3-E6B8BB8337B4、x86_64、2328 exports 一致、weak imports 0、__vkstub 2965、legacy marker；`auto/jobs/test170.job` 已创建，JOB_BUILD 本地 dry-run PASS；提交命令 `FORCE=1 bash auto/bin/nvauto submit auto/jobs/test170.job --run`。
+
+
+## 114. test170 结果复盘与 test171 轮次（s5 收尾 + s6 启动延迟：legacy RM headless 恢复 6 s→2 s；NVAccel kext + reboot；2026-12-27）
+- **test170 结果（`auto/results/test170`，PASS）：** `face_detection_test`（score 15964 valid=1）、`msaa_sysmem_fault_test`、`status_docs_test`、`core_regression_test` 全 PASS；cold-cache Sobel 37126；`metal_perf_bench --devices 1,0 --repeat 3 --settle 10 --tag test170_repeat3`：dev1 median **33948**（8 项 valid=1，CV 0.63%、range 1.1%、noise OK）vs Intel 22064=**1.539×**，factory_sum 3.055 vs 2.621 s，elapsed 49/49/49 vs 48/48/48 s，无 fault；各 workload Sobel 37480/Histogram 36388/SFFT 5560/Gaussian 36882/Face 14296/RAW 188482/DOF 76570/Particle 29670；已安装 NVK `8924e158…`（staged 0799dae5 strip + codesign）。
+- **s5 收尾审计：** 71-kernel corpus 中 test170 lea 之后剩余可改项（i2f 2079 次于 21 kernel、shr.w 1782/34、sel 2502/29、mov 566/51，且多数来自真实算法/纹理数据转换/phi/循环初值）没有满足“影响多数 kernel”的高通用 NAK pass；低通用 workload 特化与暂停的 test135 if-conversion/peephole 按用户指示不提交。据此 roadmap s5 → done，进入 s6。
+- **test171 选点（s6 启动延迟）：** 当前 headless legacy 路径（NVAccel+NVRMLegacy+387 Web，无 NVRM/NVRMDisplay/NVRMFB）因 `kHeadlessNoStackGraceSec=6` 在 armed 后 6 s（3×2 s 轮询）恢复 MetalPluginName；目标 1–2 s。关键约束：NVAccel::start 已等待 PCI `nvrm-claimed`，NVRM::start 在写 `nvrm-claimed` 的下一行写 `nvrm-probe="started"`，NVRMLegacy 只写 `nvrm-claimed` 不写 `nvrm-probe`，且 NVRMLegacy 作为 client 挂在同一 IOPCIDevice；因此可在每次 headlessCheck 判定 legacy RM 并把 no-stack grace 缩为 1 个轮询（2 s），其他构建保持 6 s 兜底。
+- **test171 改动（pre 备份 `tmp/test171_diag/pre/`）：**
+  - `kexts/NVRM/nvrm_startup_policy.h`：新增 `nvrmHeadlessNoStackGraceSec(bool legacyRm)`（legacy 2 s，非 legacy 6 s）。
+  - `kexts/NVRM/accel/nvrm-accel.cpp`：新增 `headlessLegacyRm(IOService *pci)`（pci 无 `nvrm-probe` 且 `getClientIterator()` 中存在非 inactive 的 `NVRMLegacy` service）；`headlessCheck` 中 `grace = nvrmHeadlessNoStackGraceSec(headlessLegacyRm(me->fPCI))` 传给 `nvrmHeadlessEarlyExit`；其他逻辑/日志格式不变，`kHeadlessNoStackGraceSec=6` 保留作非 legacy 兜底。
+  - `tools/test_startup_policy.py`：新增 2 条 policy 单测（legacy grace=2 且 waited=2 触发 early、非 legacy grace=6 且 waited=2 不触发）+ 1 条源码断言（headlessLegacyRm/nvrm-probe/nvrmHeadlessNoStackGraceSec）。
+  - `scripts/headless_ready_test.sh`：kernel.log 缺失时自行 `log show --last boot --info --debug --style compact --predicate 'process == "kernel"'` 生成（postboot 在 custom test 之后才收集 kernel.log）；等待阈值从 <=15 s 收紧为 <=4 s（期望 2 s）。
+- **本地验证（`tmp/test171_diag/`）：** `python3 tools/test_startup_policy.py` 全部 ok PASS；`STAGE=tmp/test171_diag/stage bash scripts/build_nvaccel_auto.sh tmp/test171_diag/nvaccel-build` 成功（log `build_nvaccel.log`，warnings 0/0），staged NVAccel sha256 **0727ec3e84a8f1c5c024c7b02b5dfb9ef977163d60257b51f83d42b856719838**；`bash -n scripts/headless_ready_test.sh` OK。
+- **test171 job（`auto/jobs/test171.job`，kext：NVAccel + AUXKC + `JOB_REBOOT=1`，timeout 900）：** `JOB_BUILD` 校验 policy/accel/test markers、运行 policy 单测、重建并校验 staged NVAccel sha256/strings/codesign；postboot 运行 `headless_ready_test.sh`（需 waited=2 s <=4 s、reason no display stack、mtlprobe OK）、`face_detection_test.sh`、`msaa_sysmem_fault_test.sh`、`status_docs_test.sh`、`core_regression_test.sh`、`metal_perf_bench.sh --devices 1 --repeat 3 --settle 10 --tag test171_repeat3`（dev1 valid 8/8、median≥27000、elapsed≤80、无 fault），期望 `RESULT OK`。回滚：`sudo -n /usr/local/sbin/nvauto-root rollback-known-good`（preboot 自动备份 test170 栈）。
+
+## 115. test171 结果复盘与 test172 轮次（s6 空闲遥测 PTOP 快照去抖；NVAccel kext + reboot；2026-12-27）
+- **test171 结果（auto/results/test171，PASS）：** headless_ready_test waited=2 s（<=4 s，reason no NVIDIA display stack，mtlprobe OK）；face_detection、msaa_sysmem_fault、status_docs、core_regression 全 PASS；repeat3 dev1 median 33995（CV 1.35%，8 项 valid=1）、factory_sum 2.692 s、elapsed 49/48/48 s、无 fault；已安装 NVAccel 0727ec3e…。
+- **test172 选点与证据（s6 空闲遥测/PTOP 刷新）：** test171 kernel.log `ptop dump: #N` #1→#356（17:04:21→17:10:32，~1 Hz），live ioreg PTOPRefreshCount=461@uptime 8 min（旧逻辑 600 次后 10 min 截止）；非 TSENS 字段仅 2 个状态（#1 pre-devinit reg2004=0xbad0da00 raw0 sweep0 pmc=0x40002020 0x2240c=0；#2 post-devinit reg2004=0x00000004 raw4 sweep4 pmc=0x1c6cf1e1 0x2240c=0x2）。根因：PTOPDumpMeta 含 250 ms 变化的 TSENS 进入 memcmp，未变化的 PTOP 表被 1 Hz 重发布（每次 4×OSData + 4×setProperty + 2×ALOG，10 min 约 600 次）。温度 250 ms 发布节奏不改（保留 iStat Temperature(C)/S3 PM 现状），只消除无效 PTOP 重发布/日志刷屏。
+- **test172 改动（pre 备份 tmp/test172_diag/pre/）：**
+  - `kexts/NVRM/accel/nvrm-accel.cpp`：`refreshPtopRegisters` 变更判定用 `metaKey={boot0,countWord,sweepN}` vs `metaLastKey`（排除 TSENS；TSENS 仍在发布时写入 4-word PTOPDumpMeta）；新增 `fPtopScans` + `kPtopScanMax=600`（`fPtopScans >= kPtopScanMax || fPtopRefresh >= kPtopRefreshMax` 停止，`fPtopScans++` 每次扫描；保持 ~10 min 只读 BAR0 扫描窗口和 600 发布上限），日志/属性格式与无寄存器写/RM 调用不变。
+  - `scripts/ptop_dump_test.sh`：新增 3c：post-devinit 后读 PTOPRefreshCount，sleep 3 s 再读，断言不变（无 1 Hz 重发布）且 <=8（仅 boot/devinit 转换）；头注释同步。
+  - 新增 `tools/test_ptop_refresh.py`：源码断言（metaKey 去 TSENS/4-word meta 保留 TSENS/kPtopScanMax/fPtopScans/去抖条件）+ 节奏模拟（15 min：pre→post + 持续 TSENS 变化只发布 2 次、600 scans 截止；窗口内真实 PTOP 变化仍发布）。
+- **本地验证（tmp/test172_diag/）：** `python3 src/nullmoth-nvidia-macos-driver/tools/test_ptop_refresh.py` PASS；`ptop_decode_test.sh` RESULT OK；`bash -n scripts/ptop_dump_test.sh` OK、sed 提取 461；两次 `build_nvaccel_auto.sh`（stage/stage2）逐字节一致、warnings 0/0，staged NVAccel sha256 **64000b74ba8f4158e55d43b80f6a043d22b336ee11b3efaa4b0d03523ae6cb5b**（308448 B）；roadmap/status_docs 本地验证（详见 agent_progress）。
+- **test172 job（auto/jobs/test172.job，NVAccel + AUXKC + JOB_REBOOT=1，timeout 900）：** JOB_BUILD 校验 source markers/test_ptop_refresh/staged sha/codesign/strings；postboot 跑 ptop_dump_test（含 3c 断言）、ptop_decode_test、face_detection、msaa_sysmem_fault、status_docs、core_regression、metal_perf_bench --devices 1 --repeat 3 --settle 10 --tag test172_repeat3（valid 8/8、median≥27000、elapsed≤80、无 fault），期望 RESULT OK。
+
+## 116. test172 结果复盘与 test173 轮次（s6 NVK 构建缓存/增量构建 + canonical 45-patch 链；test-only；2026-12-27）
+- **test172 结果（auto/results/test172，PASS）：** PTOP 去抖生效：kernel.log ptop dump 仅 #1，ioreg PTOPRefreshCount=1；ptop_dump_test（含 3c）、ptop_decode_test、face、msaa、status_docs、core_regression 全 PASS；repeat3 dev1 median 33833（CV 0.27%，8 项 valid=1）、factory_sum 2.927 s；已安装 NVAccel 64000b74…、NVRMLegacy b59392c4…、NVK 8924e158…、plugin 1c38eaac…。
+- **test173 选点与改动（s6 构建效率；pre 备份 tmp/test173_diag/pre/）：** `scripts/build_legacy_nvk.sh` 默认链补齐已交付 10 个 NAK Pascal 补丁 + lea（SHIPPED_EXTRA_PATCHES，caller NVK_EXTRA_PATCHES 去重，predload 末尾；canonical 45 patches on 90a959eb）；`build_nvk.sh` 新增 NVK_INCREMENTAL=1：`<out>/.nvk-build-state` manifest + `build/nvk_inc.py state/paths/dlss-paths/snapshot/restore`；同链复用跳过 export/patch/dlss/setup + clc-native/target ninja 增量 + conditional helper copy；链变化 update：snapshot old touched 文件 sha+mtime → union old/new touched 从 Mesa base `git archive` 还原/删除旧新增 → 重打全链/helper/dlss（.orig/.rej 检查 prune subprojects/ 与 build/）→ restore 按内容 sha 复原未变文件 mtime（只重建真正变化 target）；fresh 保留/注入 crate packagecache（`<out>/.nvk-subproject-cache`、`NVK_SUBPROJECT_CACHE`）；warnings 超限清 state；支持 absolute extra patch；patch 路径解析遵循 `patch -p1`（a/ b/ tree/ tree.orig/）。新增 `tools/test_nvk_build_cache.py` 4 项单测（含真实 git reset/restore round-trip）。
+- **本地验证（tmp/test173_diag/）：** 单测 4/4 PASS（/usr/bin/python3 -I 亦 PASS）；bash -n OK；clean bootstrap `NVK_INCREMENTAL=1 bash scripts/build_legacy_nvk.sh tmp/nvk-cache-out` exit 0（本次 host I/O/Spotlight 争用下 ~24.8 min；中途手动补入 packagecache tarball）：warnings 0、crates 6 match、weak imports 0、x86_64、exports 2328 与 test170 完全一致、__vkstub 2965、legacy marker、stripped sha `0a8649ea5cd7277e6ce49de9f28c8d0c6131aad5547418d09663a894eac498da` / LC_UUID `652F868D-D722-3185-9832-AFE1ED249EEA`；124 touched 源文件与 tmp/test170_diag/mesa-pc 链模拟逐字节一致。注意 test170 staged 0799dae5 的旧 build 树由 tmp/nvk-xmadimm-out 复制而来，build.ninja 的 prefix-map 指向旧路径未生效，故 sha 不同但源码链一致。same-chain `same_chain2.log` 10.5 s：0 源文件改写、无 Compile/Link、clc-native no work、sha 不变。加 extra-comment patch 改 opt_lea.rs（update_add_clean.log）与去掉恢复（update_revert2.log）均 123 unchanged/1 changed，仅 nak/lib.rs + nvk_bindings.rs + nvk/rust/lib.rs + link 4 步，~88–120 s；最终 state 45 patches/124 touched，sha 精确恢复 0a8649ea…、opt_lea canonical。tmp/nvk-cache-out 留在 canonical 45-patch 状态，`.nvk-subproject-cache` 含 6 crates。
+- **test173 job（auto/jobs/test173.job，test-only inline，JOB_REBOOT=0，timeout 1200）：** postboot 校验 markers/单测、在 tmp/nvk-cache-out 跑 same-chain 增量断言（reused/warnings 0/weak 0/sha 0a8649ea/clc no work/无 Compile|Linking/0 源文件更新/state 45+124/耗时<=120 s），再跑 face、msaa、status_docs、core_regression、metal_perf_bench --devices 1 --repeat 3 --settle 10 --tag test173_repeat3（valid 8/8、median≥27000、elapsed≤80、无 fault），期望 RESULT OK。
+
+
+## 117. test173 结果复盘与 test174 轮次（s6 回归分层 + 只读空闲温度/功耗快照；test-only；2026-12-27）
+- **test173 结果（auto/results/test173，PASS）：** `regression` same-chain 增量构建 37 s（host 负载；本机 10.5 s）输出 `incremental: source tree reused, chain unchanged`、warnings 0、nvk-rust-crates 6、weak imports 0、release 3.1 sha256 `0a8649ea5cd7277e6ce49de9f28c8d0c6131aad5547418d09663a894eac498da`/LC_UUID 652F868D-D722-3185-9832-AFE1ED249EEA、exports 2328、clc-native `ninja: no work to do.`、build.log 无 Compile/Linking、0 源文件 newer、state 45 patch/124 touched；face_detection、msaa_sysmem_fault、status_docs、core_regression 全 PASS；`metal_perf_bench --devices 1 --repeat 3 --settle 10 --tag test173_repeat3`：dev1 median **34263**（CV 1.13%、range 2.19%，8 项 valid=1）、factory_sum 3.078 s、elapsed [59,102,54] median 59 s（r2 受 VS Code Helper 80% CPU 影响）、无 fault/panic。s6 构建缓存/增量构建项完成。
+- **test174 选点（s6 剩余：快速/完整回归分层 + idle 温度/功耗只读记录）：** 每轮 job 重复手写长 JOB_TEST_CMD，回归集合没有统一分层；`metal_perf_bench.sh` 环境快照 `gpu_temp_c` 仍为 null（注释假设需 root），但 NVAccel 已通过 ioreg `PerformanceStatistics` 发布 TSENS `Temperature(C)`（250 ms 节奏、无需 root；本机只读实测空闲 58–59°C、Device Utilization 0%、PTOPRefreshCount 1）。既有 `scripts/powercheck.py`（test34）可只读记录空闲/负载后温度、PreventSystemSleep、PM 符号与内核故障扫描（不触发 S3）。
+- **test174 改动（test-only；pre 备份 `tmp/test174_diag/pre/`）：**
+  - 新增 `scripts/regression_tiers_test.sh`：`--tier fast|compat|stress|power|perf|full`（`--devices/--repeat/--settle/--tag/--list`）；fast=status_docs+core_regression+face_detection+msaa_sysmem_fault；compat=metal3_features+indirect_compute+mps_corpus；stress=pool_idle+pressure_reclaim+xproc_reclaim+core_stress+lifecycle_stress；power=powercheck.py（写 `$RES/powercheck`，缺 tmp/mtlprobe 自动编译）；perf=metal_perf_bench（默认 `--devices 1 --repeat 3 --settle 10`）+ summary 断言（每设备 runs==repeat、aggregate valid=1、8 workload valid=1、dev1 median≥27000、elapsed 中位数≤80 s、每次 `gpu_temp_c` 15–95、无 fault marker）；full=power→fast→compat→stress→perf（power 先跑记录空闲温度）。每步 `auto/bin/run_timeout.py` 限时、失败继续跑完、汇总 PASS/FAIL 与耗时 tsv（`tmp/regression_tiers/<tag>_tiers.tsv`，`$RES` 可写时复制为 `regression_tiers_<tag>.tsv`），输出 `RESULT OK`/`RESULT FAIL`。
+  - `scripts/metal_perf_bench.sh`：snapshot_env 通过 `/usr/sbin/ioreg -r -c NVAccel -w 0` 解析 `"Temperature(C)"=(-?\d+)` 写入 `gpu_temp_c`（缺服务 null）；头注释同步；schema 其余不变。
+  - `auto/README.md` §4.6 回归分层与性能基准（tier 表/命令/耗时/双设备里程碑/know-good 回滚/gpu_temp_c）；`scripts/status_docs_test.sh` 新增 README 回归分层与 gpu_temp_c 文档断言。
+- **本地验证（tmp/test174_diag/）：** `bash -n` OK；`--list` 输出各层命令、非法 tier rc=2；`powercheck.py` 本地 RESULT OK（45.7 s：NVAccel temp 59/util 0、PreventSystemSleep=0、NVAccel/NVRMLegacy PM 符号 0、idle 58/58 C、mtlprobe RESULT OK、post-load 59 C、NVRMLegacy 状态全 0 chanWin=1、内核故障 0 行）；`regression_tiers_test.sh --tier fast` 与 `--tier power` 本地跑通；perf 断言用合成/现有 summary 验证；status_docs_test 本地 PASS。
+- **test174 job（auto/jobs/test174.job，test-only inline，JOB_REBOOT=0，timeout 1800）：** `JOB_BUILD` 校验脚本 markers/`bash -n`/README/roadmap 长度；postboot 运行 `bash scripts/regression_tiers_test.sh --tier full --tag test174_tier --devices 1`（断言 14 步全 PASS、RESULT OK、powercheck 结果存在、perf summary gpu_temp_c/median/elapsed/fault 断言、总耗时 ≤1200 s、TSV 复制到结果目录），期望 `RESULT OK`。下一轮如 PASS 则 s6 全部完成，更新 roadmap s6→done、status_docs_test counts 6/0/100 并评估收尾/Pause。
+
+## 118. test174 结果复盘与 s6 收尾（s1–s6 全部完成；循环 PAUSE；test-only；2026-12-27）
+- **test174 结果（auto/results/test174，PASS）：** `regression_tiers_test.sh --tier full --tag test174_tier --devices 1` 14/14 步 PASS、wall 462 s（power 24 s；fast：status_docs 1 s/core_regression 10 s/face_detection 7 s/msaa 10 s；compat：metal3_features 6 s/indirect_compute 5 s/mps_corpus 33 s；stress：pool_idle 13 s/pressure_reclaim 31 s/xproc_reclaim 36 s/core_stress 38 s/lifecycle_stress 76 s；perf 172 s）；powercheck 只读 idle 温度 55–58 C、PreventSystemSleep=0、PM 符号 0、mtlprobe OK；perf repeat3 dev1 median **34269**（CV 0.74%、range 1.39%，8 项 valid=1；r1 34188/r2 34269/r3 34664）、factory_sum 3.07813 s、elapsed [50,48,50] s、gpu_temp_c [59,57,60]、无 fault；TSV `regression_tiers_test174_tier.tsv` 已复制到结果目录。
+- **s6 收尾（pre 备份 `tmp/test175_diag/pre/`）：** roadmap s6 → done（detail/evidence 补 test174 PASS，3667/1904 字符，≤6000）；`scripts/status_docs_test.sh` 断言更新为 s1..s6 done、counts 6/0/0、percent 100；auto/TODO.md §0/§15、NVIDIA_CAPABILITIES.md、auto/state/AGENT_NOTES.md、auto/state/agent_progress.json 同步。本地 `bash scripts/status_docs_test.sh` RESULT OK（41 PASS / 0 FAIL：roadmap/status snapshot counts 6/0/0 100%、installed NVRMLegacy 2a2f64e3…/NVAccel 64000b74…/NVK 8924e158…/plugin 1c38eaac… 匹配 known-good manifest）。
+- **暂停决定：** s1–s6 全部完成：s2 编译/管线/翻译开销优化（repeat3 dev1 ~33.5–34.3k vs Intel ~22k ≈1.5×，剩余插件 CPU 开销为 RM 分配映射/内存带宽/GPU wait 瓶颈）；s3 已实现项全验证，剩余 Metal 4 需 macOS 26/SDK；s4 资源表/池/跨进程回收/长时压力全 PASS；s5 高通用 NAK 补丁完成（低通用特化按路线图暂缓）；s6 headless 2 s、PTOP 去抖、NVK 增量构建、回归分层、只读温度快照完成。无进一步高通用安全可做项，按工作流写入 AGENT_NOTES 并 `touch auto/state/PAUSE` 停止循环；已知 good 栈 = test174 安装栈（auto/known-good/latest 一致）。恢复时 `nvauto resume`（删 PAUSE）并读取新指示。

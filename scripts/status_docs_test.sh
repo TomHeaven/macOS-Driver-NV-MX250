@@ -1,8 +1,9 @@
 #!/bin/bash
 # test97: docs / roadmap / status-panel / installed-artifact consistency regression.
 # Release-safe, test-only (no build/install/reboot, no TCC, no network, no sudo):
-#   1) auto/roadmap.json: valid JSON, 10 stages s1..s10, valid statuses, s9/s10 done (automated scope
-#      complete), concise non-duplicated detail/evidence (<= 6000 chars each, s9/s10 <= 2000 each).
+#   1) auto/roadmap.json: valid JSON, current optimization roadmap 6 stages s1..s6, valid statuses,
+#      s1..s6 done, excluded scope explicitly lists PowerPoint/HDMI and Settings
+#      App/real-app coverage out of scope, concise non-duplicated detail/evidence (<= 6000 chars each).
 #   2) auto/TODO.md: test97 section present; §2b/§2c marked resolved/closed; §4 leftovers carry the
 #      current dispositions (HDMI 45-slide pending hardware, Geekbench deferred per user, sleep/wake
 #      unsupported on legacy RM, display guard closed, status/docs sync); stale test40 objCount "待查"
@@ -11,7 +12,7 @@
 #      test91/93/96/97, image-pool, sleep and Geekbench dispositions present.
 #   4) auto/status_panel.html exists and loads status-data.js.
 #   5) status_snapshot.py --js tmp/status-data-check.js produces window.STATUS_DATA whose roadmap
-#      matches auto/roadmap.json (same stages/statuses/details/updated; counts done >= 9, percent >= 90).
+#      matches auto/roadmap.json (same stages/statuses/details/updated; counts total=6, done=6, in_progress=0, pending=0, percent=100).
 #   6) Installed NVRMLegacy / NVAccel / NVK / NVMTLDriver binaries match auto/known-good/latest manifest
 #      (when the current job staged a new NVRMLegacy, NVK or plugin build, the installed binary is
 #      matched against auto/staging/kexts/NVRMLegacy.sha256, auto/staging/nvmtl/libvulkan_nouveau.dylib
@@ -59,8 +60,8 @@ except Exception as e:
 
 stages = rm.get("stages") if isinstance(rm, dict) else []
 ids = [s.get("id") for s in stages if isinstance(s, dict)]
-if ids == ["s%d" % i for i in range(1, 11)]:
-    ok("roadmap stages are s1..s10 (10 stages)")
+if ids == ["s%d" % i for i in range(1, 7)]:
+    ok("roadmap stages are s1..s6 (6-stage optimization roadmap)")
 else:
     bad("roadmap stages unexpected: %r" % (ids,))
 valid_status = {"done", "in_progress", "pending"}
@@ -81,22 +82,39 @@ for sid, s in by.items():
         bad("stage %s evidence too long (%d > 6000)" % (sid, len(e)))
     if d == e and len(d) > 0:
         bad("stage %s detail identical to evidence" % sid)
-    if (sid in ("s9", "s10")) and (len(d) > 2000 or len(e) > 2000):
-        bad("stage %s detail/evidence not compacted (%d/%d > 2000)" % (sid, len(d), len(e)))
-    if (sid in ("s9", "s10")) and (d.count("test96 结果") > 1 or e.count("test96 结果") > 1):
-        bad("stage %s detail/evidence still has duplicated test96 log blocks" % sid)
 ok("roadmap detail/evidence lengths within bounds and not duplicated")
-if by.get("s9", {}).get("status") == "done" and by.get("s10", {}).get("status") == "done":
-    ok("roadmap s9 and s10 marked done")
+if by.get("s1", {}).get("status") == "done":
+    ok("roadmap s1 benchmark baseline marked done")
 else:
-    bad("roadmap s9/s10 status = %r/%r (expected done/done)" % (by.get("s9", {}).get("status"), by.get("s10", {}).get("status")))
-done_n = sum(1 for s in stages if s.get("status") == "done")
-if done_n >= 9:
-    ok("roadmap done stages = %d (%d/10 >= 9)" % (done_n, done_n))
+    bad("roadmap s1 status = %r (expected done)" % by.get("s1", {}).get("status"))
+if by.get("s2", {}).get("status") == "done" and "编译/管线/翻译开销" in (by.get("s2", {}).get("title") or ""):
+    ok("roadmap s2 generality-first compile/pipeline overhead marked done")
 else:
-    bad("roadmap done stages = %d (expected >= 9)" % done_n)
+    bad("roadmap s2 status/title = %r/%r (expected done compile/pipeline overhead)" % (by.get("s2", {}).get("status"), by.get("s2", {}).get("title")))
+if by.get("s3", {}).get("status") == "done" and "特性兼容性" in (by.get("s3", {}).get("title") or ""):
+    ok("roadmap s3 feature compatibility marked done")
+else:
+    bad("roadmap s3 status/title = %r/%r (expected done feature compatibility)" % (by.get("s3", {}).get("status"), by.get("s3", {}).get("title")))
+if by.get("s4", {}).get("status") == "done" and "资源管理" in (by.get("s4", {}).get("title") or ""):
+    ok("roadmap s4 resource management/stability marked done")
+else:
+    bad("roadmap s4 status/title = %r/%r (expected done resource management)" % (by.get("s4", {}).get("status"), by.get("s4", {}).get("title")))
+if by.get("s5", {}).get("status") == "done" and "剩余高通用" in (by.get("s5", {}).get("title") or ""):
+    ok("roadmap s5 remaining high-generality NAK/Translator codegen marked done")
+else:
+    bad("roadmap s5 status/title = %r/%r (expected done remaining high-generality NAK/Translator codegen)" % (by.get("s5", {}).get("status"), by.get("s5", {}).get("title")))
+if by.get("s6", {}).get("status") == "done" and "启动延迟" in (by.get("s6", {}).get("title") or ""):
+    ok("roadmap s6 startup latency/power/build efficiency marked done")
+else:
+    bad("roadmap s6 status/title = %r/%r (expected done startup latency)" % (by.get("s6", {}).get("status"), by.get("s6", {}).get("title")))
+excluded = rm.get("excluded") or []
+excluded_text = " ".join(str(x) for x in excluded) if isinstance(excluded, list) else str(excluded)
+if "PowerPoint/HDMI" in excluded_text and "设置 App" in excluded_text:
+    ok("roadmap explicitly excludes PowerPoint/HDMI and Settings App/real-app scope")
+else:
+    bad("roadmap excluded scope missing PowerPoint/HDMI or Settings App: %r" % (excluded,))
 upd = str(rm.get("updated") or "")
-if re.match(r"^\d{4}-\d{2}-\d{2}$", upd) and upd >= "2026-12-24":
+if re.match(r"^\d{4}-\d{2}-\d{2}$", upd) and upd >= "2026-12-26":
     ok("roadmap updated = %s" % upd)
 else:
     bad("roadmap updated unexpected: %r" % upd)
@@ -156,6 +174,22 @@ for label, okv in cap_checks:
     else:
         bad(label)
 
+# 3b) automation README regression tiers documentation
+readme = read("auto/README.md")
+tier_checks = [
+    ("README documents regression tiers runner",
+     "regression_tiers_test.sh" in readme and "--tier full" in readme),
+    ("README documents fast/full/power/perf tiers",
+     all(x in readme for x in ("| `fast` |", "| `full` |", "| `power` |", "| `perf` |"))),
+    ("README documents benchmark gpu_temp_c snapshot",
+     "gpu_temp_c" in readme and "Temperature(C)" in readme),
+]
+for label, okv in tier_checks:
+    if okv:
+        ok(label)
+    else:
+        bad(label)
+
 # 4) status panel html
 panel = read("auto/status_panel.html")
 if panel and "status-data.js" in panel and "stageGrid" in panel:
@@ -194,18 +228,18 @@ else:
     else:
         bad("status snapshot roadmap goal/updated mismatch")
     counts = srm.get("counts") or {}
-    if counts.get("total") == 10 and counts.get("done", 0) >= 9 and (srm.get("percent") or 0) >= 90:
-        ok("status snapshot roadmap counts/percent: %r percent=%r" % (counts, srm.get("percent")))
+    if counts.get("total") == 6 and counts.get("in_progress") == 0 and counts.get("pending") == 0 and counts.get("done") == 6 and srm.get("percent") == 100:
+        ok("status snapshot roadmap counts: %r percent=%r" % (counts, srm.get("percent")))
     else:
-        bad("status snapshot roadmap counts/percent unexpected: %r percent=%r" % (counts, srm.get("percent")))
+        bad("status snapshot roadmap counts unexpected: %r percent=%r" % (counts, srm.get("percent")))
     sstages = {s.get("id"): s for s in (srm.get("stages") or []) if isinstance(s, dict)}
     mismatch = []
-    for sid in ("s9", "s10"):
+    for sid in ("s%d" % i for i in range(1, 7)):
         a, b = by.get(sid, {}), sstages.get(sid, {})
         if a.get("status") != b.get("status") or a.get("detail") != b.get("detail") or a.get("evidence") != b.get("evidence"):
             mismatch.append(sid)
     if not mismatch:
-        ok("status snapshot s9/s10 status/detail/evidence match roadmap.json")
+        ok("status snapshot s1..s6 status/detail/evidence match roadmap.json")
     else:
         bad("status snapshot stages mismatch roadmap.json: %s" % ",".join(mismatch))
     if data.get("generated_at"):

@@ -2124,19 +2124,66 @@ mod b52_equiv_tests {
     }
 }
 
+/// The functions the native emitter keeps for a module: the entry, static initializers and everything reachable from
+/// them by direct call once the static-initializer function constants have folded (Emitter::new's own prune). None
+/// when the module does not parse or has no entry, leaving the retry on its whole-module path.
+fn reachable_function_names(san_ll: &str) -> Option<crate::fxhash::HashSet<String>> {
+    let stage = if san_ll.contains("!air.kernel =") { "kernel" }
+        else if san_ll.contains("!air.vertex =") { "vertex" }
+        else if san_ll.contains("!air.fragment =") { "fragment" }
+        else { return None };
+    let entry = crate::meta::entry_name(san_ll, stage)?;
+    let kern = if stage == "kernel" { crate::meta::parse_air_kernel_meta(san_ll) } else { None };
+    let mut ir = super::ir::LlModule::parse_with_stage_meta(san_ll, kern.as_ref(), Some(entry.as_str())).ok()?;
+    ir.inline_simple_static_initializers();
+    ir.fold_static_initializer_constants();
+    ir.prune_unreachable_function_bodies();
+    Some(ir.functions.iter().map(|function| function.name.trim_start_matches('@').to_string()).collect())
+}
+
+/// Drop internal function bodies that no retained function can reach after constant folding, keeping every other
+/// item (types, globals, declarations and metadata) and every non-internal definition. None when nothing is dropped.
+fn drop_unreachable_internal_functions(san_ll: &str, live: &crate::fxhash::HashSet<String>) -> Option<String> {
+    let items = parse_items(san_ll)?;
+    let mut changed = false;
+    let mut kept = Vec::with_capacity(items.len());
+    for item in items {
+        if let Item::Func(function) = &item {
+            if let Some(sig) = parse_def_header(&function.header) {
+                if sig.internal && !live.contains(sig.name.trim_start_matches('@')) {
+                    changed = true;
+                    continue;
+                }
+            }
+        }
+        kept.push(item);
+    }
+    changed.then(|| render(&kept, san_ll.ends_with('\n')))
+}
+
 /// Inline every internal call, then forward pointer fields of local objects: a field of an `alloca` written once in the
 /// entry block with a pointer and only read afterwards has each read replaced by that pointer. This is what an optimizer's
 /// scalar replacement does, and what lets the address of a sampler in an argument buffer (Blender stores one per texture in
 /// its MTLShaderFragmentImpl object and reads it in `main`) reach the sample call as the buffer address it is. None when
 /// nothing changes. Only used to retry a module that failed as written.
 pub(crate) fn inline_and_forward_object_fields(san_ll: &str) -> Option<String> {
-    let inlined = try_inline(san_ll, None).unwrap_or_else(|| san_ll.to_string());
+    // A linked module can carry a hundred-plus internal template instantiations selected by function constants, of
+    // which only the folded-live ones are ever emitted. Inlining and field forwarding run on raw text before those
+    // constants fold, so without this prune they inline every dead template into the entry and their whole-body
+    // scans are quadratic: a retry that should take a second took minutes on MPSNDArray's matrix-multiply module.
+    // The live set is the one the emitter keeps (entry, static initializers and their direct-call closure after
+    // constant folding); the dead branches that call the dropped internal functions are folded away by the second
+    // translation exactly as they were by the first.
+    let live = reachable_function_names(san_ll);
+    let pruned = live.as_ref().and_then(|live| drop_unreachable_internal_functions(san_ll, live));
+    let source = pruned.as_deref().unwrap_or(san_ll);
+    let inlined = try_inline(source, None).unwrap_or_else(|| source.to_string());
     let mut items = parse_items(&inlined)?;
     let named_types = inlined.lines().filter_map(|line| {
         let (name, definition) = line.split_once(" = type ")?;
         Some((name.to_string(), super::parse::parse_type(definition).ok()?))
     }).collect::<HashMap<_, _>>();
-    let mut changed = inlined != san_ll;
+    let mut changed = inlined != source;
     for item in &mut items {
         let Item::Func(f) = item else { continue };
         // a second round sees the objects the first one emptied of readers (the texture env) as write-only (#419)
@@ -2329,6 +2376,23 @@ fn fold_single_value_phis_in(f: &mut FuncBlock) -> bool {
         }
         if map.is_empty() {
             break;
+        }
+        // Resolve chains (`a = phi [ b ]`, `b = phi [ c ]`) in the same pass: one rename cannot rescan its own output,
+        // and all of the chain's phis are dropped together below.
+        for name in map.keys().cloned().collect::<Vec<_>>() {
+            let mut value = map[&name].clone();
+            let mut steps = 0usize;
+            while let Some(next) = map.get(&value).cloned() {
+                if next == value {
+                    break;
+                }
+                value = next;
+                steps += 1;
+                if steps > 16 {
+                    break;
+                }
+            }
+            map.insert(name, value);
         }
         let empty = HashMap::default();
         let body = std::mem::take(&mut f.body);

@@ -323,6 +323,22 @@ impl Emitter {
             self.emit_bda_address_from_field(result_name, pointer, instructions)?;
             return Ok(true);
         }
+        // A generic pointer field of a struct that lives in Function memory is a 64-bit device address
+        // under the PhysicalStorageBuffer model (the field's storage type is the address type). When the
+        // field was not stored in this function - the function only received a pointer to a caller-built
+        // struct, as helpers emitted before inlining do - the address is read from the field at run time.
+        // Without this the load became an unmodeled byte pointer placeholder: the caller's store marker
+        // was later materialized to the real address, but this load stayed a placeholder, so every
+        // device access through it reached address 0 (MPSGraph's ndArrayFFTRadix16 faulted at VA 0).
+        if self.bda_device_pointers
+            && matches!(result_ty, LlType::Ptr(0))
+            && matches!(pointee, LlType::Int(64) | LlType::Ptr(0))
+            && !self.local_pointer_fields.contains_key(&key)
+        {
+            let pointer = self.value_id_in(&ptr.value, &ptr.ty, instructions)?;
+            self.emit_bda_address_from_field(result_name, pointer, instructions)?;
+            return Ok(true);
+        }
         self.emit_pointer_from_local_field_key(result_name, result, result_ty, &key, instructions)?;
         Ok(true)
     }

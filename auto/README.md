@@ -7,7 +7,7 @@
 - 重启时 OpenCore 默认从 U 盘 EFI 启动；
 - 运行一次本目录的 root helper 安装脚本（见下）。
 
-内部磁盘 EFI 从未被修改；自动化只会通过受限 helper 操作：
+说明（2026-12-26）：内部磁盘 EFI 已由用户要求手动替换为 U 盘 EFI 的 OpenCore-Mod 1.0.7 多系统配置（保留 Windows/Deepin 与 EnableForAll=false）；**自动化脚本仍不得修改内部 EFI**，只在 job 明确设置 `JOB_SYNC_USB_EFI=1` 时经受限 helper 同步 USB EFI（`/Volumes/EFI`，先备份 config）。自动化只通过受限 helper 操作：
 - `/Library/Extensions/{NVRMLegacy,NVAccel,NVDAStartupWeb,NVDAResmanWeb,NVDAGP100HalWeb,NVDAGM100HalWeb}.kext`
 - `/Library/KernelCollections/AuxiliaryKernelExtensions.kc`
 - `/Library/GPUBundles/{NVMTLDriver.bundle,nvmtl/,nvmtl-allow.txt}`
@@ -169,13 +169,30 @@ open ~/sys/Nvidia驱动/auto/status_panel.html
 - 布局（2026-12-22 重设计）：顶部状态行 + 一行低对比度元信息（helper / Wi-Fi / NVAccel headless / 待重启 / 测试阶段）；首屏 4 张主卡——**当前测试**、**已执行时间**（总耗时/测试阶段/Claude 进程）、**自动化剩余重启**（剩余次数 + 进度条 + 已用轮数）、**后台 Claude**（运行中/空闲）；下一行左侧 **当前问题**（一句话阻塞摘要 + 折叠的 nvk-reason/RM/内核细节）、右侧 **下一步计划**（含待执行 job）；随后三个默认折叠区：**开发目标与完整路线图**（摘要行显示当前阶段与总进度，展开看完整目标 + 8 阶段卡片）、**测试历史**（摘要行显示最近 3 次结果）、**运行详情与日志**（当前 job 说明、Claude 进程详情、待执行队列、AGENT_NOTES.md、LaunchAgent 日志）。折叠状态保存在 localStorage。
 - 刷新频率：页面每 **30 秒** 自动刷新一次 `status-data.js`（右上角“立即刷新”可手动重载）；数据由 LaunchAgent `com.tomheaven.nvauto.status` 运行 `auto/bin/status_watch.sh` 每 30 秒调用 `auto/bin/status_snapshot.py` 生成 `auto/status-data.js`（不含 Wi-Fi 密码等敏感信息；wifi.env 不会被面板读取展示）。
 - 数据源：`auto/state/*`、`auto/results/*`、`auto/jobs/pending/*`、`auto/roadmap.json`、`ps`（定位 `claude -p --dangerously-skip-permissions` 进程）、`auto/logs/launchagent.out.log`。
-- 路线图：`auto/roadmap.json`（可编辑）包含开发目标和 8 个阶段（`status`: done / in_progress / pending，`detail`/`evidence`），面板顶部展示目标、总进度条、当前阶段与每个阶段状态；当前阶段会附加实时信息（当前 test、自动测试/Claude 状态、最近结果）。无人值守 Claude 的提示词要求每轮同步更新路由图证据与状态。
+- 路线图：`auto/roadmap.json`（可编辑）包含当前开发目标和 6 个优化阶段（`status`: done / in_progress / pending，`detail`/`evidence`；当前 2026-12-26 路线图为 s1–s6，已移出 PowerPoint/HDMI 剩余优化与设置 App/真实应用覆盖），面板顶部展示目标、总进度条、当前阶段与每个阶段状态；当前阶段会附加实时信息（当前 test、自动测试/Claude 状态、最近结果）。无人值守 Claude 的提示词要求每轮同步更新路由图证据与状态。
 - 停止/更新面板：可在“立即刷新”前手动运行 `python3 auto/bin/status_snapshot.py`；取消自动化（`auto/disable_auto.sh`）会同时卸载状态 LaunchAgent 并删除其 plist；保留 HTML 文件与 `status-data.js` 最近快照可离线查看。
 - 状态判定细节：
   - 测试进行中（`state/phase` 为 `post`/`inline` 且结果目录尚无 `summary.json`）时，“当前问题”显示“测试进行中”而不是误报失败，“下一步计划”显示当前自动测试阶段；历史表中对应 test 显示“进行中”；
   - 当前问题优先级：`nvmtl-probe.log` 的 `nvk-reason:` → 内核日志里 NVAccel/NVRMLegacy 失败行（如 `headless check ... MetalPluginName stays withheld`）→ mtlprobe 的 `FAIL/RESULT FAIL`；`debug.nvaccel_headless=0` 会额外提示；
   - 顶部状态胶囊显示自动化是否暂停、helper、Wi-Fi 上次 SSID、`debug.nvaccel_headless`、待重启 job、测试是否进行中；
   - 当前任务耗时从 `results/<id>/preboot.txt` 的 started 计算；测试阶段耗时单独显示；Claude 进程时间/PID/CPU 来自 `ps`。
+
+---
+
+### 4.6 回归分层与性能基准
+
+`scripts/regression_tiers_test.sh` 把回归套件分成可组合的层级（每步经 `auto/bin/run_timeout.py` 限时，汇总 PASS/FAIL 与耗时并输出 `RESULT OK`/`RESULT FAIL`；步骤汇总 tsv 写到 `tmp/regression_tiers/` 并复制到 `$RES/`）：
+
+| tier | 内容 | 约耗时 |
+|---|---|---|
+| `fast` | `status_docs` 文档/面板/known-good 一致性 + `core_regression`（会话安全探针/表泄漏）+ `face_detection`（valid=1）+ `msaa_sysmem_fault` | ~1 min |
+| `compat` | `metal3_features`（binary archive/dynamic library/visible function）+ `indirect_compute` + `mps_corpus`（42 例） | ~1 min |
+| `stress` | `pool_idle` + `pressure_reclaim` + `xproc_reclaim` + `core_stress` + `lifecycle_stress`（并发/异常退出） | ~2–3 min |
+| `power` | `powercheck.py` 只读空闲/负载后 GPU 温度（NVAccel TSENS `Temperature(C)`，无需 root）+ PreventSystemSleep/PM 钩子/内核故障快照（不触发 S3） | ~45 s |
+| `perf` | `metal_perf_bench --devices 1 --repeat 3 --settle 10` + 断言 8 项 valid=1、median≥27000、elapsed 中位数≤80 s、`gpu_temp_c` 15–95°C、无 fault | ~3–6 min |
+| `full` | `power` + `fast` + `compat` + `stress` + `perf`（power 先跑以在负载测试前记录真实空闲温度） | ~8–10 min |
+
+常规每轮：`bash scripts/regression_tiers_test.sh --tier fast` 与 `--tier perf`（或 `--tier full` 做里程碑回归）；双设备里程碑用 `--tier full --devices 1,0`（结论看 repeat3 中位数/方差，不看单次噪声）。`--list` 打印各层命令；`metal_perf_bench.sh` 的每次运行环境快照现在还会记录 NVAccel 发布的 GPU 温度 `gpu_temp_c`（`ioreg` 可读，无需 root）。known-good 回滚仍通过 `sudo -n /usr/local/sbin/nvauto-root rollback-known-good`。
 
 ---
 

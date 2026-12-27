@@ -249,7 +249,7 @@
     *va_out = &va->base;
  
     return VK_SUCCESS;
-@@ -234,16 +393,128 @@
+@@ -234,16 +393,132 @@
  static void
  nvkmd_nvrm_va_free(struct nvkmd_va *_va)
  {
@@ -376,8 +376,12 @@
 +   /* res3: RM unmaps by the mapping's ABSOLUTE GPU VA (WAS the relative va_offset_B, which named no mapping). */
 +   NV_STATUS nvRes = nvRmApiUnmapMemoryDma(rm, pdev->hDevice, va->hMemoryVirt, va->hMemoryPhys, 0,
 +                                           va->base.addr + va_offset_B);
-+   if (nvRes == NV_OK)
++   if (nvRes == NV_OK && !va->multi_bind)
 +      nvkmd_nvrm_va_clear_binding(va);
++   /* A multi-bind VA (sparse image/buffer, or a contiguous arena) holds several mappings over one memory.
++    * The RM validates the memory handle on every UnmapMemoryDma: clearing hMemoryPhys after the first range
++    * made the second range of a sparse unbind fail with NV_ERR_INVALID_OBJECT_HANDLE (0x33) and marked the
++    * queue lost. Keep the handle until the VA is freed, the device is dropped, or forget_mem clears it. */
 +   return nvRes;
  }
  

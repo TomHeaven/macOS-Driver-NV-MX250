@@ -1,0 +1,127 @@
+JOB_ID="test165"
+JOB_MODE="custom"
+JOB_BUILD='set -e
+S=src/nullmoth-nvidia-macos-driver/plugin/nvmtl_vk.c
+grep -qF "static size_t bpark_drain_private(uint32_t *n_out)" "$S"
+grep -qF "static size_t nvmtl_vk_reclaim_parked_vram(size_t want, const char *what, uint32_t *park_n_out)" "$S"
+grep -qF "NVMTL_NO_PRESSURE_RECLAIM" "$S"
+grep -qF "vk: pressure reclaim: freed %llu MB (%zu MB parked empty pool blocks, %u parked Private buffers) for a %zu-byte %s" "$S"
+grep -qF "vk: pressure reclaim: %zu-byte sparse private buffer retried into VRAM after freeing parked cache (%llu MB freed, %u parked buffers)" "$S"
+grep -qF "vk: pressure reclaim: %zu-byte private buffer retried into VRAM after freeing parked cache (%llu MB freed, %u parked buffers)" "$S"
+grep -qF "vk: pressure reclaim: %zu-byte sparse private buffer still refused after freeing parked cache (%llu MB, %d) - falling back to system memory" "$S"
+grep -qF "vk: pressure reclaim: %zu-byte private buffer still refused after freeing parked cache (%llu MB, %d) - falling back to system memory" "$S"
+grep -qF "vk: reclaimed %llu MB from parked empty pool blocks and %u parked Private buffers for a %llu MB %s image -> %s" "$S"
+grep -qF "nvmtl_vk_reclaim_parked_vram(size, \"sparse private buffer\", &pn)" "$S"
+grep -qF "nvmtl_vk_reclaim_parked_vram(size, \"private buffer\", &pn)" "$S"
+[ "$(grep -cF "nvmtl_vk_reclaim_parked_vram(" "$S")" = 4 ]
+grep -qF "bpark_drain_private(&park_n)" "$S"
+P=scripts/pressure_reclaim_probe.m
+grep -qF "FILL_READY" "$P"
+grep -qF "PARKED" "$P"
+grep -qF "RESULT OK" "$P"
+grep -qF "MTLResourceStorageModePrivate" "$P"
+T=scripts/pressure_reclaim_test.sh
+grep -qF "pressure_reclaim_inflight" "$T"
+grep -qF "NVMTL_NO_PRESSURE_RECLAIM=1" "$T"
+grep -qF "retried into VRAM after freeing parked cache" "$T"
+grep -qF "newBufferWithLength:524288 private: VRAM refused" "$T"
+grep -qF "RESULT OK" "$T"
+bash -n "$T"
+/usr/bin/python3 -c "import json
+r=json.load(open(\"auto/roadmap.json\",encoding=\"utf-8\"))
+st={s[\"id\"]:s for s in r[\"stages\"]}
+assert st[\"s3\"][\"status\"]==\"done\" and st[\"s4\"][\"status\"]==\"in_progress\"
+assert st[\"s5\"][\"status\"]==\"pending\" and st[\"s6\"][\"status\"]==\"pending\"
+assert \"test165\" in st[\"s4\"][\"detail\"]
+for k in (\"s4\",):
+    assert len(st[k][\"detail\"])<=6000 and len(st[k][\"evidence\"])<=6000, (k,len(st[k][\"detail\"]),len(st[k][\"evidence\"]))
+print(\"roadmap s4 test165 lengths ok\")"
+STAGE="$STAGE" bash scripts/build_nvmtl_plugin_auto.sh
+B="$STAGE/plugin/NVMTLDriver.bundle"
+MB="$B/Contents/MacOS/NVMTLDriver"
+X="$B/Contents/MacOS/libnvmtl_translate.dylib"
+codesign --verify --deep --strict "$B"
+[ "$(lipo -archs "$MB")" = "x86_64" ] && [ "$(lipo -archs "$X")" = "x86_64" ]
+echo "8ae6d23c56014154ee66e2a305ec2b111b397bf9b54586883ab7f40de5dd317b  $MB" | shasum -a 256 -c -
+echo "68a1b8dc7e03e4e0fcce48ac7f230af658251ae4e1db98968bb4a2e44edef7a7  $X" | shasum -a 256 -c -
+T2="$ROOT/tmp/test165_build_strings.txt"
+strings -a "$MB" > "$T2"
+grep -q "NVMTL_FLAVOR=release" "$T2"
+! grep -q "NVMTL_FLAVOR=dev" "$T2"
+grep -q "Microsoft PowerPoint" "$T2"
+grep -qF "vk: pressure reclaim: freed %llu MB" "$T2"
+grep -qF "vk: pressure reclaim: %zu-byte sparse private buffer retried into VRAM" "$T2"
+grep -qF "vk: pressure reclaim: %zu-byte private buffer retried into VRAM" "$T2"
+grep -qF "NVMTL_NO_PRESSURE_RECLAIM" "$T2"
+grep -qF "vk: empty pool blocks stay parked up to their kind'"'"'s cap" "$T2"
+grep -qF "vk: pool idle reaper: freed %u parked empty blocks" "$T2"
+! grep -q "nvmtl-dump-request" "$T2" && ! grep -q "nvmtl-trace-request" "$T2" && ! grep -q "nvmtl-noseed" "$T2"
+[ ! -s "$ROOT/tmp/nvmtl-build/out/build.err" ]
+ls -l "$MB" "$X"
+shasum -a 256 "$MB" "$X"
+cat "$STAGE/plugin/NVMTLDriver.sha256"'
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=1
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=1
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0
+bash scripts/pressure_reclaim_test.sh || rc=1
+bash scripts/pool_idle_test.sh || rc=1
+bash scripts/core_stress_test.sh || rc=1
+bash scripts/face_detection_test.sh || rc=1
+bash scripts/msaa_sysmem_fault_test.sh || rc=1
+bash scripts/metal3_features_test.sh || rc=1
+t0=$(date +%s)
+bash scripts/mps_corpus_test.sh || rc=1
+t1=$(date +%s)
+dt=$((t1 - t0))
+echo "mps_corpus_test seconds=$dt"
+[ "$dt" -le 360 ] || { echo "FAIL: mps_corpus_test too slow ($dt s)"; rc=1; }
+bash scripts/core_regression_test.sh || rc=1
+bash scripts/status_docs_test.sh || rc=1
+bash scripts/metal_perf_bench.sh --devices 1,0 --repeat 3 --settle 10 --tag test165_repeat3 || rc=1
+/usr/bin/python3 -c "import json,sys,statistics
+d=json.load(open(sys.argv[1])); a=d[\"aggregate\"]
+assert len(d[\"runs\"][\"1\"])==3 and len(d[\"runs\"][\"0\"])==3, {k:len(v) for k,v in d[\"runs\"].items()}
+assert a[\"1\"][\"valid\"]==1 and a[\"0\"][\"valid\"]==1
+assert len(a[\"1\"][\"workloads\"])==8 and all(w[\"valid\"]==1 for w in a[\"1\"][\"workloads\"])
+assert len(a[\"0\"][\"workloads\"])==8 and all(w[\"valid\"]==1 for w in a[\"0\"][\"workloads\"])
+assert a[\"1\"][\"score\"]>=27000, a[\"1\"][\"score\"]
+e1=[float(r[\"elapsed_s\"]) for r in d[\"runs\"][\"1\"]]; e0=[float(r[\"elapsed_s\"]) for r in d[\"runs\"][\"0\"]]
+assert statistics.median(e1)<=80.0, e1
+assert statistics.median(e1)<=statistics.median(e0)+9.0, (e1,e0)
+print(\"repeat3 nvmtl median=%d intel median=%d ratio=%.3fx factory_sum nvmtl=%.3f intel=%.3f elapsed dev1=%s dev0=%s\" % (a[\"1\"][\"score\"], a[\"0\"][\"score\"], a[\"1\"][\"score\"]/float(a[\"0\"][\"score\"]), a[\"1\"][\"factory_sum\"][\"median\"], a[\"0\"][\"factory_sum\"][\"median\"], e1, e0))" tmp/metal_perf_bench/test165_repeat3_summary.json || rc=1
+for r in 1 2 3; do
+  L=tmp/metal_perf_bench/test165_repeat3_r${r}_dev1.err
+  [ -f "$L" ] || { echo "FAIL: missing $L"; rc=1; continue; }
+  grep -q "nvrm: wait backoff yield-polls the fence for a short wait, then usleep(200) (NVRM_WAIT_SPIN_MS=100)" "$L" || { echo "FAIL: $L missing yield-poll wait marker"; rc=1; }
+  if grep -q "NVRM_WAIT_SPIN_MS=0" "$L"; then echo "FAIL: $L used spin0 control"; rc=1; fi
+  N=tmp/metal_perf_bench/test165_repeat3_r${r}_dev1.nvmtl.log
+  [ -f "$N" ] || { echo "FAIL: missing $N"; rc=1; continue; }
+  grep -q "compute pipeline cache: ON (NVMTL_CPIPE_CACHE=unset)" "$N" || { echo "FAIL: $N missing compute pipeline cache ON marker"; rc=1; }
+  grep -Eq "compute pipeline cache: (64|128|256|512) hits" "$N" || { echo "FAIL: $N missing compute pipeline cache hit line"; rc=1; }
+  grep -q "BINDLESS heap ready - set 2, 16384 sampled images" "$N" || { echo "FAIL: $N missing 16384-slot bindless heap marker"; rc=1; }
+  if grep -aq "BINDLESS heap FULL\|resid: NO SLOT" "$N"; then echo "FAIL: $N reports heap FULL or NO SLOT"; rc=1; fi
+  nkeys=$(grep -a -c "pipeline key: kernel" "$N" || true)
+  [ "$nkeys" -le 96 ] || { echo "FAIL: $N logged $nkeys pipeline key lines"; rc=1; }
+  grep -q "vk: async texture upload ON (NVMTL_ASYNC_TEX_UPLOAD=unset)" "$N" || { echo "FAIL: $N missing async texture upload ON marker"; rc=1; }
+  grep -q "texture upload staging pool: reused a" "$N" || { echo "FAIL: $N missing staging pool reuse line"; rc=1; }
+  grep -q "copy: parallel host copy ON (NVMTL_PAR_COPY=unset)" "$N" || { echo "FAIL: $N missing parallel host copy ON marker"; rc=1; }
+done
+if grep -aE "VK_ERROR_DEVICE_LOST|device lost|channel FAULTED|MMU fault|fault context|panicked at" tmp/core_stress_test/*.log tmp/core_stress_test/*.err tmp/pool_idle_test/*.log tmp/pool_idle_test/*.err tmp/pressure_reclaim_test/*/main.log tmp/pressure_reclaim_test/*/main.err tmp/pressure_reclaim_test/*/fill.log tmp/pressure_reclaim_test/*/fill.err tmp/metal_perf_bench/test165_repeat3_*.log tmp/metal_perf_bench/test165_repeat3_*.err tmp/mps_corpus_test/*.log tmp/mps_corpus_test/*.err tmp/metal3_features_test/*.log tmp/metal3_features_test/*.err tmp/face_detection_test/nvmtl.log tmp/face_detection_test/err.txt tmp/test100_diag/*.nvmtl.log tmp/test100_diag/*.err > tmp/test165_faults.txt 2>/dev/null; then
+  echo "FAIL: driver loss/fault in test logs"; head -5 tmp/test165_faults.txt; rc=1
+fi
+if [ "$rc" = 0 ]; then echo "RESULT OK"; else echo "RESULT FAIL"; fi
+exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_TEST_TIMEOUT=1800
+JOB_ACTION="agent"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=2
+JOB_ENSURE_WIFI=1
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_NOTES='test165 s4 resource management/stability third change: VRAM-pressure reclaim of parked cache for Private buffers (NVMTLDriver plugin). Before: a Private buffer allocation refused by the soft VRAM gate or the RM went straight to system memory (res3 stable-address sparse buffers silently got a system-memory sparse backing; plain private buffers were handed to the caller for a Shared system-memory placement); parked empty image/MSAA/large-image/private pool blocks and parked device-local Private buffers in the buffer park were left alone (the plain path drained the park but never retried, and the image path never drained the park). Now: nvmtl_vk_reclaim_parked_vram(want, what, &park_n) frees parked empty pool blocks (nvmtl_pool_trim_empty) plus parked device-local Private buffers (bpark_drain_private now returning bytes/count), marks the budget stale and logs "vk: pressure reclaim: freed %llu MB (%zu MB parked empty pool blocks, %u parked Private buffers) for a %zu-byte %s"; res3 and plain private buffer creation retry the device-local allocation once after the reclaim and stay in VRAM ("vk: pressure reclaim: %zu-byte {sparse private buffer|private buffer} retried into VRAM after freeing parked cache (%llu MB freed, %u parked buffers)"); nvmtl_vk_alloc_image_mem uses the same reclaim and logs "vk: reclaimed %llu MB from parked empty pool blocks and %u parked Private buffers for a %llu MB %s image -> %s"; NVMTL_NO_PRESSURE_RECLAIM=1 disables the reclaim (A/B control); helper never holds pool/park locks. New scripts/pressure_reclaim_probe.m (fill: descending 512 MiB..64 KiB private textures until refused, holds them; main: parks a 32 MiB large-image pool block + 3 MiB private MTLBuffer, waits for holdfile, then creates a 2 MiB sparse or 512 KiB plain private MTLBuffer under VRAM pressure and blits into it) + scripts/pressure_reclaim_test.sh (4 cases: reclaim_sparse / reclaim_plain assert >=32 MB pool blocks + >=1 parked buffer reclaimed, retry into VRAM, no REFUSED VRAM/sysmem-placement marker; control_sparse / control_plain with NVMTL_NO_PRESSURE_RECLAIM=1 assert no reclaim lines and the old system-memory fallback markers; every case checks the parked block/buffer, fill reaching the VRAM wall, blit status=4, no fault/panic/leftover process, auto/state/pressure_reclaim_inflight marker). test164 PASS (auto/results/test164): pool_idle_test reap/control/default RESULT OK (reaper started, freed 1 parked empty block 32 MB, control 1 block reused, default 30 s no early free); core_stress_test RESULT OK; face_detection 14501 valid=1; msaa_sysmem_fault/metal3_features/mps_corpus 42/42/core_regression/status_docs PASS; repeat3 dev1 median 34118 (8/8 valid=1) vs Intel 22245=1.534x, factory_sum 2.993 vs 2.680 s, elapsed 50/49/50 vs 47/49/48, no fault; installed NVRMLegacy 2a2f64e3.../NVAccel a5126eb5.../NVK d87ffbac.../plugin 25217a4c.../translator 68a1b8dc.... Changes: src/nullmoth-nvidia-macos-driver/plugin/nvmtl_vk.c (backup tmp/test165_diag/pre/nvmtl_vk.c.pre); scripts/pressure_reclaim_probe.m new; scripts/pressure_reclaim_test.sh new; docs auto/roadmap.json s4/auto/TODO.md §0+§107/NVIDIA_CAPABILITIES.md/AGENT_NOTES/agent_progress.json. Local: staged bundle built twice byte-identical main 8ae6d23c56014154ee66e2a305ec2b111b397bf9b54586883ab7f40de5dd317b (raw bbc5da4c...), translator 68a1b8dc... unchanged; codesign deep strict, x86_64, release/PowerPoint markers, build.err empty; old-plugin (test164 stack) dry-run of pressure_reclaim_test (tmp/test165_diag/pressure_reclaim_pre.out): only new marker and reclaim assertions fail as expected, all 4 cases reach PARKED/FILL_READY/target blit status=4, controls show old REFUSED VRAM / newBufferWithLength:524288 private: VRAM refused markers, no fault. JOB_PLUGIN=1 + JOB_REBOOT=1. Postboot expectations: pressure_reclaim_test RESULT OK (reclaim_sparse + reclaim_plain freed >=32 MB pool + >=1 parked buffer and retried into VRAM; control_sparse + control_plain no reclaim and old fallback markers; no fault/panic); pool_idle_test RESULT OK; core_stress_test RESULT OK; face_detection valid=1; msaa_sysmem_fault/metal3_features/mps_corpus 42/42<=360s/core_regression/status_docs PASS; repeat3 dev1,0 markers/valid=8/8/median>=27000/elapsed<=80 and <=dev0+9s/no faults; output RESULT OK.'
