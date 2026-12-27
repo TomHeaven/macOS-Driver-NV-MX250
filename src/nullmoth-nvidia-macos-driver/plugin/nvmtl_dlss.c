@@ -32,7 +32,7 @@ void nvlog(const char *fmt, ...);
 void nvlog_every(const char *fmt, ...);
 void nvmtl_heaps_dump(FILE *f, void (*emit)(void *, const char *));   /* NVMTLObjects.m */
 void nvmtl_heap_lazy_census(const char *why);                          /* NVMTLObjects.m */
-static void dlss_heap_line(void *c, const char *l) { (void)c; nvlog_every("dlss: at FG out-of-memory, %s", l); }
+static void dlss_heap_line(void *c, const char *l) { (void)c; NVLOG_PERIODIC("dlss: at FG out-of-memory, %s", l); }
 
 /* The core and the runtime it loads execute on the calling thread. Their C library shims may reset the floating-point
  * environment (fesetenv), change the thread's locale, or change the signal mask; a caller that tracks those (a
@@ -112,14 +112,14 @@ int nvmtl_dlss_wanted(void)
     static int cached = -1;
     if (cached < 0) {
         const char *e = getenv("NVMTL_DLSS"); char core[512];
-        if (e && !strcmp(e, "0")) { cached = 0; nvlog("dlss: off (NVMTL_DLSS=0)"); }
+        if (e && !strcmp(e, "0")) { cached = 0; NVLOG("dlss: off (NVMTL_DLSS=0)"); }
         /* The desktop compositor never upscales; keep its Vulkan device exactly as before (no NVX extensions, no extra
          * features), so the DLSS files being installed can never change what WindowServer runs. */
         else if (!strcmp(getprogname(), "WindowServer")) cached = 0;
         else if (!is_dir(NVMTL_DLSS_SNIPPET_DIR) || find_core(core, sizeof core)) {
             cached = 0;
-            if (e && !strcmp(e, "1")) nvlog("dlss: NVMTL_DLSS=1 but the files are not installed under %s", NVMTL_DLSS_ROOT);
-        } else { cached = 1; nvlog("dlss: files found under %s", NVMTL_DLSS_ROOT); }
+            if (e && !strcmp(e, "1")) NVLOG("dlss: NVMTL_DLSS=1 but the files are not installed under %s", NVMTL_DLSS_ROOT);
+        } else { cached = 1; NVLOG("dlss: files found under %s", NVMTL_DLSS_ROOT); }
     }
     return cached;
 }
@@ -171,7 +171,7 @@ static void tr(const char *fmt, ...)
         snprintf(path, sizeof path, "%s/dlss-trace.txt", t && *t ? t : "/tmp");
         /* never through a link: without TMPDIR this is a fixed name in a folder every user can write */
         { const int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600); g_trf = fd < 0 ? NULL : fdopen(fd, "a"); if (fd >= 0 && !g_trf) close(fd); }
-        if (g_trf) { setvbuf(g_trf, NULL, _IOLBF, 0); nvlog("dlss: trace file %s", path); }
+        if (g_trf) { setvbuf(g_trf, NULL, _IOLBF, 0); NVLOG("dlss: trace file %s", path); }
     }
     if (g_trf) { va_list ap; va_start(ap, fmt); vfprintf(g_trf, fmt, ap); va_end(ap); fputc('\n', g_trf); }
     pthread_mutex_unlock(&g_trf_mu);
@@ -271,12 +271,12 @@ static void VKAPI_CALL w_launch(VkCommandBuffer cb, const VkCuLaunchInfoNVX *li)
 
 /* A name the Vulkan driver does not provide comes back NULL and the core calls through it; log each one. */
 static PFN_vkVoidFunction VKAPI_CALL log_gipa(VkInstance i, const char *n)
-{ PFN_vkVoidFunction f = g_gipa(i, n); if (!f) nvlog("dlss: vulkan instance-level %s is missing", n); return f; }
+{ PFN_vkVoidFunction f = g_gipa(i, n); if (!f) NVLOG_ERROR("dlss: vulkan instance-level %s is missing", n); return f; }
 static PFN_vkVoidFunction trace_wrap(const char *n, PFN_vkVoidFunction f);
 static PFN_vkVoidFunction VKAPI_CALL log_gdpa(VkDevice d, const char *n)
 {
     PFN_vkVoidFunction f = g_gdpa(d, n);
-    if (!f) { nvlog("dlss: vulkan device-level %s is missing", n); return f; }
+    if (!f) { NVLOG_ERROR("dlss: vulkan device-level %s is missing", n); return f; }
     return trace_wrap(n, f);
 }
 /* the core can also take these names straight from the loader (hk_dlsym): the same wrappers apply there */
@@ -313,14 +313,14 @@ static void *hk_dlsym(void *c, void *h, const char *n)
     }
     if (h != NVML_H) return NULL;
     for (size_t i = 0; i < sizeof k_nvml / sizeof k_nvml[0]; i++) if (!strcmp(k_nvml[i].n, n)) return k_nvml[i].f;
-    nvlog("dlss: management-library call %s answered NOT_SUPPORTED", n);
+    NVLOG("dlss: management-library call %s answered NOT_SUPPORTED", n);
     return (void *)nv_unsupported;
 }
 static const elfhost_resolver k_hooks = { NULL, hk_dlopen, hk_dlsym };
-static void ngx_log(const char *m, int l, int f) { size_t n = strlen(m); nvlog("dlss: ngx: %.*s", (int)(n && m[n - 1] == '\n' ? n - 1 : n), m); }
+static void ngx_log(const char *m, int l, int f) { size_t n = strlen(m); NVLOG("dlss: ngx: %.*s", (int)(n && m[n - 1] == '\n' ? n - 1 : n), m); }
 
 /* ---- init ---------------------------------------------------------------------------------------------- */
-static int fail(const char *why) { nvlog("dlss: unavailable - %s", why); g_state = -1; return -1; }
+static int fail(const char *why) { NVLOG("dlss: unavailable - %s", why); g_state = -1; return -1; }
 static int init_locked(VkInstance inst, VkPhysicalDevice pd, VkDevice dev, PFN_vkGetInstanceProcAddr gipa, PFN_vkGetDeviceProcAddr gdpa,
                        uint32_t pci_vendor, uint32_t pci_device)
 {
@@ -363,10 +363,10 @@ static int init_locked(VkInstance inst, VkPhysicalDevice pd, VkDevice dev, PFN_v
     if (avail != 1) return fail("NGX reports Super Resolution not available");
     /* The core names Ray Reconstruction "SuperSamplingDenoising". Frame Generation is only reported: it is not driven. */
     if (caps) { P_GETI(caps, "SuperSamplingDenoising.Available", &g_rr_avail); P_GETI(caps, "FrameGeneration.Available", &g_fg_avail); }
-    nvlog("dlss: core reports Ray Reconstruction %s, Frame Generation %s", g_rr_avail == 1 ? "available" : "not available",
+    NVLOG("dlss: core reports Ray Reconstruction %s, Frame Generation %s", g_rr_avail == 1 ? "available" : "not available",
           g_fg_avail == 1 ? "available" : "not available");
     g_state = 1;
-    nvlog("dlss: ready on %s (device %04x, chip code 0x%x)", g_chip->name, pci_device, g_chip->chip);
+    NVLOG("dlss: ready on %s (device %04x, chip code 0x%x)", g_chip->name, pci_device, g_chip->chip);
     return 0;
 }
 static int init_impl(VkInstance inst, VkPhysicalDevice pd, VkDevice dev, PFN_vkGetInstanceProcAddr gipa, PFN_vkGetDeviceProcAddr gdpa,
@@ -399,7 +399,7 @@ static nvmtl_dlss_feature *create_impl(VkCommandBuffer cmd, const nvmtl_dlss_cfg
     nvmtl_dlss_feature *f = calloc(1, sizeof *f); ngxp *prm = NULL, *ev = NULL; void *handle = NULL; unsigned rc = 0;
     if (!f) goto bad;
     g_alloc(&prm);
-    if (!prm) { nvlog("dlss: AllocateParameters gave nothing"); goto bad; }
+    if (!prm) { NVLOG("dlss: AllocateParameters gave nothing"); goto bad; }
     const int quality = nvmtl_dlss_quality_for_ratio((float)cfg->out_w / (float)cfg->in_w);
     P_SETUI(prm, "CreationNodeMask", 1); P_SETUI(prm, "VisibilityNodeMask", 1);
     P_SETUI(prm, "Width", cfg->in_w); P_SETUI(prm, "Height", cfg->in_h);
@@ -417,15 +417,15 @@ static nvmtl_dlss_feature *create_impl(VkCommandBuffer cmd, const nvmtl_dlss_cfg
                                           "DLSS.Hint.Render.Preset.Balanced", "DLSS.Hint.Render.Preset.Performance",
                                           "DLSS.Hint.Render.Preset.UltraPerformance", "DLSS.Hint.Render.Preset.UltraQuality" };
         for (unsigned i = 0; i < sizeof pn / sizeof pn[0]; i++) P_SETUI(prm, pn[i], preset);
-        nvlog("dlss: render preset %u", preset);
+        NVLOG("dlss: render preset %u", preset);
     }
     rc = g_create(g_dev, cmd, 1, prm, &handle);
-    if (rc != 1 || !handle) { nvlog("dlss: CreateFeature1 returned 0x%08x", rc); goto bad; }
+    if (rc != 1 || !handle) { NVLOG("dlss: CreateFeature1 returned 0x%08x", rc); goto bad; }
     g_alloc(&ev);
-    if (!ev) { nvlog("dlss: AllocateParameters (evaluate) gave nothing"); goto bad; }
+    if (!ev) { NVLOG("dlss: AllocateParameters (evaluate) gave nothing"); goto bad; }
     f->handle = handle; f->eval = ev; f->cfg = *cfg;
     pthread_mutex_unlock(&g_lock);
-    nvlog("dlss: feature %ux%u -> %ux%u, quality %d, hdr %d, mv %s%s, depth %s, exposure %s", cfg->in_w, cfg->in_h, cfg->out_w, cfg->out_h,
+    NVLOG("dlss: feature %ux%u -> %ux%u, quality %d, hdr %d, mv %s%s, depth %s, exposure %s", cfg->in_w, cfg->in_h, cfg->out_w, cfg->out_h,
           quality, cfg->hdr, cfg->mv_lowres ? "input-res" : "output-res", cfg->mv_jittered ? "+jitter" : "",
           cfg->depth_inverted ? "inverted" : "normal", cfg->auto_exposure ? "auto" : "texture");
     return f;
@@ -461,7 +461,7 @@ static int eval_impl(VkCommandBuffer cmd, nvmtl_dlss_feature *f, const nvmtl_dls
     P_SETUI(p, "DLSS.Input.MV.Subrect.Base.X", e->motion_x); P_SETUI(p, "DLSS.Input.MV.Subrect.Base.Y", e->motion_y);
     unsigned rc = g_eval(cmd, f->handle, p, NULL);
     pthread_mutex_unlock(&g_lock);
-    if (rc != 1) { nvlog("dlss: EvaluateFeature returned 0x%08x", rc); return -1; }
+    if (rc != 1) { NVLOG("dlss: EvaluateFeature returned 0x%08x", rc); return -1; }
     return 0;
 }
 
@@ -485,7 +485,7 @@ static nvmtl_dlss_rr_feature *rr_create_impl(VkCommandBuffer cmd, const nvmtl_dl
     nvmtl_dlss_rr_feature *f = calloc(1, sizeof *f); ngxp *prm = NULL, *ev = NULL; void *handle = NULL;
     if (!f) goto bad;
     g_alloc(&prm);
-    if (!prm) { nvlog("dlss: RR AllocateParameters gave nothing"); goto bad; }
+    if (!prm) { NVLOG("dlss: RR AllocateParameters gave nothing"); goto bad; }
     const int quality = nvmtl_dlss_quality_for_ratio((float)cfg->out_w / (float)cfg->in_w);
     P_SETUI(prm, "CreationNodeMask", 1); P_SETUI(prm, "VisibilityNodeMask", 1);
     P_SETUI(prm, "Width", cfg->in_w); P_SETUI(prm, "Height", cfg->in_h);
@@ -507,15 +507,15 @@ static nvmtl_dlss_rr_feature *rr_create_impl(VkCommandBuffer cmd, const nvmtl_dl
                                           "RayReconstruction.Hint.Render.Preset.Balanced", "RayReconstruction.Hint.Render.Preset.Performance",
                                           "RayReconstruction.Hint.Render.Preset.UltraPerformance", "RayReconstruction.Hint.Render.Preset.UltraQuality" };
         for (unsigned i = 0; i < sizeof pn / sizeof pn[0]; i++) P_SETUI(prm, pn[i], preset);
-        nvlog("dlss: RR render preset %u", preset);
+        NVLOG("dlss: RR render preset %u", preset);
     }
     const unsigned rc = g_create(g_dev, cmd, rr_feature_id(), prm, &handle);
-    if (rc != 1 || !handle) { nvlog("dlss: RR CreateFeature1 returned 0x%08x (feature id %d)", rc, rr_feature_id()); goto bad; }
+    if (rc != 1 || !handle) { NVLOG("dlss: RR CreateFeature1 returned 0x%08x (feature id %d)", rc, rr_feature_id()); goto bad; }
     g_alloc(&ev);
-    if (!ev) { nvlog("dlss: RR AllocateParameters (evaluate) gave nothing"); goto bad; }
+    if (!ev) { NVLOG("dlss: RR AllocateParameters (evaluate) gave nothing"); goto bad; }
     f->handle = handle; f->eval = ev; f->cfg = *cfg;
     pthread_mutex_unlock(&g_lock);
-    nvlog("dlss: RR feature %ux%u -> %ux%u, quality %d, hdr %d, depth %s, exposure %s", cfg->in_w, cfg->in_h, cfg->out_w, cfg->out_h,
+    NVLOG("dlss: RR feature %ux%u -> %ux%u, quality %d, hdr %d, depth %s, exposure %s", cfg->in_w, cfg->in_h, cfg->out_w, cfg->out_h,
           quality, cfg->hdr, cfg->depth_inverted ? "inverted" : "normal", cfg->auto_exposure ? "auto" : "texture");
     return f;
 bad:
@@ -550,7 +550,7 @@ static int rr_eval_impl(VkCommandBuffer cmd, nvmtl_dlss_rr_feature *f, const nvm
     P_SETUI(p, "DLSS.Render.Subrect.Dimensions.Width", e->render_w); P_SETUI(p, "DLSS.Render.Subrect.Dimensions.Height", e->render_h);
     const unsigned rc = g_eval(cmd, f->handle, p, NULL);
     pthread_mutex_unlock(&g_lock);
-    if (rc != 1) { nvlog("dlss: RR EvaluateFeature returned 0x%08x", rc); return -1; }
+    if (rc != 1) { NVLOG("dlss: RR EvaluateFeature returned 0x%08x", rc); return -1; }
     return 0;
 }
 
@@ -575,7 +575,7 @@ static nvmtl_dlss_fg_feature *fg_create_impl(VkCommandBuffer cmd, const nvmtl_dl
     nvmtl_dlss_fg_feature *f = calloc(1, sizeof *f); ngxp *prm = NULL, *ev = NULL; void *handle = NULL;
     if (!f) goto bad;
     g_alloc(&prm);
-    if (!prm) { nvlog("dlss: FG AllocateParameters gave nothing"); goto bad; }
+    if (!prm) { NVLOG("dlss: FG AllocateParameters gave nothing"); goto bad; }
     P_SETUI(prm, "CreationNodeMask", 1); P_SETUI(prm, "VisibilityNodeMask", 1);
     P_SETUI(prm, "DLSSG.Width", cfg->out_w); P_SETUI(prm, "DLSSG.Height", cfg->out_h);
     P_SETUI(prm, "DLSSG.InternalWidth", cfg->in_w); P_SETUI(prm, "DLSSG.InternalHeight", cfg->in_h);
@@ -584,7 +584,7 @@ static nvmtl_dlss_fg_feature *fg_create_impl(VkCommandBuffer cmd, const nvmtl_dl
     P_SETI(prm, "DLSSG.DynamicResolution", 0);
     const unsigned rc = g_create(g_dev, cmd, fg_feature_id(), prm, &handle);
     if (rc != 1 || !handle) {
-        nvlog("dlss: FG CreateFeature1 returned 0x%08x (feature id %d)", rc, fg_feature_id());
+        NVLOG("dlss: FG CreateFeature1 returned 0x%08x (feature id %d)", rc, fg_feature_id());
         // Out of device memory (0xBAD0000D): list every app heap once - size, used, free ranges - so the run shows
         // whether the heaps the game asked for are full or mostly empty when the card ran out.
         static int heaps_listed;
@@ -592,10 +592,10 @@ static nvmtl_dlss_fg_feature *fg_create_impl(VkCommandBuffer cmd, const nvmtl_dl
         goto bad;
     }
     g_alloc(&ev);
-    if (!ev) { nvlog("dlss: FG AllocateParameters (evaluate) gave nothing"); goto bad; }
+    if (!ev) { NVLOG("dlss: FG AllocateParameters (evaluate) gave nothing"); goto bad; }
     f->handle = handle; f->eval = ev; f->cfg = *cfg;
     pthread_mutex_unlock(&g_lock);
-    nvlog("dlss: FG feature %ux%u (depth/motion %ux%u), format %u, hdr %d, depth %s", cfg->out_w, cfg->out_h, cfg->in_w, cfg->in_h,
+    NVLOG("dlss: FG feature %ux%u (depth/motion %ux%u), format %u, hdr %d, depth %s", cfg->out_w, cfg->out_h, cfg->in_w, cfg->in_h,
           cfg->color_format, cfg->hdr, cfg->depth_inverted ? "inverted" : "normal");
     return f;
 bad:
@@ -636,7 +636,7 @@ static int fg_eval_impl(VkCommandBuffer cmd, nvmtl_dlss_fg_feature *f, const nvm
     P_SETUI(p, "DLSSG.MultiFrameIndex", e->multi_index); P_SETUI(p, "DLSSG.MultiFrameCount", e->multi_count);
     const unsigned rc = g_eval(cmd, f->handle, p, NULL);
     pthread_mutex_unlock(&g_lock);
-    if (rc != 1) { nvlog("dlss: FG EvaluateFeature returned 0x%08x", rc); return -1; }
+    if (rc != 1) { NVLOG("dlss: FG EvaluateFeature returned 0x%08x", rc); return -1; }
     return 0;
 }
 
@@ -682,7 +682,7 @@ static int run_on_worker(void (*fn)(void *), void *arg)
         if (!rc) rc = pthread_attr_setguardsize(&at, 64 * 1024);
         if (!rc) rc = pthread_create(&w_thr, &at, worker_main, NULL);
         pthread_attr_destroy(&at);
-        if (rc) { nvlog("dlss: could not start the worker thread (%d)", rc); pthread_mutex_unlock(&w_call); return -1; }
+        if (rc) { NVLOG("dlss: could not start the worker thread (%d)", rc); pthread_mutex_unlock(&w_call); return -1; }
         w_started = 1;
     }
     wjob j = { fn, arg, 0 };

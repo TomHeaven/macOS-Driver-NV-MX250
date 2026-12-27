@@ -69,7 +69,13 @@ static bool nvAccelLogGate(uint32_t *dropped);
     kprintf(NV_LOG_TAG fmt "\n", ##__VA_ARGS__); IOLog(NV_LOG_TAG fmt "\n", ##__VA_ARGS__); } } while (0)
 // Per-allocation lines: WindowServer and every Metal app create resources continuously, and logging each one filled the
 // system log (#242). They print only with the -nvaccelverbose boot-arg.
-static bool nvaccel_verbose() { static int v = -1; if (v < 0) { int x = 0; v = PE_parse_boot_argn("-nvaccelverbose", &x, sizeof x) ? 1 : 0; } return v == 1; }
+static bool nvaccel_verbose() {
+#ifdef NVDEBUG
+    return true;   // debug flavor: verbose kernel logging is compiled in
+#else
+    static int v = -1; if (v < 0) { int x = 0; v = PE_parse_boot_argn("-nvaccelverbose", &x, sizeof x) ? 1 : 0; } return v == 1;
+#endif
+}
 #define ALOGV(fmt, ...) do { if (nvaccel_verbose()) ALOG(fmt, ##__VA_ARGS__); } while (0)
 #include <libkern/c++/OSSymbol.h>
 #include <libkern/c++/OSData.h>

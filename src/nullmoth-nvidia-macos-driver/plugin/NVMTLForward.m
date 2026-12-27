@@ -143,7 +143,7 @@ static void nvfwd_build_index(void)
     }
     free(ps);
 
-    nvlog("NVMTLForward: encoding index built from %d classes + %d protocols, %ld selectors",
+    NVLOG("NVMTLForward: encoding index built from %d classes + %d protocols, %ld selectors",
           nclass, nproto, (long)CFDictionaryGetCount(gEncCache));
 }
 
@@ -158,7 +158,7 @@ static NSMethodSignature *nvfwd_synthesize(SEL sel)
     enc[o++] = '@'; enc[o++] = '@'; enc[o++] = ':';
     for (int i = 0; i < colons; i++) enc[o++] = '@';
     enc[o] = 0;
-    nvlog("NVMTLForward: SYNTHESIZED signature \"%s\" for %s — no class or protocol declares it", enc, sn);
+    NVLOG("NVMTLForward: SYNTHESIZED signature \"%s\" for %s — no class or protocol declares it", enc, sn);
     return [NSMethodSignature signatureWithObjCTypes:enc];
 }
 
@@ -253,7 +253,7 @@ static const char *const kNVFwdClasses[] = {
     int installed = 0;
     for (int i = 0; kNVFwdClasses[i]; i++) {
         Class c = objc_getClass(kNVFwdClasses[i]);
-        if (!c) { nvlog("NVMTLForward: class %s not found — NOT protected", kNVFwdClasses[i]); continue; }
+        if (!c) { NVLOG("NVMTLForward: class %s not found — NOT protected", kNVFwdClasses[i]); continue; }
 
         if (gNOrig < (int)(sizeof gOrig / sizeof gOrig[0])) {
             nvfwd_msfs_fn prev = (nvfwd_msfs_fn)class_getMethodImplementation(
@@ -267,6 +267,6 @@ static const char *const kNVFwdClasses[] = {
         class_replaceMethod(c, @selector(forwardInvocation:),          (IMP)nvfwd_forward, "v@:@");
         installed++;
     }
-    nvlog("NVMTLForward: forwarding net installed on %d classes (was: log-then-abort on 20)", installed);
+    NVLOG("NVMTLForward: forwarding net installed on %d classes (was: log-then-abort on 20)", installed);
 }
 @end

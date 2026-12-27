@@ -28,7 +28,7 @@
  * VARIADIC on purpose: a message built with `[NSString stringWithFormat:@"…", x]` carries a comma
  *    the preprocessor counts as an argument separator (square brackets are not nesting). */
 static BOOL nvmtl_sass_refused(NSError **error, int code, NSString *why, const char *where, int line) {
-    nvlog("DIRECT_SASS_REFUSED %s:%d - %s", where, line, why.UTF8String);
+    NVLOG_ERROR("DIRECT_SASS_REFUSED %s:%d - %s", where, line, why.UTF8String);
     return nvmtl_sass_error(error, code, why);
 }
 #define NVMTL_SASS_NO(e, c, ...) nvmtl_sass_refused((e), (c), __VA_ARGS__, __FUNCTION__, __LINE__)
@@ -85,7 +85,7 @@ static nvmtl_sampler_handle_fn nvmtl_sass_sampler_fn(void)
 static void nvmtl_sass_table_said(const uint64_t *slots, uint32_t base, uint32_t filled) {
     static _Atomic int said;
     if (atomic_exchange(&said, 1)) return;
-    nvlog("DIRECT_SASS_ADDRESS_TABLE base=%u filled=%u [0]=0x%llx [1]=0x%llx [2]=0x%llx [3]=0x%llx",
+    NVLOG("DIRECT_SASS_ADDRESS_TABLE base=%u filled=%u [0]=0x%llx [1]=0x%llx [2]=0x%llx [3]=0x%llx",
           base, filled, (unsigned long long)slots[0], (unsigned long long)slots[1],
           (unsigned long long)slots[2], (unsigned long long)slots[3]);
 }
@@ -271,7 +271,7 @@ BOOL nvmtl_sass_resolve_block(NVMTLComputeCommandEncoder *encoder,
                 const uint64_t *words = src && src->_b.map ? (const uint64_t *)src->_b.map : NULL;
                 static _Atomic int peeked;
                 if (!atomic_exchange(&peeked, 1))
-                    nvlog("DIRECT_SASS_ARRAYREF_SOURCE index=%u bound=%d size=%zu mapped=%d"
+                    NVLOG("DIRECT_SASS_ARRAYREF_SOURCE index=%u bound=%d size=%zu mapped=%d"
                           " [0]=0x%llx [1]=0x%llx [2]=0x%llx [3]=0x%llx", metal, src ? 1 : 0,
                           src ? src->_b.size : 0, words ? 1 : 0,
                           (unsigned long long)(words ? words[0] : 0),
@@ -368,7 +368,7 @@ BOOL nvmtl_sass_resolve_block(NVMTLComputeCommandEncoder *encoder,
                              threads, block, block_capacity, block_bytes);
     if (rc) {
         /* Logged as well as returned: a silent refusal looks like a GPU fault with no cause. */
-        nvlog("DIRECT_SASS_PACK REFUSED rc=%d params=%u — this dispatch did not run", rc, count);
+        NVLOG_ERROR("DIRECT_SASS_PACK REFUSED rc=%d params=%u — this dispatch did not run", rc, count);
         return NVMTL_SASS_NO(error, 1,
             [NSString stringWithFormat:@"Direct SASS: the parameter block was refused (%d)", rc]);
     }

@@ -3858,3 +3858,22 @@
 - **test174 结果（auto/results/test174，PASS）：** `regression_tiers_test.sh --tier full --tag test174_tier --devices 1` 14/14 步 PASS、wall 462 s（power 24 s；fast：status_docs 1 s/core_regression 10 s/face_detection 7 s/msaa 10 s；compat：metal3_features 6 s/indirect_compute 5 s/mps_corpus 33 s；stress：pool_idle 13 s/pressure_reclaim 31 s/xproc_reclaim 36 s/core_stress 38 s/lifecycle_stress 76 s；perf 172 s）；powercheck 只读 idle 温度 55–58 C、PreventSystemSleep=0、PM 符号 0、mtlprobe OK；perf repeat3 dev1 median **34269**（CV 0.74%、range 1.39%，8 项 valid=1；r1 34188/r2 34269/r3 34664）、factory_sum 3.07813 s、elapsed [50,48,50] s、gpu_temp_c [59,57,60]、无 fault；TSV `regression_tiers_test174_tier.tsv` 已复制到结果目录。
 - **s6 收尾（pre 备份 `tmp/test175_diag/pre/`）：** roadmap s6 → done（detail/evidence 补 test174 PASS，3667/1904 字符，≤6000）；`scripts/status_docs_test.sh` 断言更新为 s1..s6 done、counts 6/0/0、percent 100；auto/TODO.md §0/§15、NVIDIA_CAPABILITIES.md、auto/state/AGENT_NOTES.md、auto/state/agent_progress.json 同步。本地 `bash scripts/status_docs_test.sh` RESULT OK（41 PASS / 0 FAIL：roadmap/status snapshot counts 6/0/0 100%、installed NVRMLegacy 2a2f64e3…/NVAccel 64000b74…/NVK 8924e158…/plugin 1c38eaac… 匹配 known-good manifest）。
 - **暂停决定：** s1–s6 全部完成：s2 编译/管线/翻译开销优化（repeat3 dev1 ~33.5–34.3k vs Intel ~22k ≈1.5×，剩余插件 CPU 开销为 RM 分配映射/内存带宽/GPU wait 瓶颈）；s3 已实现项全验证，剩余 Metal 4 需 macOS 26/SDK；s4 资源表/池/跨进程回收/长时压力全 PASS；s5 高通用 NAK 补丁完成（低通用特化按路线图暂缓）；s6 headless 2 s、PTOP 去抖、NVK 增量构建、回归分层、只读温度快照完成。无进一步高通用安全可做项，按工作流写入 AGENT_NOTES 并 `touch auto/state/PAUSE` 停止循环；已知 good 栈 = test174 安装栈（auto/known-good/latest 一致）。恢复时 `nvauto resume`（删 PAUSE）并读取新指示。
+
+- 2026-12-27 19:2x (post-roadmap manual work: release|debug flavor + layered logging):
+  Added `plugin/nvmtl_log.h` with `NVLOG`/`NVLOG_PERIODIC`/`NVLOG_ERROR` macros and converted the
+  plugin's ~1700 log call sites (failure-word sites to `NVLOG_ERROR`, periodic census to
+  `NVLOG_PERIODIC`, rest to `NVLOG`). Release (`NVMTL_RELEASE=1`) keeps hot logging behind one
+  cached predictable-false global `g_nvmtl_log_runtime` (set at load from `NVMTL_PROCESS_ENV=1`);
+  `NVLOG_ERROR` writes `syslog(LOG_ERR)` directly (plus opt-in file) without the failure-word scan.
+  Debug flavor defines `NVMTL_DEBUG=1` (`-O1 -g`) and keeps full logging/dev requests
+  (`NVMTL_FLAVOR=dev`); release keeps `NVMTL_FLAVOR=release`, no dev request names.
+  Build scripts `build_nvmtl_plugin_auto.sh`, `build_xlate_auto.sh`, `build_nvaccel_auto.sh`,
+  `build_nvrmlegacy_auto.sh` accept `--flavor release|debug`; debug stages default to
+  `tmp/nvmtl-build/debug-stage` so they do not clobber `auto/staging`. Debug plugin clean build
+  verified (`7d670622…`, NVMTL_FLAVOR=dev + NVMTL_DEBUG=1). Release build verified
+  (`6d96497c9996b2ea01d9424757fcdbb4034e3b83798eb77e969787c287d8bd78` after bundle signing,
+  translator unchanged `68a1b8dc…`), installed via test175 (`auto/results/test175/`) and
+  re-verified by test176 PASS (`auto/results/test176/`) with `scripts/log_flavor_test.sh`
+  12/12: release markers, gate symbol `_g_nvmtl_log_runtime`, `mtlprobe` works without opt-in
+  and creates no log file, opt-in (`NVMTL_PROCESS_ENV=1`) writes log; face/msaa/status_docs/core
+  all PASS. Known-good latest now holds the deployed release stack; previous holds test174.

@@ -142,7 +142,7 @@ static void nvmtl_translator_cache_tag(const char *path, char *tag, size_t capac
                 for (size_t i = 0; i < CC_SHA256_DIGEST_LENGTH; ++i) snprintf(hex + 2*i, 3, "%02x", r.digest[i]);
                 snprintf(tag, capacity, "sha256-%s", hex);
                 if (fd >= 0) close(fd);
-                nvlog("translator cache: build tag from cached digest (stat+edge match, %llu B translator not re-hashed, %.2f ms)",
+                NVLOG("translator cache: build tag from cached digest (stat+edge match, %llu B translator not re-hashed, %.2f ms)",
                       (unsigned long long)st.st_size, (double)(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - t0) / 1e6);
                 return;
             }
@@ -187,15 +187,15 @@ static void nvmtl_translator_cache_tag(const char *path, char *tag, size_t capac
             else { unlink(tmp); why = "digest cache could not be written"; }
         }
         if (why)
-            nvlog("translator cache: build tag computed (%llu B hashed in %.2f ms) - digest not cached: %s",
+            NVLOG("translator cache: build tag computed (%llu B hashed in %.2f ms) - digest not cached: %s",
                   (unsigned long long)st.st_size, ms, why);
         else
-            nvlog("translator cache: build tag computed (%llu B hashed in %.2f ms) - digest cached",
+            NVLOG("translator cache: build tag computed (%llu B hashed in %.2f ms) - digest cached",
                   (unsigned long long)st.st_size, ms);
     } else {
         snprintf(tag, capacity, "private-%d-%llx", getpid(),
                  (unsigned long long)clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW));
-        nvlog("translator cache: content read failed; using process-private identity");
+        NVLOG("translator cache: content read failed; using process-private identity");
     }
 }
 typedef int (*nvmtl_sampler_fn)(const char *, const char *, const char *, uint8_t **, size_t *, char *, size_t);
@@ -251,43 +251,43 @@ static int nvmtl_xlate_ready(void) {
                                        getenv("NVMTL_NO_PTR_PHI_LOAD") != NULL, getenv("NVMTL_NO_PIXEL_HW_FILTER") != NULL)) {
               // A tag that cannot name every mode cannot keep the modes apart: no cache entry is read or written.
               strlcpy(gXlateTag, "untagged", sizeof gXlateTag);
-              nvlog("translate: cache tag does not fit - the shader cache is OFF in this process");
+              NVLOG("translate: cache tag does not fit - the shader cache is OFF in this process");
           } }
         // Typed dummy slots change every module that indexes the heap (a null resource id is redirected), so their
         // SPIR-V never shares a cache entry with the other mode.
         { extern int nvmtl_typed_dummies_wanted(void);
           if (h && strcmp(gXlateTag, "untagged") && nvmtl_typed_dummies_wanted()) strlcat(gXlateTag, "-td1", sizeof gXlateTag); }
-        if (!h) { nvlog("translate: dlopen(%s): %s", NVMTL_XLATE_LIB, dlerror()); return; }
+        if (!h) { NVLOG("translate: dlopen(%s): %s", NVMTL_XLATE_LIB, dlerror()); return; }
         xlate = (nvmtl_translate_fn)dlsym(h, "nvmtl_translate");
         { char tid[1200];
-          nvlog("translate: opened %s (cache tag %s)%s", nvmtl_image_ident((const void *)xlate, tid, sizeof tid), gXlateTag,
+          NVLOG("translate: opened %s (cache tag %s)%s", nvmtl_image_ident((const void *)xlate, tid, sizeof tid), gXlateTag,
                 xlate ? "" : " - it has NO nvmtl_translate"); }
         xlate_lower = (nvmtl_lower_fn)dlsym(h, "nvmtl_lower_buffer_addresses");
         xlate_lower_ex = (nvmtl_lower_ex_fn)dlsym(h, "nvmtl_lower_buffer_addresses_ex");
         xlate_to_uniform = (nvmtl_to_uniform_fn)dlsym(h, "nvmtl_table_to_uniform");
-        if (!xlate_to_uniform) nvlog("translate: no nvmtl_table_to_uniform in this translator - a module that address lowering refuses is refused outright while the table is Uniform");
+        if (!xlate_to_uniform) NVLOG_ERROR("translate: no nvmtl_table_to_uniform in this translator - a module that address lowering refuses is refused outright while the table is Uniform");
         xlate_promote_uniform = (nvmtl_promote_uniform_fn)dlsym(h, "nvmtl_promote_gl_uniform");
         xlate_free = (nvmtl_free_fn)dlsym(h, "nvmtl_translate_free");
         xlate_sampler = (nvmtl_sampler_fn)dlsym(h, "nvmtl_translate_samplers");
         xlate_tglen = (nvmtl_tglen_fn)dlsym(h, "nvmtl_translate_set_threadgroup_lengths");
         xlate_stagein = (nvmtl_stagein_fn)dlsym(h, "nvmtl_translate_set_kernel_stage_in");
-        if (!xlate_tglen) nvlog("translate: no nvmtl_translate_set_threadgroup_lengths in this translator — dynamic threadgroup memory stays unsized (MPS convolutions read zeros)");
+        if (!xlate_tglen) NVLOG("translate: no nvmtl_translate_set_threadgroup_lengths in this translator — dynamic threadgroup memory stays unsized (MPS convolutions read zeros)");
         xlate_fc = (nvmtl_fc_fn)dlsym(h, "nvmtl_translate_fc");
         xlate_spec = (nvmtl_spec_fn)dlsym(h, "nvmtl_translate_spec");
         xlate_spec_apply = (nvmtl_spec_apply_fn)dlsym(h, "nvmtl_spec_apply");
         xlate_vrefs = (nvmtl_vrefs_fn)dlsym(h, "nvmtl_visible_refs");
         xlate_link = (nvmtl_link_fn)dlsym(h, "nvmtl_link_visible");
         xlate_link_rt = (nvmtl_link_rt_fn)dlsym(h, "nvmtl_link_runtime");
-        if (!xlate_link_rt) nvlog("translate: no nvmtl_link_runtime in this translator - visible function tables cannot be linked");
+        if (!xlate_link_rt) NVLOG_ERROR("translate: no nvmtl_link_runtime in this translator - visible function tables cannot be linked");
         xlate_link_ext = (nvmtl_link_ext_fn)dlsym(h, "nvmtl_link_externs");
         xlate_tile_rewrite = (nvmtl_tile_rewrite_fn)dlsym(h, "nvmtl_tile_rewrite");
-        if (!xlate_tile_rewrite) nvlog("translate: no nvmtl_tile_rewrite in this translator - tile functions cannot be built");
+        if (!xlate_tile_rewrite) NVLOG_ERROR("translate: no nvmtl_tile_rewrite in this translator - tile functions cannot be built");
         xlate_lower_mesh = (nvmtl_lower_mesh_fn)dlsym(h, "nvmtl_lower_mesh");
-        if (!xlate_lower_mesh) nvlog("translate: no nvmtl_lower_mesh in this translator - mesh pipelines will be refused");
+        if (!xlate_lower_mesh) NVLOG_ERROR("translate: no nvmtl_lower_mesh in this translator - mesh pipelines will be refused");
         xlate_lower_mesh2 = (nvmtl_lower_mesh2_fn)dlsym(h, "nvmtl_lower_mesh2");
-        if (!xlate_lower_mesh2) nvlog("translate: no nvmtl_lower_mesh2 in this translator - object stages, indirect mesh draws and mesh constants will be refused");
-        if (!xlate_link_ext) nvlog("translate: no nvmtl_link_externs in this translator - dynamic-library externs cannot be linked");
-        if (!xlate_link) nvlog("translate: no nvmtl_link_visible in this translator — kernels with visible-function references cannot be linked");
+        if (!xlate_lower_mesh2) NVLOG_ERROR("translate: no nvmtl_lower_mesh2 in this translator - object stages, indirect mesh draws and mesh constants will be refused");
+        if (!xlate_link_ext) NVLOG_ERROR("translate: no nvmtl_link_externs in this translator - dynamic-library externs cannot be linked");
+        if (!xlate_link) NVLOG_ERROR("translate: no nvmtl_link_visible in this translator — kernels with visible-function references cannot be linked");
         xlate_refl = (nvmtl_refl_fn)dlsym(h, "nvmtl_reflect");
         xlate_refl_fc = (nvmtl_refl_fc_fn)dlsym(h, "nvmtl_reflect_fc");
         void (*setcaps)(uint32_t) = (void (*)(uint32_t))dlsym(h, "nvmtl_translate_set_caps");
@@ -295,9 +295,9 @@ static int nvmtl_xlate_ready(void) {
         // Bit 3: heap slots 1..5 are reserved for typed dummies (nvmtl_vk.c), a null resource id may be redirected to them.
         { extern int nvmtl_typed_dummies_wanted(void);
           if (setcaps) setcaps(3u | 4u | (nvmtl_typed_dummies_wanted() ? 8u : 0u)); }
-        if (!setcaps) nvlog("translate: no nvmtl_translate_set_caps in this translator — written textures stay R32f-declared (one channel)");
-        if (!xlate) { nvlog("translate: no nvmtl_translate symbol"); return; }
-        nvlog("translate: in-process AIR->SPIR-V library loaded");
+        if (!setcaps) NVLOG("translate: no nvmtl_translate_set_caps in this translator — written textures stay R32f-declared (one channel)");
+        if (!xlate) { NVLOG("translate: no nvmtl_translate symbol"); return; }
+        NVLOG("translate: in-process AIR->SPIR-V library loaded");
     });
     return xlate != NULL;
 }
@@ -386,7 +386,7 @@ static void nvmtl_failed_air_store(NSString *function, const char *stage, const 
     }
     [lock unlock];
     if (!have && admit != NVMTL_FAILED_AIR_ADMIT)
-        nvlog("library: refused %s not kept for the report (%s)", function.UTF8String,
+        NVLOG_ERROR("library: refused %s not kept for the report (%s)", function.UTF8String,
               admit == NVMTL_FAILED_AIR_TOO_BIG ? "larger than the per-function limit" : "the failed-air folder is full");
 }
 static _Atomic unsigned long gSpvHit, gSpvMiss, gSpvStored;
@@ -416,7 +416,7 @@ static dispatch_queue_t nvmtl_cache_io_queue(void) {
     dispatch_once(&once, ^{
         gCacheIoQueue = dispatch_queue_create("nvmtl.cache-io", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
         atexit(nvmtl_cache_io_drain);
-        nvlog("cache io: %s", nvmtl_cache_sync_io() ? "synchronous (NVMTL_CACHE_SYNC_IO)" : "cache writes and touches run on nvmtl.cache-io");
+        NVLOG("cache io: %s", nvmtl_cache_sync_io() ? "synchronous (NVMTL_CACHE_SYNC_IO)" : "cache writes and touches run on nvmtl.cache-io");
     });
     return gCacheIoQueue;
 }
@@ -443,7 +443,7 @@ static void nvmtl_fc_note_lookup(void) {
     const unsigned long n = atomic_fetch_add(&gFcLookups, 1) + 1;
     if (n != 500 && !(n > 500 && (n - 500) % 2000 == 0)) return;
     const unsigned long hit = gFcHit, memo = gFcMemoHit;
-    nvlog("fc cache: %lu lookups: %lu memo hit, %lu disk hit, %lu miss, %lu stored", n, memo, hit > memo ? hit - memo : 0,
+    NVLOG("fc cache: %lu lookups: %lu memo hit, %lu disk hit, %lu miss, %lu stored", n, memo, hit > memo ? hit - memo : 0,
           (unsigned long)gFcMiss, (unsigned long)gFcStored);
 }
 
@@ -470,14 +470,14 @@ static unsigned long long nvmtl_spvcache_rearm_bytes(void) {
 static void nvmtl_spvcache_trim_now(const char *dirc) {
     unsigned long long cap = 2048ull * 1024 * 1024;
     const char *e = getenv("NVMTL_SPVCACHE_MAX_MB");
-    if (e) { unsigned long long v = strtoull(e, NULL, 10); if (!v) { nvlog("spvcache: trim disabled by NVMTL_SPVCACHE_MAX_MB=0"); return; } cap = v * 1024ull * 1024; }
+    if (e) { unsigned long long v = strtoull(e, NULL, 10); if (!v) { NVLOG("spvcache: trim disabled by NVMTL_SPVCACHE_MAX_MB=0"); return; } cap = v * 1024ull * 1024; }
     unsigned long long pct = 80;
     { const char *t = getenv("NVMTL_SPVCACHE_TARGET_PCT");
       if (t) { unsigned long long v = strtoull(t, NULL, 10); if (v >= 10 && v <= 99) pct = v; } }
     unsigned long long target = cap / 100 * pct;
 
     DIR *dh = opendir(dirc);
-    if (!dh) { nvlog("spvcache: trim CANNOT READ %s: %s - cache NOT bounded this process", dirc, strerror(errno)); return; }
+    if (!dh) { NVLOG("spvcache: trim CANNOT READ %s: %s - cache NOT bounded this process", dirc, strerror(errno)); return; }
     size_t room = 4096, n = 0; unsigned long skipped = 0;
     nvmtl_spvent *ents = malloc(room * sizeof *ents);
     unsigned long long total = 0;
@@ -497,10 +497,10 @@ static void nvmtl_spvcache_trim_now(const char *dirc) {
         ents[n].use = (long long)st.st_mtime; ents[n].size = (unsigned long long)st.st_size; n++;
     }
     closedir(dh);
-    if (!ents) { nvlog("spvcache: trim ABANDONED - out of memory listing %s (%llu MiB counted so far)", dirc, total >> 20); return; }
+    if (!ents) { NVLOG("spvcache: trim ABANDONED - out of memory listing %s (%llu MiB counted so far)", dirc, total >> 20); return; }
 
     if (total <= cap) {
-        nvlog("spvcache: %llu.%llu MiB in %lu files (%lu unreadable), under the %llu MiB cap - nothing trimmed",
+        NVLOG("spvcache: %llu.%llu MiB in %lu files (%lu unreadable), under the %llu MiB cap - nothing trimmed",
               total >> 20, ((total & 0xFFFFFull) * 10) >> 20, (unsigned long)n, skipped, cap >> 20);
         free(ents); return;
     }
@@ -511,12 +511,12 @@ static void nvmtl_spvcache_trim_now(const char *dirc) {
     for (size_t i = 0; i < n; i++) { acc += ents[i].size; cutoff = ents[i].use; plan = (unsigned long)(i + 1); if (acc >= slack) break; }
     free(ents);
 
-    nvlog("spvcache: %llu.%llu MiB in %lu files (%lu unreadable) over the %llu MiB cap - TRIMMING oldest-use-first to %llu MiB (%llu%%): need %llu.%llu MiB, up to %lu files at last-use <= %lld",
+    NVLOG("spvcache: %llu.%llu MiB in %lu files (%lu unreadable) over the %llu MiB cap - TRIMMING oldest-use-first to %llu MiB (%llu%%): need %llu.%llu MiB, up to %lu files at last-use <= %lld",
           total >> 20, ((total & 0xFFFFFull) * 10) >> 20, (unsigned long)n, skipped, cap >> 20,
           target >> 20, pct, need >> 20, ((need & 0xFFFFFull) * 10) >> 20, plan, cutoff);
 
     dh = opendir(dirc);
-    if (!dh) { nvlog("spvcache: trim ABANDONED before unlinking - reopen %s: %s - NOTHING was deleted", dirc, strerror(errno)); return; }
+    if (!dh) { NVLOG("spvcache: trim ABANDONED before unlinking - reopen %s: %s - NOTHING was deleted", dirc, strerror(errno)); return; }
     unsigned long long freed = 0; unsigned long gone = 0, failed = 0; int last = 0;
     while ((de = readdir(dh))) {
         if (freed >= need) break;
@@ -530,7 +530,7 @@ static void nvmtl_spvcache_trim_now(const char *dirc) {
     }
     closedir(dh);
     unsigned long long remain = total > freed ? total - freed : 0;
-    nvlog("spvcache: trimmed %lu files / %llu.%llu MiB of %llu.%llu MiB needed, %lu unlinks failed (%s); %llu.%llu MiB of the walked set remain against a %llu MiB target%s",
+    NVLOG("spvcache: trimmed %lu files / %llu.%llu MiB of %llu.%llu MiB needed, %lu unlinks failed (%s); %llu.%llu MiB of the walked set remain against a %llu MiB target%s",
           gone, freed >> 20, ((freed & 0xFFFFFull) * 10) >> 20,
           need >> 20, ((need & 0xFFFFFull) * 10) >> 20,
           failed, failed ? strerror(last) : "none",
@@ -551,9 +551,9 @@ static void nvmtl_spvcache_trim_async(NSString *dir) {
       @try {
         char dirc[PATH_MAX];
         if ([dirCopy getFileSystemRepresentation:dirc maxLength:sizeof dirc]) nvmtl_spvcache_trim_now(dirc);
-        else nvlog("spvcache: trim ABANDONED - no fs representation for the cache directory");
+        else NVLOG("spvcache: trim ABANDONED - no fs representation for the cache directory");
       } @catch (NSException *x) {
-        nvlog("spvcache: trim ABANDONED for this process - %s: %s (patch_fsrep.py)",
+        NVLOG("spvcache: trim ABANDONED for this process - %s: %s (patch_fsrep.py)",
               x.name.UTF8String ?: "?", x.reason.UTF8String ?: "?");
       }
       atomic_store(&gSpvTrimRunning, 0);
@@ -582,7 +582,7 @@ static BOOL nvmtl_dir_writable(NSString *d) {
 // match it, and a cache the running driver can use would be deleted.
 static void nvmtl_spvcache_drop_stale(const char *dirc) {
     if (!dirc || !strcmp(gXlateBuildTag, "untagged")) {
-        nvlog("spvcache: stale-tag sweep SKIPPED - the translator has no cache tag yet; nothing was deleted");
+        NVLOG("spvcache: stale-tag sweep SKIPPED - the translator has no cache tag yet; nothing was deleted");
         return;
     }
     // Every process shares this folder unless it names its own cache, and each process's modes (canonical pointers,
@@ -592,7 +592,7 @@ static void nvmtl_spvcache_drop_stale(const char *dirc) {
 
     DIR *eh = opendir(dirc);
     if (!eh) {
-        nvlog("spvcache: stale-tag sweep CANNOT READ %s: %s - entries from older drivers are left in place",
+        NVLOG("spvcache: stale-tag sweep CANNOT READ %s: %s - entries from older drivers are left in place",
               dirc, strerror(errno));
         return;
     }
@@ -611,7 +611,7 @@ static void nvmtl_spvcache_drop_stale(const char *dirc) {
     }
     closedir(eh);
     if (gone || failed)
-        nvlog("spvcache: dropped %lu entries / %llu MiB left by earlier drivers (%lu of build %s kept, %lu could not be removed)",
+        NVLOG("spvcache: dropped %lu entries / %llu MiB left by earlier drivers (%lu of build %s kept, %lu could not be removed)",
               gone, freed >> 20, kept, gXlateBuildTag, failed);
 }
 static NSString *nvmtl_spvcache_dir(void) {
@@ -625,11 +625,11 @@ static NSString *nvmtl_spvcache_dir(void) {
         NSString *own = nil;
         { char ucd[PATH_MAX]; const size_t n = confstr(_CS_DARWIN_USER_CACHE_DIR, ucd, sizeof ucd);
           if (n > 0 && n <= sizeof ucd) own = [[@(ucd) stringByAppendingPathComponent:@(getprogname())] stringByAppendingPathComponent:@"nvmtl/spvcache"]; }
-        if (nvmtl_dir_writable(beside)) { dir = beside; nvlog("spvcache: caching in %s", beside.UTF8String); }
-        else if (nvmtl_dir_writable(own)) { dir = own; nvlog("spvcache: %s is not writable here - caching in %s", beside.UTF8String, own.UTF8String); }
-        else if (nvmtl_dir_writable(tmpitems)) { dir = tmpitems; nvlog("spvcache: %s is not writable here - caching in %s", beside.UTF8String, tmpitems.UTF8String); }
-        else if (nvmtl_dir_writable(tmp)) { dir = tmp; nvlog("spvcache: %s is not writable here - caching in %s", beside.UTF8String, tmp.UTF8String); }
-        else nvlog("spvcache: no writable folder in this process (%s, %s) - translated shaders are not cached", beside.UTF8String, tmp.UTF8String);
+        if (nvmtl_dir_writable(beside)) { dir = beside; NVLOG("spvcache: caching in %s", beside.UTF8String); }
+        else if (nvmtl_dir_writable(own)) { dir = own; NVLOG("spvcache: %s is not writable here - caching in %s", beside.UTF8String, own.UTF8String); }
+        else if (nvmtl_dir_writable(tmpitems)) { dir = tmpitems; NVLOG("spvcache: %s is not writable here - caching in %s", beside.UTF8String, tmpitems.UTF8String); }
+        else if (nvmtl_dir_writable(tmp)) { dir = tmp; NVLOG("spvcache: %s is not writable here - caching in %s", beside.UTF8String, tmp.UTF8String); }
+        else NVLOG("spvcache: no writable folder in this process (%s, %s) - translated shaders are not cached", beside.UTF8String, tmp.UTF8String);
     });
     return dir;
 }
@@ -741,7 +741,7 @@ static int nvmtl_air_text_cache_on(void) {
     if (on < 0) {
         const char *e = getenv("NVMTL_AIR_TEXT_CACHE");
         on = !(e && e[0] == '0');
-        nvlog("air text cache: %s (NVMTL_AIR_TEXT_CACHE=%s) - module texts shared by cache path, flags pre-scanned from raw bytes",
+        NVLOG("air text cache: %s (NVMTL_AIR_TEXT_CACHE=%s) - module texts shared by cache path, flags pre-scanned from raw bytes",
               on ? "ON" : "OFF", e ? e : "unset");
     }
     return on;
@@ -754,7 +754,7 @@ static NSString *nvmtl_air_text_lookup(NSString *path) {
     if (!have.length) return nil;
     const unsigned long long h = atomic_fetch_add(&gAirSharedHits, 1) + 1;
     if (h == 1 || (h & (h - 1)) == 0)
-        nvlog_every("air text cache: %llu shared module texts reused by path (last %lu chars)", h, (unsigned long)have.length);
+        NVLOG_PERIODIC("air text cache: %llu shared module texts reused by path (last %lu chars)", h, (unsigned long)have.length);
     return have;
 }
 static NSString *nvmtl_air_text_intern(NSString *path, NSString *text) {
@@ -844,28 +844,28 @@ static BOOL nvmtl_run_air_opt(const char *input, const char *output) {
     if (!rc) rc = posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
     pid_t child = -1;
     const char *tool = nvmtl_air_dis_path();
-    if (!tool) { posix_spawn_file_actions_destroy(&actions); nvlog("library: nvmtl-air-dis not found beside the plugin"); return NO; }
+    if (!tool) { posix_spawn_file_actions_destroy(&actions); NVLOG("library: nvmtl-air-dis not found beside the plugin"); return NO; }
     char *argv[] = { (char *)tool, "-S", (char *)input, "-o", (char *)output, NULL };
     // an empty environment: the tool needs none, and the caller's DYLD_ and other variables are not handed on
     char *noenv[] = { NULL };
     if (!rc) rc = posix_spawn(&child, tool, &actions, NULL, argv, noenv);
     posix_spawn_file_actions_destroy(&actions);
-    if (rc) { nvlog("library: nvmtl-air-dis spawn failed: %s", strerror(rc)); return NO; }
+    if (rc) { NVLOG("library: nvmtl-air-dis spawn failed: %s", strerror(rc)); return NO; }
     uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + 20ull * 1000000000ull;
     int status = 0;
     for (;;) {
         pid_t result = waitpid(child, &status, WNOHANG);
         if (result == child) {
             if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return YES;
-            nvlog("library: nvmtl-air-dis failed (wait status %d)", status); return NO;
+            NVLOG("library: nvmtl-air-dis failed (wait status %d)", status); return NO;
         }
         if (result < 0 && errno != EINTR) {
-            nvlog("library: nvmtl-air-dis wait failed: %s", strerror(errno)); return NO;
+            NVLOG("library: nvmtl-air-dis wait failed: %s", strerror(errno)); return NO;
         }
         if (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) >= deadline) {
             kill(child, SIGKILL);
             while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
-            nvlog("library: nvmtl-air-dis exceeded 20-second limit"); return NO;
+            NVLOG("library: nvmtl-air-dis exceeded 20-second limit"); return NO;
         }
         usleep(10000);
     }
@@ -993,7 +993,7 @@ static void nvmtl_llvm_diagnostic(void *diagnostic, void *context) {
     (void)context;
     if (nvLLVMGetDiagInfoSeverity && nvLLVMGetDiagInfoSeverity(diagnostic) == 0) gAirError = 1;   // LLVMDSError
     char *message = nvLLVMGetDiagInfoDescription(diagnostic);
-    if (message) { nvlog("library: bitcode reader: %s", message); nvLLVMDisposeMessage(message); }
+    if (message) { NVLOG("library: bitcode reader: %s", message); nvLLVMDisposeMessage(message); }
 }
 static BOOL nvmtl_bitcode_reader_ready(void) {
     static dispatch_once_t once; static BOOL ready;
@@ -1003,8 +1003,8 @@ static BOOL nvmtl_bitcode_reader_ready(void) {
         NSString *path = [[@(info.dli_fname) stringByDeletingLastPathComponent]
                          stringByAppendingPathComponent:@"air-runtime/libLLVM.dylib"];
         void *library = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
-        if (!library) { nvlog("library: in-memory bitcode reader unavailable: %s", dlerror()); return; }
-#define NV_LLVM_LOAD(name) do { nv##name = (void *)dlsym(library, #name); if (!nv##name) { nvlog("library: bitcode reader missing " #name); return; } } while (0)
+        if (!library) { NVLOG("library: in-memory bitcode reader unavailable: %s", dlerror()); return; }
+#define NV_LLVM_LOAD(name) do { nv##name = (void *)dlsym(library, #name); if (!nv##name) { NVLOG_ERROR("library: bitcode reader missing " #name); return; } } while (0)
         NV_LLVM_LOAD(LLVMContextCreate);
         NV_LLVM_LOAD(LLVMContextDispose);
         NV_LLVM_LOAD(LLVMContextSetDiagnosticHandler);
@@ -1017,17 +1017,17 @@ static BOOL nvmtl_bitcode_reader_ready(void) {
         NV_LLVM_LOAD(LLVMGetDiagInfoDescription);
         // optional: absent in some builds, and its absence must not disable the reader
         nvLLVMGetDiagInfoSeverity = (int (*)(void *))dlsym(library, "LLVMGetDiagInfoSeverity");
-        if (!nvLLVMGetDiagInfoSeverity) nvlog("library: bitcode reader has no LLVMGetDiagInfoSeverity - reader errors are logged only");
+        if (!nvLLVMGetDiagInfoSeverity) NVLOG("library: bitcode reader has no LLVMGetDiagInfoSeverity - reader errors are logged only");
 #undef NV_LLVM_LOAD
         nvLLVMRunPasses = dlsym(library, "LLVMRunPasses"); nvLLVMCreatePassBuilderOptions = dlsym(library, "LLVMCreatePassBuilderOptions");
         nvLLVMDisposePassBuilderOptions = dlsym(library, "LLVMDisposePassBuilderOptions");
         nvLLVMGetErrorMessage = dlsym(library, "LLVMGetErrorMessage"); nvLLVMDisposeErrorMessage = dlsym(library, "LLVMDisposeErrorMessage");
         if (!nvLLVMRunPasses || !nvLLVMCreatePassBuilderOptions || !nvLLVMDisposePassBuilderOptions || !nvLLVMGetErrorMessage || !nvLLVMDisposeErrorMessage) {
-            nvLLVMRunPasses = NULL; nvlog("library: air unroll unavailable - libLLVM lacks the pass-builder API"); }
+            nvLLVMRunPasses = NULL; NVLOG("library: air unroll unavailable - libLLVM lacks the pass-builder API"); }
         if (nvLLVMRunPasses && !nvmtl_llvm_walk_load(&gLLVMWalk, library)) {
-            nvLLVMRunPasses = NULL; nvlog("library: air unroll unavailable - libLLVM lacks the IR-walk API the byte-GEP retype needs"); }
+            nvLLVMRunPasses = NULL; NVLOG("library: air unroll unavailable - libLLVM lacks the IR-walk API the byte-GEP retype needs"); }
         ready = YES;
-        nvlog("library: in-memory bitcode reader ready");
+        NVLOG("library: in-memory bitcode reader ready");
     });
     return ready;
 }
@@ -1054,16 +1054,16 @@ static NSString *nvmtl_air_in_memory(NSData *air) {
     // library the crashing thread held and what else was queued behind it.
     BOOL waited = pthread_mutex_trylock(&gAirLLVMLock) != 0;
     if (waited) pthread_mutex_lock(&gAirLLVMLock);
-    nvlog("library: reader enter %lu bytes thread %p%s", (unsigned long)air.length, (void *)pthread_self(), waited ? " (waited)" : "");
+    NVLOG("library: reader enter %lu bytes thread %p%s", (unsigned long)air.length, (void *)pthread_self(), waited ? " (waited)" : "");
     NSString *result = nvmtl_air_in_memory_unlocked(air);
-    nvlog("library: reader leave %lu bytes thread %p %s", (unsigned long)air.length, (void *)pthread_self(), result ? "ok" : "no text");
+    NVLOG("library: reader leave %lu bytes thread %p %s", (unsigned long)air.length, (void *)pthread_self(), result ? "ok" : "no text");
     pthread_mutex_unlock(&gAirLLVMLock);
     return result;
 }
 static NSString *nvmtl_air_in_memory_unlocked(NSData *air) {
     if (!nvmtl_bitcode_reader_ready()) return nil;
     if (air.length < 4 || air.length > NVMTL_AIR_MAX_BYTES) {
-        nvlog("library: bitcode blob is %lu bytes - outside [4, %u], not read in process",
+        NVLOG("library: bitcode blob is %lu bytes - outside [4, %u], not read in process",
               (unsigned long)air.length, NVMTL_AIR_MAX_BYTES);
         return nil;
     }
@@ -1078,30 +1078,30 @@ static NSString *nvmtl_air_in_memory_unlocked(NSData *air) {
             void *opts = nvLLVMCreatePassBuilderOptions();
             void *err = nvLLVMRunPasses(module, NVMTL_AIR_UNROLL_PIPELINE, NULL, opts);
             nvLLVMDisposePassBuilderOptions(opts);
-            if (err) { char *m = nvLLVMGetErrorMessage(err); nvlog("library: air unroll FAILED (%s) - translating as decoded", m ? m : "?"); if (m) nvLLVMDisposeErrorMessage(m); }
+            if (err) { char *m = nvLLVMGetErrorMessage(err); NVLOG_ERROR("library: air unroll FAILED (%s) - translating as decoded", m ? m : "?"); if (m) nvLLVMDisposeErrorMessage(m); }
             else { int rt = nvmtl_retype_byte_geps(&gLLVMWalk, module);
-                   nvlog("library: air unroll: simdgroup_matrix module (%lu bytes) unrolled + sroa, %d byte GEPs retyped", (unsigned long)air.length, rt); }
+                   NVLOG("library: air unroll: simdgroup_matrix module (%lu bytes) unrolled + sroa, %d byte GEPs retyped", (unsigned long)air.length, rt); }
         }
         // NVMTL_CANONICAL_POINTERS: inline single-use helpers and SROA so pointers reach the translator as plain SSA;
         // instcombine only when a pointer phi/select exists (it also rewrites typed GEPs to byte GEPs).
         if (getenv("NVMTL_CANONICAL_POINTERS")) {
-            if (!nvLLVMRunPasses) { gAirError = 1; nvlog("library: pointer canonicalization requires the LLVM pass-builder API"); }
+            if (!nvLLVMRunPasses) { gAirError = 1; NVLOG("library: pointer canonicalization requires the LLVM pass-builder API"); }
             else {
                 unsigned helpers = nvmtl_inline_single_use_helpers(&gLLVMWalk, module);
                 void *opts = nvLLVMCreatePassBuilderOptions();
                 void *err = nvLLVMRunPasses(module, "always-inline,function(sroa,simplifycfg)", NULL, opts);
-                nvlog("library: pointer canonicalization exposed %u single-use helpers", helpers);
+                NVLOG("library: pointer canonicalization exposed %u single-use helpers", helpers);
                 nvLLVMDisposePassBuilderOptions(opts);
                 if (!err && nvmtl_has_pointer_choice(&gLLVMWalk, module)) {
                     opts = nvLLVMCreatePassBuilderOptions();
                     err = nvLLVMRunPasses(module, "function(instcombine,simplifycfg)", NULL, opts);
                     nvLLVMDisposePassBuilderOptions(opts);
-                    nvlog("library: pointer selection simplification applied");
+                    NVLOG("library: pointer selection simplification applied");
                 }
                 if (err) {
                     gAirError = 1;
                     char *m = nvLLVMGetErrorMessage(err);
-                    nvlog("library: pointer canonicalization refused: %s", m ? m : "unknown LLVM error");
+                    NVLOG_ERROR("library: pointer canonicalization refused: %s", m ? m : "unknown LLVM error");
                     if (m) nvLLVMDisposeErrorMessage(m);
                 }
             }
@@ -1141,13 +1141,13 @@ static NSString *nvmtl_air_to_text(NSData *air) {
     }
 
     if (getenv("NVMTL_CANONICAL_POINTERS")) {
-        nvlog("library: canonical AIR unavailable; decoder fallback cannot satisfy this contract");
+        NVLOG_ERROR("library: canonical AIR unavailable; decoder fallback cannot satisfy this contract");
         return nil;
     }
     NSString *dir = NSTemporaryDirectory();
     NSString *inp = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"nvmtl-%d-%p.air", getpid(), air]];
     NSString *outp = [inp stringByAppendingPathExtension:@"ll"];
-    if (![air writeToFile:inp atomically:NO]) { nvlog("library: cannot write %s", inp.UTF8String); return nil; }
+    if (![air writeToFile:inp atomically:NO]) { NVLOG_ERROR("library: cannot write %s", inp.UTF8String); return nil; }
     if (!nvmtl_run_air_opt(inp.fileSystemRepresentation, outp.fileSystemRepresentation)) {
         unlink(inp.fileSystemRepresentation); unlink(outp.fileSystemRepresentation); return nil;
     }
@@ -1312,7 +1312,7 @@ NSSet<NSString *> *nvmtl_mtlb_extern_names_uncached(NSData *raw)
     NSUInteger pos = (NSUInteger)off + 4;
     for (uint32_t k = 0; k < count && pos + 4 <= n; k++) {
         uint32_t size = 0; memcpy(&size, b + pos, 4);
-        if (size < 4 || pos + size > n) { nvlog("mtlb: function list entry %u runs past the container - stopping", k); break; }
+        if (size < 4 || pos + size > n) { NVLOG("mtlb: function list entry %u runs past the container - stopping", k); break; }
         NSUInteger q = pos + 4, end = pos + size; NSString *name = nil; int type = -1;
         while (q + 4 <= end) {
             const uint8_t *tag = b + q; q += 4;
@@ -1364,7 +1364,7 @@ static NSData *nvmtl_cache_read(NSString *path) {
     if (!b) {
         if (st != NVMTL_CF_MISSING) {
             unsigned long k = atomic_fetch_add(&gCacheRefused, 1) + 1;
-            if (!(k & (k - 1))) nvlog("shader cache: refused and removed %s: %s [%lu refused so far]", path.lastPathComponent.UTF8String, nvmtl_cf_why(st), k);
+            if (!(k & (k - 1))) NVLOG_ERROR("shader cache: refused and removed %s: %s [%lu refused so far]", path.lastPathComponent.UTF8String, nvmtl_cf_why(st), k);
         }
         return nil;
     }
@@ -1375,7 +1375,7 @@ static int nvmtl_cache_write(NSString *path, NSData *d) {
     if (!path || !d) return EINVAL;
     if (nvmtl_vk_lost()) {
         unsigned long k = atomic_fetch_add(&gCacheSkippedLost, 1) + 1;
-        if (!(k & (k - 1))) nvlog("shader cache: not writing %s - the device is lost in this process [%lu skipped]", path.lastPathComponent.UTF8String, k);
+        if (!(k & (k - 1))) NVLOG("shader cache: not writing %s - the device is lost in this process [%lu skipped]", path.lastPathComponent.UTF8String, k);
         return -1;
     }
     return nvmtl_cf_write(path.fileSystemRepresentation, d.bytes, d.length);
@@ -1441,7 +1441,7 @@ NSData *nvmtl_compile_library_entry(NSData *air, NSString *ll, NSString *stage, 
             }
             gSpvMiss++;
             if (xlate(ll.UTF8String, stage.UTF8String, &spv, &spvn, err, sizeof err) != 0) {
-                nvlog("library: translate %s (%s) FAILED: %s", name.UTF8String, stage.UTF8String, err);
+                NVLOG_ERROR("library: translate %s (%s) FAILED: %s", name.UTF8String, stage.UTF8String, err);
                 nvmtl_translate_failure_note(sfKey, @(err));
                 nvmtl_failed_air_store(name, stage.UTF8String, err, ll);
                 nvmtl_sf_publish(sf, sfKey.UTF8String, NULL); nvmtl_sf_retire(sf, sfKey.UTF8String);
@@ -1457,7 +1457,7 @@ NSData *nvmtl_compile_library_entry(NSData *air, NSString *ll, NSString *stage, 
                         gSpvStored++;
                         atomic_fetch_add_explicit(&gSpvAdded, (unsigned long long)(stored.length + NVMTL_CF_FOOTER), memory_order_relaxed);
                     } else if (werr > 0) {
-                        nvlog("spvcache: STORE FAILED %s (%zu bytes): %s", file.lastPathComponent.UTF8String,
+                        NVLOG_ERROR("spvcache: STORE FAILED %s (%zu bytes): %s", file.lastPathComponent.UTF8String,
                               (size_t)stored.length, strerror(werr));
                     }
                     nvmtl_sf_retire(nvmtl_translate_flight(), flightKey.UTF8String);   // the file (or its failure) is final
@@ -1467,7 +1467,7 @@ NSData *nvmtl_compile_library_entry(NSData *air, NSString *ll, NSString *stage, 
         if (spv && xlate_free) xlate_free(spv, spvn);
         { double ms = (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - t0) / 1e6;
           nvtrace("XLATE %s %s %zu B %.1f ms %s", name.UTF8String, stage.UTF8String, (size_t)spvData.length, ms, hit ? "hit" : "miss"); }
-        nvlog("library: %s (%s) -> %zu bytes of SPIR-V (%s)", name.UTF8String, stage.UTF8String, (size_t)spvData.length, hit ? "cache hit" : "translated");
+        NVLOG("library: %s (%s) -> %zu bytes of SPIR-V (%s)", name.UTF8String, stage.UTF8String, (size_t)spvData.length, hit ? "cache hit" : "translated");
         if (getenv("NVMTL_REFLECT") && xlate_refl) {
             uint8_t *j = NULL; size_t jn = 0; char je[512] = { 0 };
             if (xlate_refl(ll.UTF8String, stage.UTF8String, &j, &jn, je, sizeof je) == 0) {
@@ -1475,12 +1475,12 @@ NSData *nvmtl_compile_library_entry(NSData *air, NSString *ll, NSString *stage, 
                 NSRange ab = [js rangeOfString:@"argument_buffer_fields"];
                 if (ab.location != NSNotFound) {
                     NSUInteger end = MIN(js.length, ab.location + 400);
-                    nvlog("reflect %s: %s", name.UTF8String, [[js substringWithRange:NSMakeRange(ab.location, end - ab.location)] UTF8String]);
-                } else nvlog("reflect %s: no argument_buffer_fields in %zu bytes of reflection", name.UTF8String, jn);
+                    NVLOG("reflect %s: %s", name.UTF8String, [[js substringWithRange:NSMakeRange(ab.location, end - ab.location)] UTF8String]);
+                } else NVLOG("reflect %s: no argument_buffer_fields in %zu bytes of reflection", name.UTF8String, jn);
                 if (xlate_free) xlate_free(j, jn);
-            } else nvlog("reflect %s FAILED: %s", name.UTF8String, je);
+            } else NVLOG_ERROR("reflect %s FAILED: %s", name.UTF8String, je);
         }
-    nvlog("library entry: spvcache %lu hit, %lu miss, %lu stored", gSpvHit, gSpvMiss, gSpvStored);
+    NVLOG("library entry: spvcache %lu hit, %lu miss, %lu stored", gSpvHit, gSpvMiss, gSpvStored);
     return spvData;
 }
 
@@ -1521,7 +1521,7 @@ static void nvmtl_pre_run(void *ctx) {
     }
     unsigned long done = atomic_fetch_add(&gPreDone, 1) + 1;
     if (done == atomic_load(&gPreQueued) || done % 1000 == 0)
-        nvlog("pretranslate: %lu of %lu queued shaders processed - %lu translated, %lu already cached, %lu skipped, %lu refused",
+        NVLOG_ERROR("pretranslate: %lu of %lu queued shaders processed - %lu translated, %lu already cached, %lu skipped, %lu refused",
               done, (unsigned long)atomic_load(&gPreQueued), (unsigned long)atomic_load(&gPreTranslated),
               (unsigned long)atomic_load(&gPreCached), (unsigned long)atomic_load(&gPreSkipped), (unsigned long)atomic_load(&gPreFailed));
 }
@@ -1538,7 +1538,7 @@ void nvmtl_pretranslate_library(NVMTLLibrary *lib) {
         }
         n++;
     }
-    nvlog("pretranslate: library of %lu entry points queued for background translation", n);
+    NVLOG("pretranslate: library of %lu entry points queued for background translation", n);
 }
 
 NSDictionary<NSString *, NSData *> *nvmtl_index_metallib_uncached(NSData *lib, NSDictionary **stageOut, NSDictionary **airOut, NSMutableArray *rec)
@@ -1570,12 +1570,12 @@ NSDictionary<NSString *, NSData *> *nvmtl_index_metallib_uncached(NSData *lib, N
                 if (ex.count) {
                     [rec addObject:@[@(i), ex, @"visible"]];
                     visible += ex.count;
-                    nvlog("library: dynamic-library blob %lu exports %lu function(s): %s", (unsigned long)found,
+                    NVLOG("library: dynamic-library blob %lu exports %lu function(s): %s", (unsigned long)found,
                           (unsigned long)ex.count, [[ex componentsJoinedByString:@","] UTF8String]);
                     continue;
                 }
             }
-            nvlog("library: blob %lu has no air entry-point metadata and no visible functions", (unsigned long)found);
+            NVLOG("library: blob %lu has no air entry-point metadata and no visible functions", (unsigned long)found);
             continue;
         }
         out[name] = air;
@@ -1584,7 +1584,7 @@ NSDictionary<NSString *, NSData *> *nvmtl_index_metallib_uncached(NSData *lib, N
         [rec addObject:@[@(i), name, stage]];
         i += off + size - 1;
     }
-    nvlog("library: metallib %lu bytes, %lu bitcode blobs, %lu entries indexed, %lu visible"
+    NVLOG("library: metallib %lu bytes, %lu bitcode blobs, %lu entries indexed, %lu visible"
           " | aircache %lu hit, %lu miss, %lu stored | spvcache %lu hit, %lu miss, %lu stored (%s)",
           (unsigned long)n, (unsigned long)found, (unsigned long)out.count, (unsigned long)visible,
           gAirHit, gAirMiss, gAirStored, gSpvHit, gSpvMiss, gSpvStored, nvmtl_aircache_dir().UTF8String);
@@ -1618,7 +1618,7 @@ static _Atomic unsigned long gLazyLibs, gLazyNames, gLazyForced, gLazyFail;
     _text = [NSMutableArray arrayWithCapacity:blob.count];
     for (NSUInteger i = 0; i < blob.count; i++) [_text addObject:(id)kCFNull];
     const unsigned long libs = atomic_fetch_add(&gLazyLibs, 1) + 1; atomic_fetch_add(&gLazyNames, slot.count);
-    if (!(libs & (libs - 1))) nvlog("lazy air: %lu disk-indexed libraries hold %lu names, %lu texts decoded on first use, %lu failed",
+    if (!(libs & (libs - 1))) NVLOG("lazy air: %lu disk-indexed libraries hold %lu names, %lu texts decoded on first use, %lu failed",
                                     libs, atomic_load(&gLazyNames), atomic_load(&gLazyForced), atomic_load(&gLazyFail));
     return self;
 }
@@ -1637,7 +1637,7 @@ static _Atomic unsigned long gLazyLibs, gLazyNames, gLazyForced, gLazyFail;
     NSString *ll = nvmtl_air_to_text(_blob[i]);
     if (!ll) {
         atomic_fetch_add(&gLazyFail, 1);
-        nvlog("lazy air: blob %lu (asked as \"%s\") has no text - the function is absent, as in the uncached index",
+        NVLOG("lazy air: blob %lu (asked as \"%s\") has no text - the function is absent, as in the uncached index",
               (unsigned long)i, [key description].UTF8String);
         return nil;
     }
@@ -1645,7 +1645,7 @@ static _Atomic unsigned long gLazyLibs, gLazyNames, gLazyForced, gLazyFail;
     if (_text[i] == (id)kCFNull) { _text[i] = ll; atomic_fetch_add(&gLazyForced, 1); } else ll = _text[i];
     os_unfair_lock_unlock(&_lk);
     const unsigned long f = atomic_load(&gLazyForced);
-    if (!(f & (f - 1))) nvlog("lazy air: %lu texts decoded on first use across %lu disk-indexed libraries holding %lu names (%lu failed)",
+    if (!(f & (f - 1))) NVLOG("lazy air: %lu texts decoded on first use across %lu disk-indexed libraries holding %lu names (%lu failed)",
                               f, atomic_load(&gLazyLibs), atomic_load(&gLazyNames), atomic_load(&gLazyFail));
     return ll;
 }
@@ -1658,7 +1658,7 @@ static NSDictionary *nvmtl_index_from_record(NSData *lib, NSDictionary *rec, NSD
     const int lazy = !getenv("NVMTL_NO_LAZYAIR"); NSMutableArray *blob = [NSMutableArray new];
     const int nocopy = !getenv("NVMTL_NO_NOCOPY");
     static _Atomic int nocopySaid;
-    if (nocopy && !atomic_exchange(&nocopySaid, 1)) nvlog("library index: disk-indexed blobs reference the container bytes (no copy; NVMTL_NO_NOCOPY=1 copies)");
+    if (nocopy && !atomic_exchange(&nocopySaid, 1)) NVLOG("library index: disk-indexed blobs reference the container bytes (no copy; NVMTL_NO_NOCOPY=1 copies)");
     for (NSArray *e in blobs) {
         if (![e isKindOfClass:NSArray.class] || e.count != 3 || ![e[0] isKindOfClass:NSNumber.class]) return nil;
         NSUInteger i = [e[0] unsignedIntegerValue];
@@ -1688,11 +1688,11 @@ static NSDictionary *nvmtl_index_metallib_disk(NSData *lib, NSData *key, NSDicti
         NSDictionary *fns = [rec isKindOfClass:NSDictionary.class] ? nvmtl_index_from_record(lib, rec, &st, &ai, &ext) : nil;
         if (fns) {
             objc_setAssociatedObject(ai, &gExternsKey, ext, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            nvlog("library index: DISK hit bytes=%lu entries=%lu names=%lu externs=%lu", (unsigned long)lib.length, (unsigned long)fns.count, (unsigned long)ai.count, (unsigned long)ext.count);
+            NVLOG("library index: DISK hit bytes=%lu entries=%lu names=%lu externs=%lu", (unsigned long)lib.length, (unsigned long)fns.count, (unsigned long)ai.count, (unsigned long)ext.count);
             if (stageOut) *stageOut = st; if (airOut) *airOut = ai;
             return fns;
         }
-        nvlog("library index: disk record %s does not validate against this library - rebuilding it", p.lastPathComponent.UTF8String);
+        NVLOG("library index: disk record %s does not validate against this library - rebuilding it", p.lastPathComponent.UTF8String);
     }
     NSMutableArray *rec = [NSMutableArray new]; NSDictionary *st = nil, *ai = nil;
     NSDictionary *fns = nvmtl_index_metallib_uncached(lib, &st, &ai, rec);
@@ -1705,8 +1705,8 @@ static NSDictionary *nvmtl_index_metallib_disk(NSData *lib, NSData *key, NSDicti
         const unsigned long blobs = (unsigned long)rec.count, externs = (unsigned long)ext.count;
         nvmtl_cache_io(^{
             if (out && [out writeToFile:tmp atomically:NO] && rename(tmp.fileSystemRepresentation, file.fileSystemRepresentation) == 0)
-                nvlog("library index: disk record stored (%lu blobs, %lu externs) %s", blobs, externs, file.lastPathComponent.UTF8String);
-            else { unlink(tmp.fileSystemRepresentation); nvlog("library index: could not store the disk record %s", file.lastPathComponent.UTF8String); }
+                NVLOG("library index: disk record stored (%lu blobs, %lu externs) %s", blobs, externs, file.lastPathComponent.UTF8String);
+            else { unlink(tmp.fileSystemRepresentation); NVLOG("library index: could not store the disk record %s", file.lastPathComponent.UTF8String); }
         });
     }
     return fns;
@@ -1736,7 +1736,7 @@ NSData *nvmtl_libkey_for_file(NSString *path, NSData *lib, const struct stat *be
     const int weak = getenv("NVMTL_LIBMEMO_WEAK_TEST") != NULL, noct = weak || getenv("NVMTL_LIBMEMO_NOCTIME_TEST") != NULL;
     struct stat now;
     if (stat(path.fileSystemRepresentation, &now) != 0 || !nvmtl_stat_same(before, &now) || (uint64_t)now.st_size != lib.length) {
-        nvlog("library key memo: %s changed while it was read (or cannot be stat'ed) - hashing the bytes, storing nothing", path.UTF8String);
+        NVLOG_ERROR("library key memo: %s changed while it was read (or cannot be stat'ed) - hashing the bytes, storing nothing", path.UTF8String);
         return nil; }
     uint8_t ph[CC_SHA256_DIGEST_LENGTH]; const char *pp = path.fileSystemRepresentation; CC_SHA256(pp, (CC_LONG)strlen(pp), ph);
     char name[48]; snprintf(name, sizeof name, "lk1-%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x.bin",
@@ -1750,17 +1750,17 @@ NSData *nvmtl_libkey_for_file(NSString *path, NSData *lib, const struct stat *be
             r.size == (uint64_t)now.st_size && r.mts == now.st_mtimespec.tv_sec &&
             (weak || r.mtn == now.st_mtimespec.tv_nsec) && (noct || (r.cts == now.st_ctimespec.tv_sec && r.ctn == now.st_ctimespec.tv_nsec));
         if (stat_eq && weak) {
-            nvlog("library key memo: NVMTL_LIBMEMO_WEAK_TEST served the recorded key for %s - no ctime, no content check (negative control only)", path.UTF8String);
+            NVLOG("library key memo: NVMTL_LIBMEMO_WEAK_TEST served the recorded key for %s - no ctime, no content check (negative control only)", path.UTF8String);
             return [NSData dataWithBytes:r.key length:sizeof r.key]; }
         if (stat_eq && !memcmp(r.edge, edge, sizeof edge)) {
             const unsigned long h = atomic_fetch_add(&gLkHit, 1) + 1;
-            if (!(h & (h - 1))) nvlog("library key memo: hit %lu (%lu B %s) - whole-library hash skipped; misses %lu stale %lu stored %lu%s",
+            if (!(h & (h - 1))) NVLOG("library key memo: hit %lu (%lu B %s) - whole-library hash skipped; misses %lu stale %lu stored %lu%s",
                                       h, (unsigned long)lib.length, path.lastPathComponent.UTF8String, atomic_load(&gLkMiss),
                                       atomic_load(&gLkStale), atomic_load(&gLkStored), noct ? " (NOCTIME_TEST: ctime ignored)" : "");
             return [NSData dataWithBytes:r.key length:sizeof r.key]; }
         if (stat_eq) {
             atomic_fetch_add(&gLkStale, 1);
-            nvlog("library key memo: STALE record refused for %s - stat matches%s but the first/last 64 KiB differ; re-hashing",
+            NVLOG_ERROR("library key memo: STALE record refused for %s - stat matches%s but the first/last 64 KiB differ; re-hashing",
                   path.UTF8String, noct ? " (ctime ignored by NOCTIME_TEST)" : "");
         }
     }
@@ -1777,8 +1777,8 @@ NSData *nvmtl_libkey_for_file(NSString *path, NSData *lib, const struct stat *be
     nvmtl_cache_io(^{
         if ([record writeToFile:tmp atomically:NO] && rename(tmp.fileSystemRepresentation, file.fileSystemRepresentation) == 0) {
             const unsigned long st = atomic_fetch_add(&gLkStored, 1) + 1;
-            if (!(st & (st - 1))) nvlog("library key memo: stored %lu (%lu B %s)", st, libBytes, base.UTF8String);
-        } else { unlink(tmp.fileSystemRepresentation); nvlog("library key memo: could not store %s", entry.UTF8String); }
+            if (!(st & (st - 1))) NVLOG("library key memo: stored %lu (%lu B %s)", st, libBytes, base.UTF8String);
+        } else { unlink(tmp.fileSystemRepresentation); NVLOG("library key memo: could not store %s", entry.UTF8String); }
     });
     return key;
 }
@@ -1805,7 +1805,7 @@ NSDictionary<NSString *, NSData *> *nvmtl_translate_metallib_k(NSData *lib, NSDa
         if(hit) {
             [lru removeObject:key];[lru addObject:key];
             if(stageOut)*stageOut=meta[0];if(airOut)*airOut=meta[1];
-            nvlog("library index: hit bytes=%lu retained=%lu entries=%lu",(unsigned long)lib.length,(unsigned long)retainedBytes,(unsigned long)entries.count);
+            NVLOG("library index: hit bytes=%lu retained=%lu entries=%lu",(unsigned long)lib.length,(unsigned long)retainedBytes,(unsigned long)entries.count);
             return hit;
         }
     }
@@ -1836,7 +1836,7 @@ NSDictionary<NSString *, NSData *> *nvmtl_translate_metallib_k(NSData *lib, NSDa
             }
             [weakEntries setObject:fns forKey:key];[lru addObject:key];
             if(cost<=budget){entries[key]=fns;retainedBytes+=cost;}
-            nvlog("library index: stored cost=%lu retained=%lu entries=%lu weak=%d",(unsigned long)cost,(unsigned long)retainedBytes,(unsigned long)lru.count,cost>budget);
+            NVLOG("library index: stored cost=%lu retained=%lu entries=%lu weak=%d",(unsigned long)cost,(unsigned long)retainedBytes,(unsigned long)lru.count,cost>budget);
         }
     }
     return fns;
@@ -1894,7 +1894,7 @@ static BOOL nvmtl_fc_spec_on(void)
         const char *e = getenv("NVMTL_FC_SPEC");
         const BOOL foreign = nvmtl_fc_spec_foreign();
         on = e && e[0] == '1' && !foreign;
-        nvlog("function constants: one module per function with specialization constants %s (NVMTL_FC_SPEC=%s%s)", on ? "on" : "off", e ?: "unset", foreign ? ", ignored: libmozglue loaded" : "");
+        NVLOG("function constants: one module per function with specialization constants %s (NVMTL_FC_SPEC=%s%s)", on ? "on" : "off", e ?: "unset", foreign ? ", ignored: libmozglue loaded" : "");
     }
     return on;
 }
@@ -1927,7 +1927,7 @@ static BOOL nvmtl_fc_spec_module(NSString *ll, NSString *stage, NSData **module,
                 [made appendBytes:hdr length:8]; [made appendBytes:t length:tn]; [made appendBytes:o length:on];
                 if (xlate_free) { xlate_free(o, on); xlate_free(t, tn); }
                 entry = made; tlen = (uint32_t)tn;
-                nvlog("fc spec: made the one module for this function: %lu B, %lu constants, %.1f ms", (unsigned long)on, (unsigned long)(tn / 20),
+                NVLOG("fc spec: made the one module for this function: %lu B, %lu constants, %.1f ms", (unsigned long)on, (unsigned long)(tn / 20),
                       (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - t0) / 1e6);
                 if (path) { NSData *stored = [entry copy]; NSString *file = [path copy]; nvmtl_cache_io(^{ (void)nvmtl_cache_write(file, stored); }); }
             }
@@ -1966,12 +1966,12 @@ NSData *nvmtl_translate_with_fc(NSString *ll, NSString *stage, const uint32_t *i
         NSString *why = nil;
         NSData *viaSpec = nvmtl_fc_via_spec(ll, stage, idx, sizes, payloads, n, &why);
         if (viaSpec) return viaSpec;
-        nvlog("function constants: the one-module path declined (%s); translating this set", why.UTF8String ?: "?");
+        NVLOG("function constants: the one-module path declined (%s); translating this set", why.UTF8String ?: "?");
     }
     if (xlate_fc(ll.UTF8String, stage.UTF8String, idx, sizes, payloads, n, &out, &out_len, e, sizeof e) != 0) {
         if (g_fc_expect_link && nvmtl_needs_visible_link(ll, @(e)))
-            nvlog("function constants: this function calls linked visible functions; it is specialized when its pipeline is created");
-        else nvlog("function constants: re-translate FAILED: %s", e);
+            NVLOG("function constants: this function calls linked visible functions; it is specialized when its pipeline is created");
+        else NVLOG_ERROR("function constants: re-translate FAILED: %s", e);
         // NVMTL_FC_FAIL_DUMP=<dir>: keep the refused module (AIR text, stage, constant values, error) so the refusal can be
         // replayed offline against the translator; nothing is written unless the variable is set.
         nvmtl_fc_dump(getenv("NVMTL_FC_FAIL_DUMP"), ll, stage, idx, sizes, payloads, n, e);
@@ -2041,7 +2041,7 @@ static void nvmtl_fcwarm_record(NVMTLAirDigest *ad, NSData *key) {
     nvmtl_cache_io(^{
         int fd = open(file.fileSystemRepresentation, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
         if (fd < 0) return;
-        if (write(fd, append.bytes, append.length) != (ssize_t)append.length) nvlog("fc warm-up: record write failed: %s", strerror(errno));
+        if (write(fd, append.bytes, append.length) != (ssize_t)append.length) NVLOG("fc warm-up: record write failed: %s", strerror(errno));
         close(fd);
     });
 }
@@ -2136,7 +2136,7 @@ static void nvmtl_fcwarm_kick(NSString *ll, NVMTLAirDigest *ad, NSString *mine) 
                         : nvmtl_translate_with_fc(ll, stage, idx, sz, pay, n, &e);
             // written here, not on the cache-io queue, so the file is there when the group finishes
             if (spv && nvmtl_is_spirv(spv) && nvmtl_cache_write(path, spv) == 0) gFcStored++;   // same framed format the reader proves
-            else if (!spv && e) nvlog("fc warm-up: a recorded set no longer translates: %s", e.UTF8String);
+            else if (!spv && e) NVLOG("fc warm-up: a recorded set no longer translates: %s", e.UTF8String);
             os_unfair_lock_lock(&gFcWarmLock);
             if (gFcWarmInFlight[path] == g) [gFcWarmInFlight removeObjectForKey:path];
             os_unfair_lock_unlock(&gFcWarmLock);
@@ -2149,7 +2149,7 @@ static void nvmtl_fcwarm_kick(NSString *ll, NVMTLAirDigest *ad, NSString *mine) 
         if (taken) continue;
         queued++;
     }
-    if (queued) nvlog("fc warm-up: %u recorded variant(s) of this function translating in the background", queued);
+    if (queued) NVLOG("fc warm-up: %u recorded variant(s) of this function translating in the background", queued);
 }
 // A miss whose file a background translation is writing waits for it rather than translating again. A set still waiting
 // in the list is taken back instead and translated by the caller at once: after a translator update WindowServer's main
@@ -2162,9 +2162,9 @@ static BOOL nvmtl_fcwarm_join(NSString *path) {
     if (waiting) { [gFcWarmPending removeObject:path]; [gFcWarmJob removeObjectForKey:path]; [gFcWarmInFlight removeObjectForKey:path]; }
     os_unfair_lock_unlock(&gFcWarmLock);
     if (!g) return NO;
-    if (waiting) { dispatch_group_leave(g); nvlog("fc warm-up: TOOK BACK a set nobody had started; translating it here"); return NO; }
+    if (waiting) { dispatch_group_leave(g); NVLOG("fc warm-up: TOOK BACK a set nobody had started; translating it here"); return NO; }
     const long timedOut = dispatch_group_wait(g, dispatch_time(DISPATCH_TIME_NOW, (int64_t)NVMTL_FCWARM_JOIN_SEC * NSEC_PER_SEC));
-    nvlog("fc warm-up: JOINED the background translation%s", timedOut ? " - it did not finish in time, translating here" : "");
+    NVLOG("fc warm-up: JOINED the background translation%s", timedOut ? " - it did not finish in time, translating here" : "");
     return !timedOut;
 }
 
@@ -2219,7 +2219,7 @@ NSData *nvmtl_translate_with_fc_cached(NSString *ll, NSString *stage, NSString *
         if (magic == 0x07230203) {
             gFcHit++; nvmtl_cache_touch(path);
             [nvmtl_memo() setObject:hit forKey:memoKey cost:hit.length];
-            nvlog("fc cache: HIT %s %lu B %.1f ms [%lu hit, %lu miss, %lu stored]", name.UTF8String,
+            NVLOG("fc cache: HIT %s %lu B %.1f ms [%lu hit, %lu miss, %lu stored]", name.UTF8String,
                   (unsigned long)hit.length, (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - t0) / 1e6,
                   gFcHit, gFcMiss, gFcStored);
             nvmtl_fc_note_lookup();
@@ -2245,7 +2245,7 @@ NSData *nvmtl_translate_with_fc_cached(NSString *ll, NSString *stage, NSString *
                 nvmtl_cache_io(^{ if (nvmtl_cache_write(file, stored) == 0) gFcStored++; });
             }
             if (fcCacheOn && nvmtl_is_spirv(result)) [nvmtl_memo() setObject:result forKey:memoKey cost:result.length];
-            nvlog("fc cache: miss %s %lu B %.1f ms [%lu hit, %lu miss, %lu stored]", name.UTF8String,
+            NVLOG("fc cache: miss %s %lu B %.1f ms [%lu hit, %lu miss, %lu stored]", name.UTF8String,
                   (unsigned long)result.length, (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - t0) / 1e6,
                   gFcHit, gFcMiss, gFcStored);
         }
@@ -2279,13 +2279,13 @@ static int nvmtl_reflect_air(NVMTLFunction *function, NSString *ll, NSString *st
         if (dropped) { snprintf(e, elen, "function constant reflection refused %lu malformed value(s)", (unsigned long)dropped); return -1; }
         if (n) {
             int rc = xlate_refl_fc(ll.UTF8String, stage.UTF8String, idx, sz, pay, n, j, jn, e, elen);
-            nvlog("reflection: %s carried %zu function constant(s) into reflection (rc %d)",
+            NVLOG("reflection: %s carried %zu function constant(s) into reflection (rc %d)",
                   function->_fname.UTF8String ?: "?", n, rc);
             return rc;
         }
     }
     if (have && !xlate_refl_fc)
-        nvlog("reflection: %s carries %lu function constant(s) but this translator exports no "
+        NVLOG("reflection: %s carries %lu function constant(s) but this translator exports no "
               "nvmtl_reflect_fc - any binding slot derived from a function constant WILL reflect at 0",
               function->_fname.UTF8String ?: "?", (unsigned long)fc.count);
     return xlate_refl(ll.UTF8String, stage.UTF8String, j, jn, e, elen);
@@ -2311,7 +2311,7 @@ static NSData *nvmtl_reflect_air_cached(NVMTLFunction *function, NSString *ll, N
         if ([obj isKindOfClass:[NSDictionary class]] && [(NSDictionary *)obj count]) {
             unsigned long hn = ++gRfHit; nvmtl_cache_touch(path);
             [nvmtl_memo() setObject:hit forKey:memoKey cost:hit.length];
-            if (!(hn & (hn - 1))) nvlog("refl cache: HIT %s %lu B %.2f ms [%lu hit, %lu miss, %lu stored]", function ? function->_fname.UTF8String : "?",
+            if (!(hn & (hn - 1))) NVLOG("refl cache: HIT %s %lu B %.2f ms [%lu hit, %lu miss, %lu stored]", function ? function->_fname.UTF8String : "?",
                                         (unsigned long)hit.length, (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - t0) / 1e6, hn, (unsigned long)gRfMiss, (unsigned long)gRfStored);
             return hit;
         }
@@ -2327,7 +2327,7 @@ static NSData *nvmtl_reflect_air_cached(NVMTLFunction *function, NSString *ll, N
         nvmtl_cache_io(^{ if (nvmtl_cache_write(file, stored) == 0) gRfStored++; });
     }
     if (useCache && [obj isKindOfClass:[NSDictionary class]] && [(NSDictionary *)obj count]) [nvmtl_memo() setObject:d forKey:memoKey cost:d.length];
-    if (!(mn & (mn - 1))) nvlog("refl cache: miss %s %zu B %.2f ms [%lu hit, %lu miss, %lu stored]", function ? function->_fname.UTF8String : "?",
+    if (!(mn & (mn - 1))) NVLOG("refl cache: miss %s %zu B %.2f ms [%lu hit, %lu miss, %lu stored]", function ? function->_fname.UTF8String : "?",
                                 jn, (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - t0) / 1e6, (unsigned long)gRfHit, mn, (unsigned long)gRfStored);
     return d;
 }
@@ -2357,7 +2357,7 @@ static NSData *nvmtl_translate_link_cached(NSString *ll, NSString *stage, const 
         memcpy(&magic, hit.bytes, 4);
         if (magic == 0x07230203) {
             unsigned long hn = ++gLkHit; nvmtl_cache_touch(path);
-            if (!(hn & (hn - 1))) nvlog("link cache: HIT %lu B %.2f ms [%lu hit, %lu miss, %lu stored]", (unsigned long)hit.length,
+            if (!(hn & (hn - 1))) NVLOG("link cache: HIT %lu B %.2f ms [%lu hit, %lu miss, %lu stored]", (unsigned long)hit.length,
                                         (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - t0) / 1e6, hn, (unsigned long)gLkMiss, (unsigned long)gLkStored);
             return hit;
         }
@@ -2368,7 +2368,7 @@ static NSData *nvmtl_translate_link_cached(NSString *ll, NSString *stage, const 
         NSData *stored = [result copy]; NSString *file = [path copy];
         nvmtl_cache_io(^{ if (nvmtl_cache_write(file, stored) == 0) gLkStored++; });
     }
-    if (!(mn & (mn - 1))) nvlog("link cache: miss %lu B %.2f ms [%lu hit, %lu miss, %lu stored]", (unsigned long)result.length,
+    if (!(mn & (mn - 1))) NVLOG("link cache: miss %lu B %.2f ms [%lu hit, %lu miss, %lu stored]", (unsigned long)result.length,
                                 (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - t0) / 1e6, (unsigned long)gLkHit, mn, (unsigned long)gLkStored);
     return result;
 }
@@ -2379,16 +2379,16 @@ NSDictionary *nvmtl_function_reflection(NVMTLFunction *function)
     @synchronized (function) {
         if (function->_refl) return function->_refl.count ? function->_refl : nil;
         function->_refl = @{};
-        if (!nvmtl_xlate_ready() || !xlate_refl) { nvlog("reflection: translator not ready — %s cannot be reflected", function->_fname.UTF8String ?: "?"); return nil; }
+        if (!nvmtl_xlate_ready() || !xlate_refl) { NVLOG_ERROR("reflection: translator not ready — %s cannot be reflected", function->_fname.UTF8String ?: "?"); return nil; }
         NSString *ll = function->_air, *stage = function->_stage, *name = function->_fname;
-        if (!ll || !stage.length) { nvlog("reflection: %s has no AIR — cannot be reflected", name.UTF8String ?: "?"); return nil; }
+        if (!ll || !stage.length) { NVLOG_ERROR("reflection: %s has no AIR — cannot be reflected", name.UTF8String ?: "?"); return nil; }
         char e[512] = { 0 };
         NSData *d = nvmtl_reflect_air_cached(function, ll, stage, e, sizeof e);
-        if (!d) { nvlog("reflection for %s FAILED: %s", name.UTF8String, e); return nil; }
+        if (!d) { NVLOG_ERROR("reflection for %s FAILED: %s", name.UTF8String, e); return nil; }
         size_t jn = d.length;
         NSDictionary *refl = [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL];
         if ([refl isKindOfClass:[NSDictionary class]] && refl.count) function->_refl = refl;
-        else nvlog("reflection for %s: JSON did not parse (%zu bytes)", name.UTF8String, jn);
+        else NVLOG("reflection for %s: JSON did not parse (%zu bytes)", name.UTF8String, jn);
         return function->_refl.count ? function->_refl : nil;
     }
 }
@@ -2494,10 +2494,10 @@ NSDictionary *nvmtl_air_names(NVMTLFunction *fn)
             nodes[[line substringToIndex:eq.location]] = line;
             if (!entryLine && [line rangeOfString:entryNeedle].location != NSNotFound) entryLine = line;
         }
-        if (!entryLine) { nvlog("air names: no entry node for %s", fname.UTF8String); return fn->_airNames; }
+        if (!entryLine) { NVLOG("air names: no entry node for %s", fname.UTF8String); return fn->_airNames; }
         NSRange nr = [entryLine rangeOfString:entryNeedle];
         NSArray *erefs = [[entryLine substringFromIndex:nr.location + nr.length] componentsSeparatedByString:@", "];
-        if (erefs.count < 2) { nvlog("air names: the entry node for %s has %lu reference(s) after the function, no argument list — "
+        if (erefs.count < 2) { NVLOG("air names: the entry node for %s has %lu reference(s) after the function, no argument list — "
             "nothing named", fname.UTF8String, (unsigned long)erefs.count); return fn->_airNames; }
         NSString *argsRef = [erefs[1] stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"} "]];
         NSString *argsLine = nodes[argsRef]; if (!argsLine) return fn->_airNames;
@@ -2524,7 +2524,7 @@ NSDictionary *nvmtl_air_names(NVMTLFunction *fn)
             }
         }
         NSUInteger np = 0; for (NSArray *pm in plain.allValues) np += pm.count;
-        nvlog("air names: %s — %lu argument(s), %lu struct member(s) named, %lu plain-struct member(s)", fname.UTF8String, (unsigned long)args.count, (unsigned long)members.count, (unsigned long)np);
+        NVLOG("air names: %s — %lu argument(s), %lu struct member(s) named, %lu plain-struct member(s)", fname.UTF8String, (unsigned long)args.count, (unsigned long)members.count, (unsigned long)np);
         return fn->_airNames;
     }
 }
@@ -2616,7 +2616,7 @@ NSArray<NSDictionary *> *nvmtl_argbuf_fields(NVMTLFunction *function, NSUInteger
     NSMutableArray *mine = [NSMutableArray new];
     for (NSDictionary *f in all)
         if ([f[@"buffer_index"] unsignedLongValue] == ownerBufferIndex) [mine addObject:f];
-    nvlog("argument encoder: %s buffer(%lu) has %lu field(s)", name.UTF8String, (unsigned long)ownerBufferIndex, (unsigned long)mine.count);
+    NVLOG("argument encoder: %s buffer(%lu) has %lu field(s)", name.UTF8String, (unsigned long)ownerBufferIndex, (unsigned long)mine.count);
     return mine;
 }
 
@@ -2796,20 +2796,20 @@ NSArray<NSDictionary *> *nvmtl_embedded_bindings(NVMTLFunction *function)
         const char *who = function->_fname.UTF8String ?: "?";
         NSString *ll = function->_air, *stage = function->_stage;
         if (!ll || !stage.length) {
-            nvlog("embedded: %s has no AIR to reflect — its argument-buffer resources CANNOT be resolved", who);
+            NVLOG("embedded: %s has no AIR to reflect — its argument-buffer resources CANNOT be resolved", who);
             function->_embedded = @[];
             return function->_embedded;
         }
         uint8_t *j = NULL; size_t jn = 0; char e[512] = { 0 };
         if (!nvmtl_xlate_ready() || !xlate_refl) {
-            nvlog("embedded: no reflection in this translator — %s's argument-buffer resources CANNOT be resolved", who);
+            NVLOG("embedded: no reflection in this translator — %s's argument-buffer resources CANNOT be resolved", who);
             function->_embedded = @[];
             return function->_embedded;
         }
         (void)j; (void)jn;
         NSData *d = nvmtl_reflect_air_cached(function, ll, stage, e, sizeof e);
         if (!d) {
-            nvlog("embedded: reflection for %s FAILED: %s — resources NOT resolved", who, e);
+            NVLOG_ERROR("embedded: reflection for %s FAILED: %s — resources NOT resolved", who, e);
             function->_embedded = @[];
             return function->_embedded;
         }
@@ -2824,9 +2824,9 @@ NSArray<NSDictionary *> *nvmtl_embedded_bindings(NVMTLFunction *function)
                     [kind isEqualToString:@"EmbeddedArgBufferSampler"]) [mine addObject:b];
             }
         } else {
-            nvlog("embedded: reflection for %s has no bindings array — resources NOT resolved", who);
+            NVLOG("embedded: reflection for %s has no bindings array — resources NOT resolved", who);
         }
-        if (mine.count) nvlog("embedded: %s reaches %lu resource(s) through argument buffers", who, (unsigned long)mine.count);
+        if (mine.count) NVLOG("embedded: %s reaches %lu resource(s) through argument buffers", who, (unsigned long)mine.count);
         function->_embedded = mine;
         return function->_embedded;
     }
@@ -2840,7 +2840,7 @@ NSData *nvmtl_translate_variant_uncached(NVMTLFunction *fn, NSDictionary *states
     uint32_t lens[32] = {0}; uint32_t high = 0;
     for (NSString *k in tgLen) {
         NSInteger idx = k.integerValue; NSUInteger len = [tgLen[k] unsignedIntegerValue];
-        if (idx < 0 || idx >= 32) { nvlog("threadgroup index %ld is outside 0..31 — IGNORED", (long)idx); continue; }
+        if (idx < 0 || idx >= 32) { NVLOG("threadgroup index %ld is outside 0..31 — IGNORED", (long)idx); continue; }
         lens[idx] = (uint32_t)len; if ((uint32_t)idx + 1 > high) high = (uint32_t)idx + 1;
     }
     if (high && xlate_tglen) xlate_tglen(lens, high);
@@ -2875,12 +2875,12 @@ NSData *nvmtl_translate_variant_uncached(NVMTLFunction *fn, NSDictionary *states
                     fx[fn2++] = FH[bytes[nfc-1][q] >> 4]; fx[fn2++] = FH[bytes[nfc-1][q] & 15];
                 }
                 fx[fn2] = 0;
-                nvlog("ZFC idx %-4u size %-2u bytes %s", idx[nfc-1], sz[nfc-1], fx);
+                NVLOG("ZFC idx %-4u size %-2u bytes %s", idx[nfc-1], sz[nfc-1], fx);
             }
         }
         if(xlate_fc(fn->_air.UTF8String,fn->_stage.UTF8String,idx,sz,pay,nfc,&out,&len,e,sizeof e)) { if(err)*err=@(e); }
         else { data=[NSData dataWithBytes:out length:len]; xlate_free(out,len);
-               nvlog("threadgroup variant: %s re-specialized with %zu constant(s) -> %lu B",
+               NVLOG("threadgroup variant: %s re-specialized with %zu constant(s) -> %lu B",
                      fn->_fname.UTF8String, nfc, (unsigned long)data.length); }
     } else {
         if(xlate(fn->_air.UTF8String,fn->_stage.UTF8String,&out,&len,e,sizeof e)) { if(err)*err=@(e); }
@@ -2903,10 +2903,10 @@ NSData *nvmtl_translate_variant(NVMTLFunction *fn, NSDictionary *states, NSDicti
     NSData *mem=[nvmtl_memo() objectForKey:memoKey];
     if(mem){nvmtl_cache_touch(path);return mem;}
     NSData *hit=nvmtl_cache_read(path);uint32_t magic=0;
-    if(hit.length>=20 && hit.length%4==0){memcpy(&magic,hit.bytes,4);if(magic==0x07230203){[nvmtl_memo() setObject:hit forKey:memoKey cost:hit.length];nvlog("variant cache: hit %s",fn->_fname.UTF8String);return hit;}}
+    if(hit.length>=20 && hit.length%4==0){memcpy(&magic,hit.bytes,4);if(magic==0x07230203){[nvmtl_memo() setObject:hit forKey:memoKey cost:hit.length];NVLOG("variant cache: hit %s",fn->_fname.UTF8String);return hit;}}
     NSData *result=nvmtl_translate_variant_uncached(fn,states,tgLen,err);
     if(result){if(nvmtl_is_spirv(result))[nvmtl_memo() setObject:result forKey:memoKey cost:result.length];NSData *keep=[result copy];NSString *file=[path copy],*entry=[fn->_fname copy];
-        nvmtl_cache_io(^{BOOL stored=file&&nvmtl_cache_write(file,keep)==0;nvlog("variant cache: miss %s stored=%d",entry.UTF8String,stored);});}
+        nvmtl_cache_io(^{BOOL stored=file&&nvmtl_cache_write(file,keep)==0;NVLOG("variant cache: miss %s stored=%d",entry.UTF8String,stored);});}
     return result;
 }
 
@@ -2956,7 +2956,7 @@ NSData *nvmtl_translate_samplers_amp(NVMTLFunction *fn, NSDictionary *states, ui
 static NSError *nvmtl_link_err(NSString *m) {
     /* "FAILED" keeps this line in the release syslog (nvmtl_log_failure): a refused link makes the caller's
      * pipeline nil, and RenderBox only reports that as a <private> "precondition failure". */
-    nvlog("link FAILED: %s", m.UTF8String);
+    NVLOG_ERROR("link FAILED: %s", m.UTF8String);
     return [NSError errorWithDomain:@"NVMTL" code:4 userInfo:@{NSLocalizedDescriptionKey: m}];
 }
 
@@ -3029,8 +3029,8 @@ static NSString *nvmtl_link_candidate_air(NVMTLFunction *cf, NSString **nameOut)
         else {
             NSString *renamed = nvmtl_air_defines(air, cf->_fname) ? nvmtl_air_rename_global(air, cf->_fname, cf->_specName) : nil;
             if (renamed) { air = renamed; name = cf->_specName;
-                nvlog("link: \"%s\" renamed to its specializedName \"%s\"", cf->_fname.UTF8String, cf->_specName.UTF8String); }
-            else nvlog("link: specializedName \"%s\" of \"%s\" could not be applied - FAILED to rename its AIR", cf->_specName.UTF8String, cf->_fname.UTF8String);
+                NVLOG("link: \"%s\" renamed to its specializedName \"%s\"", cf->_fname.UTF8String, cf->_specName.UTF8String); }
+            else NVLOG_ERROR("link: specializedName \"%s\" of \"%s\" could not be applied - FAILED to rename its AIR", cf->_specName.UTF8String, cf->_fname.UTF8String);
         }
     }
     if (nameOut) *nameOut = name;
@@ -3043,7 +3043,7 @@ static NSString *nvmtl_link_candidate_air(NVMTLFunction *cf, NSString **nameOut)
 // (a format or step function outside its table, an unaligned stride) fails the pipeline with the reason instead of
 // running it with the wrong strides.
 static NSError *nvmtl_stagein_err(NSString *m) {
-    nvlog("%s", m.UTF8String);
+    NVLOG("%s", m.UTF8String);
     return [NSError errorWithDomain:MTLLibraryErrorDomain code:MTLLibraryErrorCompileFailure userInfo:@{NSLocalizedDescriptionKey: m}];
 }
 static NSString *nvmtl_stage_in_words(MTLStageInputOutputDescriptor *sd, NSMutableData *words) {
@@ -3099,7 +3099,7 @@ NVMTLFunction *nvmtl_kernel_with_stage_in(NVMTLFunction *fn, MTLStageInputOutput
             return nil;
         }
         @synchronized (memo) { memo[key] = spirv; }
-        nvlog("compute stage-in: \"%s\" translated with %lu word(s) of layout -> %lu B", fn->_fname.UTF8String, (unsigned long)(words.length / 4), (unsigned long)spirv.length);
+        NVLOG("compute stage-in: \"%s\" translated with %lu word(s) of layout -> %lu B", fn->_fname.UTF8String, (unsigned long)(words.length / 4), (unsigned long)spirv.length);
     }
     NVMTLFunction *sf = [NVMTLFunction new];
     sf->_spirv = spirv; sf->_fname = fn->_fname; sf->_stage = fn->_stage; sf->_air = fn->_air; sf->_fc = fn->_fc;
@@ -3153,7 +3153,7 @@ static BOOL nvmtl_mtlb_dynamic(NSData *raw, NSString **nameOut, NSArray<NSString
 }
 
 static NSError *nvmtl_b41_err(NSString *m) {
-    nvlog("%s", m.UTF8String);
+    NVLOG("%s", m.UTF8String);
     return [NSError errorWithDomain:@"NVMTL" code:5 userInfo:@{NSLocalizedDescriptionKey: m}];
 }
 
@@ -3210,7 +3210,7 @@ static NVMTLFunction *nvmtl_link_dylibs(NVMTLFunction *fn, NSArray *dylibs, NSEr
     NSString *linked = [[NSString alloc] initWithBytes:out length:(len && out[len-1] == 0) ? len - 1 : len encoding:NSUTF8StringEncoding];
     xlate_free(out, len);
     if (!linked) { if (err) *err = nvmtl_b41_err(@"dylib: linked AIR is not UTF-8"); return nil; }
-    nvlog("dylib: \"%s\" extern(s) %s resolved from %zu module(s):%s (%lu -> %lu B AIR)", fn->_fname.UTF8String, want.UTF8String, n,
+    NVLOG("dylib: \"%s\" extern(s) %s resolved from %zu module(s):%s (%lu -> %lu B AIR)", fn->_fname.UTF8String, want.UTF8String, n,
           from.UTF8String, (unsigned long)fn->_air.length, (unsigned long)linked.length);
     NVMTLFunction *df = [NVMTLFunction new];
     df->_spirv = nil; df->_fname = fn->_fname; df->_stage = fn->_stage; df->_air = linked; df->_fc = fn->_fc;
@@ -3407,12 +3407,12 @@ id<MTLFunction> nvmtl_link_stage(id<MTLFunction> kIn, MTLLinkedFunctions *lfIn, 
         for (NSString *nm in @[cf->_specName ?: @"", cf.name ?: @"", cf->_fname ?: @""])
             if (nm.length && !mods[nm] && nvmtl_air_defines(air, nm)) mods[nm] = air;
         for (NSString *ki in cf->_fc) {
-            if (fc[ki] && ![fc[ki] isEqual:cf->_fc[ki]]) nvlog("link: constant %s differs between linked functions - first kept", ki.UTF8String);
+            if (fc[ki] && ![fc[ki] isEqual:cf->_fc[ki]]) NVLOG("link: constant %s differs between linked functions - first kept", ki.UTF8String);
             else fc[ki] = cf->_fc[ki];
         }
     }
     [fc addEntriesFromDictionary:fn->_fc ?: @{}];
-    nvlog("link: \"%s\" references %s; %lu linked function(s):%s", fn->_fname.UTF8String,
+    NVLOG("link: \"%s\" references %s; %lu linked function(s):%s", fn->_fname.UTF8String,
           [[refs componentsJoinedByString:@","] UTF8String], (unsigned long)cands.count, seen.UTF8String);
     NSMutableArray *missing = [NSMutableArray new];
     for (NSString *s in refs) {
@@ -3423,7 +3423,7 @@ id<MTLFunction> nvmtl_link_stage(id<MTLFunction> kIn, MTLLinkedFunctions *lfIn, 
         if (!mods[s]) [missing addObject:s];
     }
     if (missing.count)
-        nvlog("link: \"%s\": no linked function supplies %s - left unresolved; translation refuses it if a call survives the constants",
+        NVLOG_ERROR("link: \"%s\": no linked function supplies %s - left unresolved; translation refuses it if a call survives the constants",
               fn->_fname.UTF8String, [[missing componentsJoinedByString:@", "] UTF8String]);
     NSArray *keys = mods.allKeys; size_t n = keys.count;
     const char **syms = calloc(n ? n : 1, sizeof *syms), **mls = calloc(n ? n : 1, sizeof *mls);
@@ -3441,7 +3441,7 @@ id<MTLFunction> nvmtl_link_stage(id<MTLFunction> kIn, MTLLinkedFunctions *lfIn, 
         for (NSString *s in mods) {
             if (nvmtl_air_reads_function_table(mods[s])) {
                 usesTable = YES;
-                nvlog("link: \"%s\": the table is read by linked function %s, not by the entry - taking the visible-table path",
+                NVLOG("link: \"%s\": the table is read by linked function %s, not by the entry - taking the visible-table path",
                       fn->_fname.UTF8String, s.UTF8String);
                 break;
             }
@@ -3474,7 +3474,7 @@ id<MTLFunction> nvmtl_link_stage(id<MTLFunction> kIn, MTLLinkedFunctions *lfIn, 
         for (NSUInteger i = 0; i < tc.count; i++) { NVMTLFunction *cf = tc[i]; NSString *cn = nil; NSString *ca = nvmtl_link_candidate_air(cf, &cn);
             [keep addObject:cn ?: @""]; [keep addObject:ca ?: @""];
             cs[i] = [keep[2 * i] UTF8String]; cm[i] = [keep[2 * i + 1] UTF8String]; }
-        nvlog("link: \"%s\" reads a visible function table - %lu table candidate(s), %zu direct reference(s)", fn->_fname.UTF8String, (unsigned long)tc.count, nr);
+        NVLOG("link: \"%s\" reads a visible function table - %lu table candidate(s), %zu direct reference(s)", fn->_fname.UTF8String, (unsigned long)tc.count, nr);
         rc = xlate_link_rt(fn->_air.UTF8String, fn->_stage.UTF8String, rs, rm, nr, cs, cm, tc.count, &out, &len, e, sizeof e);
         free(rs); free(rm); free(cs); free(cm);
     } else
@@ -3496,7 +3496,7 @@ id<MTLFunction> nvmtl_link_stage(id<MTLFunction> kIn, MTLLinkedFunctions *lfIn, 
         [fn->_air writeToFile:[dir stringByAppendingFormat:@"/%@.kernel.ll", fn->_fname] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
         [linked writeToFile:[dir stringByAppendingFormat:@"/%@.linked.ll", fn->_fname] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
         for (NSString *nm in mods) [mods[nm] writeToFile:[dir stringByAppendingFormat:@"/mod.%@.ll", nm] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
-        nvlog("link: dumped to %s", dir.UTF8String);
+        NVLOG("link: dumped to %s", dir.UTF8String);
     }
     size_t nfc = fc.count, k2 = 0;
     uint32_t *idx = calloc(nfc ? nfc : 1, sizeof *idx), *sz = calloc(nfc ? nfc : 1, sizeof *sz);
@@ -3532,7 +3532,7 @@ id<MTLFunction> nvmtl_link_stage(id<MTLFunction> kIn, MTLLinkedFunctions *lfIn, 
             NVMTLFunction *mf = [NVMTLFunction new];
             mf->_fname = fn->_fname; mf->_stage = fn->_stage; mf->_air = linked; mf->_fc = [fc copy];
             mf->_lib = fn->_lib; mf->_fcv = fn->_fcv; mf->_specName = fn->_specName; mf->_sassKernel = sass;
-            nvlog("link: \"%s\" runs from its compiled machine code; no translation", fn->_fname.UTF8String);
+            NVLOG("link: \"%s\" runs from its compiled machine code; no translation", fn->_fname.UTF8String);
             return mf;
         }
     }
@@ -3549,7 +3549,7 @@ id<MTLFunction> nvmtl_link_stage(id<MTLFunction> kIn, MTLLinkedFunctions *lfIn, 
     }
     if (dumpDir)
         [spv writeToFile:[dumpDir stringByAppendingFormat:@"/%@.spv", fn->_fname] atomically:YES];
-    nvlog("link: \"%s\" linked %lu -> %lu B AIR, %zu constant(s) -> %lu B SPIR-V", fn->_fname.UTF8String,
+    NVLOG("link: \"%s\" linked %lu -> %lu B AIR, %zu constant(s) -> %lu B SPIR-V", fn->_fname.UTF8String,
           (unsigned long)fn->_air.length, (unsigned long)linked.length, k2, (unsigned long)spv.length);
     NVMTLFunction *nf = [NVMTLFunction new];
     nf->_spirv = spv; nf->_fname = fn->_fname; nf->_stage = fn->_stage; nf->_air = linked; nf->_fc = [fc copy];
@@ -3569,14 +3569,14 @@ id<MTLFunction> nvmtl_link_stage(id<MTLFunction> kIn, MTLLinkedFunctions *lfIn, 
             if ([c isKindOfClass:[NVMTLFunction class]] && ((NVMTLFunction *)c)->_air.length)
                 [tc addObject:c];
         if (tc.count)
-            nvlog("link: \"%s\" reads no table but links %lu function(s) - recorded so their handles resolve",
+            NVLOG("link: \"%s\" reads no table but links %lu function(s) - recorded so their handles resolve",
                   nf->_fname.UTF8String, (unsigned long)tc.count);
     }
     if (tc.count) {
         objc_setAssociatedObject(nf, &kNVMTLTableFns, [tc copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         // say WHICH function object carries the candidate list, so a pipeline that later
         //    reports "(0 linked)" can be matched against it by name and object identity.
-        nvlog("link: \"%s\" carries %lu table candidate(s) on function %p",
+        NVLOG("link: \"%s\" carries %lu table candidate(s) on function %p",
               nf->_fname.UTF8String, (unsigned long)tc.count, (__bridge void *)nf);
     }
     return nf;
@@ -3592,8 +3592,8 @@ id<MTLFunction> nvmtl_link_stage(id<MTLFunction> kIn, MTLLinkedFunctions *lfIn, 
 @implementation NVMTLVisibleFunctionTable
 - (void)setFunction:(id<MTLFunctionHandle>)f atIndex:(NSUInteger)i {
     { static _Atomic unsigned n; if (atomic_fetch_add(&n, 1) < 8) { FILE *lg = nvmtl_log_begin(); if (lg) { fprintf(lg, "pid %d NVMTL: RTBIND visible table setFunction slot %lu <- %s id %llu\n", getpid(), (unsigned long)i, f ? [[f name] UTF8String] : "nil", f && [(id)f isKindOfClass:[NVMTLFunctionHandle class]] ? (unsigned long long)((NVMTLFunctionHandle *)f)->_id : 0ull); nvmtl_log_end(lg); } } }
-    if (i >= _n) { nvlog("visible function table: setFunction atIndex:%lu beyond %lu slots - IGNORED", (unsigned long)i, (unsigned long)_n); return; }
-    if (f && ![(id)f isKindOfClass:[NVMTLFunctionHandle class]]) { nvlog("visible function table: foreign handle %s - slot %lu set NULL", NSStringFromClass([(id)f class]).UTF8String, (unsigned long)i); f = nil; }
+    if (i >= _n) { NVLOG("visible function table: setFunction atIndex:%lu beyond %lu slots - IGNORED", (unsigned long)i, (unsigned long)_n); return; }
+    if (f && ![(id)f isKindOfClass:[NVMTLFunctionHandle class]]) { NVLOG("visible function table: foreign handle %s - slot %lu set NULL", NSStringFromClass([(id)f class]).UTF8String, (unsigned long)i); f = nil; }
     ((uint64_t *)_buf.contents)[i] = f ? ((NVMTLFunctionHandle *)f)->_id : 0;
 }
 - (void)setFunctions:(const id<MTLFunctionHandle> [])fs withRange:(NSRange)r {
@@ -3620,35 +3620,35 @@ id<MTLFunction> nvmtl_link_stage(id<MTLFunction> kIn, MTLLinkedFunctions *lfIn, 
 @implementation NVMTLIntersectionFunctionTable
 - (uint64_t *)nvmtlWords { return (uint64_t *)_buf.contents; }
 - (void)setFunction:(id<MTLFunctionHandle>)f atIndex:(NSUInteger)i {
-    if (i >= _n) { nvlog("intersection function table: setFunction atIndex:%lu beyond %lu slots - IGNORED", (unsigned long)i, (unsigned long)_n); return; }
-    if (f && ![(id)f isKindOfClass:[NVMTLFunctionHandle class]]) { nvlog("intersection function table: foreign handle %s - slot %lu set NULL", NSStringFromClass([(id)f class]).UTF8String, (unsigned long)i); f = nil; }
+    if (i >= _n) { NVLOG("intersection function table: setFunction atIndex:%lu beyond %lu slots - IGNORED", (unsigned long)i, (unsigned long)_n); return; }
+    if (f && ![(id)f isKindOfClass:[NVMTLFunctionHandle class]]) { NVLOG("intersection function table: foreign handle %s - slot %lu set NULL", NSStringFromClass([(id)f class]).UTF8String, (unsigned long)i); f = nil; }
     [self nvmtlWords][NVMTL_IFT_BUFFERS + i] = f ? ((NVMTLFunctionHandle *)f)->_id : 0;
 }
 - (void)setFunctions:(const id<MTLFunctionHandle> [])fs withRange:(NSRange)r {
     for (NSUInteger k = 0; k < r.length; k++) [self setFunction:fs[k] atIndex:r.location + k];
 }
 - (void)setOpaqueTriangleIntersectionFunctionWithSignature:(MTLIntersectionFunctionSignature)s atIndex:(NSUInteger)i {
-    if (i >= _n) { nvlog("intersection function table: opaque triangle atIndex:%lu beyond %lu slots - IGNORED", (unsigned long)i, (unsigned long)_n); return; }
+    if (i >= _n) { NVLOG("intersection function table: opaque triangle atIndex:%lu beyond %lu slots - IGNORED", (unsigned long)i, (unsigned long)_n); return; }
     [self nvmtlWords][NVMTL_IFT_BUFFERS + i] = NVMTL_IFT_OPAQUE;
 }
 - (void)setOpaqueTriangleIntersectionFunctionWithSignature:(MTLIntersectionFunctionSignature)s withRange:(NSRange)r {
     for (NSUInteger k = 0; k < r.length; k++) [self setOpaqueTriangleIntersectionFunctionWithSignature:s atIndex:r.location + k];
 }
 - (void)setOpaqueCurveIntersectionFunctionWithSignature:(MTLIntersectionFunctionSignature)s atIndex:(NSUInteger)i {
-    nvlog("intersection function table: opaque CURVE function at %lu is not carried (no curve geometry) - slot left as it was", (unsigned long)i);
+    NVLOG("intersection function table: opaque CURVE function at %lu is not carried (no curve geometry) - slot left as it was", (unsigned long)i);
 }
 - (void)setOpaqueCurveIntersectionFunctionWithSignature:(MTLIntersectionFunctionSignature)s withRange:(NSRange)r {
-    nvlog("intersection function table: opaque CURVE functions %lu+%lu are not carried (no curve geometry)", (unsigned long)r.location, (unsigned long)r.length);
+    NVLOG("intersection function table: opaque CURVE functions %lu+%lu are not carried (no curve geometry)", (unsigned long)r.location, (unsigned long)r.length);
 }
 - (void)setBuffer:(id<MTLBuffer>)b offset:(NSUInteger)off atIndex:(NSUInteger)i {
-    if (i >= NVMTL_IFT_BUFFERS) { nvlog("intersection function table: setBuffer atIndex:%lu beyond Metal's 31 - IGNORED", (unsigned long)i); return; }
+    if (i >= NVMTL_IFT_BUFFERS) { NVLOG("intersection function table: setBuffer atIndex:%lu beyond Metal's 31 - IGNORED", (unsigned long)i); return; }
     [self nvmtlWords][i] = b ? b.gpuAddress + off : 0;
 }
 - (void)setBuffers:(const id<MTLBuffer> [])bs offsets:(const NSUInteger [])offs withRange:(NSRange)r {
     for (NSUInteger k = 0; k < r.length; k++) [self setBuffer:bs[k] offset:offs[k] atIndex:r.location + k];
 }
 - (void)setVisibleFunctionTable:(id<MTLVisibleFunctionTable>)t atBufferIndex:(NSUInteger)i {
-    if (t && ![(id)t isKindOfClass:[NVMTLVisibleFunctionTable class]]) { nvlog("intersection function table: foreign visible table %s - REFUSED", NSStringFromClass([(id)t class]).UTF8String); return; }
+    if (t && ![(id)t isKindOfClass:[NVMTLVisibleFunctionTable class]]) { NVLOG_ERROR("intersection function table: foreign visible table %s - REFUSED", NSStringFromClass([(id)t class]).UTF8String); return; }
     [self setBuffer:t ? ((NVMTLVisibleFunctionTable *)t)->_buf : nil offset:0 atIndex:i];
 }
 - (void)setVisibleFunctionTables:(const id<MTLVisibleFunctionTable> [])ts withBufferRange:(NSRange)r {
@@ -3674,10 +3674,10 @@ id<MTLFunction> nvmtl_link_stage(id<MTLFunction> kIn, MTLLinkedFunctions *lfIn, 
 static id<MTLIntersectionFunctionTable> nvmtl_ift_new(MTLIntersectionFunctionTableDescriptor *d, const char *what) {
     const NSUInteger n = d.functionCount ? d.functionCount : 1, bytes = (NVMTL_IFT_BUFFERS + n) * sizeof(uint64_t);
     id<MTLBuffer> b = [(id<MTLDevice>)gNVMTLMainDevice newBufferWithLength:bytes options:MTLResourceStorageModeShared];
-    if (!b) { nvlog("%s: intersection function table of %lu slot(s) - buffer allocation FAILED -> nil", what, (unsigned long)n); return nil; }
+    if (!b) { NVLOG_ERROR("%s: intersection function table of %lu slot(s) - buffer allocation FAILED -> nil", what, (unsigned long)n); return nil; }
     memset(b.contents, 0, bytes);
     NVMTLIntersectionFunctionTable *t = [NVMTLIntersectionFunctionTable new]; t->_buf = b; t->_n = n;
-    nvlog("%s: intersection function table, %lu slot(s) -> %p", what, (unsigned long)n, t);
+    NVLOG("%s: intersection function table, %lu slot(s) -> %p", what, (unsigned long)n, t);
     return t;
 }
 
@@ -3713,7 +3713,7 @@ id nvmtl_new_dylib(id<MTLLibrary> lib, NSError **err) {
     }
     NSString *nm = nil; nvmtl_mtlb_dynamic(l->_raw, &nm, NULL);
     NVMTLDynamicLibrary *d = [NVMTLDynamicLibrary new]; d->_lib = l; d->_installName = nm;
-    nvlog("newDynamicLibrary: %lu exported function(s), installName %s", (unsigned long)l->_airs.count, nm.UTF8String ?: "(none)");
+    NVLOG("newDynamicLibrary: %lu exported function(s), installName %s", (unsigned long)l->_airs.count, nm.UTF8String ?: "(none)");
     return d;
 }
 id nvmtl_new_dylib_url(NSURL *url, NSError **err) {
@@ -3732,10 +3732,10 @@ void nvmtl_render_keep_linked(id ps, id<MTLFunction> vf, id<MTLFunction> ff) {
 static id<MTLVisibleFunctionTable> nvmtl_vft_new(MTLVisibleFunctionTableDescriptor *d, const char *what) {
     NSUInteger n = d.functionCount ? d.functionCount : 1;
     id<MTLBuffer> b = [(id<MTLDevice>)gNVMTLMainDevice newBufferWithLength:n * sizeof(uint64_t) options:MTLResourceStorageModeShared];
-    if (!b) { nvlog("%s newVisibleFunctionTableWithDescriptor: %lu slots - buffer allocation FAILED -> nil", what, (unsigned long)n); return nil; }
+    if (!b) { NVLOG_ERROR("%s newVisibleFunctionTableWithDescriptor: %lu slots - buffer allocation FAILED -> nil", what, (unsigned long)n); return nil; }
     memset(b.contents, 0, n * sizeof(uint64_t));
     NVMTLVisibleFunctionTable *t = [NVMTLVisibleFunctionTable new]; t->_buf = b; t->_n = n;
-    nvlog("%s newVisibleFunctionTableWithDescriptor: %lu slot(s) -> %p", what, (unsigned long)n, t);
+    NVLOG("%s newVisibleFunctionTableWithDescriptor: %lu slot(s) -> %p", what, (unsigned long)n, t);
     return t;
 }
 
@@ -3766,7 +3766,7 @@ NSString *nvmtl_archive_key_render(MTLRenderPipelineDescriptor *d) {
 - (BOOL)nvmtlAdd:(NSString *)key what:(const char *)what error:(NSError **)err {
     if (!key) { if (err) *err = nvmtl_b41_err([NSString stringWithFormat:@"binary archive: %s names a function this driver did not make - not added", what]); return NO; }
     @synchronized (self) { [_keys addObject:key]; }
-    nvlog("binary archive %p: added %s", self, key.UTF8String);
+    NVLOG("binary archive %p: added %s", self, key.UTF8String);
     return YES;
 }
 - (BOOL)addComputePipelineFunctionsWithDescriptor:(MTLComputePipelineDescriptor *)d error:(NSError **)err {
@@ -3784,7 +3784,7 @@ NSString *nvmtl_archive_key_render(MTLRenderPipelineDescriptor *d) {
     return NO;
 }
 - (BOOL)addLibraryWithDescriptor:(MTLStitchedLibraryDescriptor *)d error:(NSError **)err {
-    nvlog("binary archive %p: addLibraryWithDescriptor - a stitched library compiles on demand here; nothing to record", self);
+    NVLOG("binary archive %p: addLibraryWithDescriptor - a stitched library compiles on demand here; nothing to record", self);
     return YES;
 }
 - (BOOL)addFunctionWithDescriptor:(MTLFunctionDescriptor *)d library:(id<MTLLibrary>)lib error:(NSError **)err {
@@ -3795,7 +3795,7 @@ NSString *nvmtl_archive_key_render(MTLRenderPipelineDescriptor *d) {
     NSError *pe = nil;
     NSData *pl = [NSPropertyListSerialization dataWithPropertyList:@{@"format": @"NVMTLBinaryArchive", @"version": @1, @"keys": keys}
                                                             format:NSPropertyListBinaryFormat_v1_0 options:0 error:&pe];
-    if (pl && [pl writeToURL:url options:NSDataWritingAtomic error:&pe]) { nvlog("binary archive %p: serialized %lu key(s) to %s", self, (unsigned long)keys.count, url.path.UTF8String); return YES; }
+    if (pl && [pl writeToURL:url options:NSDataWritingAtomic error:&pe]) { NVLOG("binary archive %p: serialized %lu key(s) to %s", self, (unsigned long)keys.count, url.path.UTF8String); return YES; }
     if (err) *err = nvmtl_b41_err([NSString stringWithFormat:@"binary archive serializeToURL: %@ - %@", url.path, pe.localizedDescription ?: @"?"]);
     return NO;
 }
@@ -3810,17 +3810,17 @@ id nvmtl_new_binary_archive(MTLBinaryArchiveDescriptor *d, NSError **err) {
         if ([pl isKindOfClass:[NSDictionary class]] && [pl[@"format"] isEqual:@"NVMTLBinaryArchive"] && [pl[@"keys"] isKindOfClass:[NSArray class]]) {
             for (id k in pl[@"keys"]) if ([k isKindOfClass:[NSString class]]) [a->_keys addObject:k];
         } else
-            nvlog("newBinaryArchiveWithDescriptor: %s is not an archive this driver wrote (%lu B) - opened EMPTY, every lookup misses",
+            NVLOG("newBinaryArchiveWithDescriptor: %s is not an archive this driver wrote (%lu B) - opened EMPTY, every lookup misses",
                   d.url.path.UTF8String, (unsigned long)data.length);
     }
-    nvlog("newBinaryArchiveWithDescriptor: %s -> %p, %lu key(s)", d.url ? d.url.path.UTF8String : "(new)", a, (unsigned long)a->_keys.count);
+    NVLOG("newBinaryArchiveWithDescriptor: %s -> %p, %lu key(s)", d.url ? d.url.path.UTF8String : "(new)", a, (unsigned long)a->_keys.count);
     return a;
 }
 NSString *nvmtl_archive_refusal(NSArray *archives, NSString *key) {
     if (!archives.count) return nil;
     for (id a in archives)
         if (![a isKindOfClass:[NVMTLBinaryArchive class]]) {
-            nvlog("binary archive: fail-on-miss against a foreign %s - NOT enforced", NSStringFromClass([a class]).UTF8String);
+            NVLOG("binary archive: fail-on-miss against a foreign %s - NOT enforced", NSStringFromClass([a class]).UTF8String);
             return nil;
         }
     if (!key) return nil;
@@ -3848,7 +3848,7 @@ static NSUInteger nvmtl_mesh_stage_max(NVMTLMeshInfo *mi, NVMTLComputePipelineSt
     if (k) return [k maxTotalThreadsPerThreadgroup];
     uint32_t inv = 0; nvmtl_vk_limits(NULL, NULL, NULL, &inv, NULL);
     NSUInteger v = inv ?: nvmtl_compute_maxt();
-    nvlog("mesh pipeline \"%s\": the %s stage's lowered kernel is out of reach - its limit answers the device's %lu", mi->_name.UTF8String, stage, (unsigned long)v);
+    NVLOG("mesh pipeline \"%s\": the %s stage's lowered kernel is out of reach - its limit answers the device's %lu", mi->_name.UTF8String, stage, (unsigned long)v);
     return v;
 }
 @implementation NVMTLRenderPipelineState (AppsPSOMesh)
@@ -3866,7 +3866,7 @@ static NSUInteger nvmtl_mesh_stage_max(NVMTLMeshInfo *mi, NVMTLComputePipelineSt
 @implementation NVMTLMeshBinds @end
 
 static id nvmtl_mesh_fail(NSError **err, NSString *why) {
-    nvlog("mesh pipeline: %s", why.UTF8String);
+    NVLOG("mesh pipeline: %s", why.UTF8String);
     if (err) *err = [NSError errorWithDomain:@"NVMTL" code:42 userInfo:@{NSLocalizedDescriptionKey: why}];
     return nil;
 }

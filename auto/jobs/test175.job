@@ -1,0 +1,20 @@
+JOB_ID="test175"
+JOB_MODE="plugin"
+JOB_BUILD='set -e; bash scripts/build_nvmtl_plugin_auto.sh --flavor release; STAGE="$STAGE" bash scripts/build_xlate_auto.sh --flavor release; M="$STAGE/plugin/NVMTLDriver.bundle/Contents/MacOS/NVMTLDriver"; strings -a "$M" > "$ROOT/tmp/test175_diag/release_strings.txt"; grep -q "NVMTL_FLAVOR=release" "$ROOT/tmp/test175_diag/release_strings.txt"; ! grep -q "NVMTL_FLAVOR=dev" "$ROOT/tmp/test175_diag/release_strings.txt"; ! grep -q "NVMTL_DEBUG=1" "$ROOT/tmp/test175_diag/release_strings.txt"; for p in nvmtl-dump-request nvmtl-trace-request nvmtl-noseed nvmtl-passtime-request; do ! grep -q -- "$p" "$ROOT/tmp/test175_diag/release_strings.txt"; done; nm -gU "$M" | grep -q "_g_nvmtl_log_runtime$"; nm -gU "$M" | grep -q "_nvlog_error$"; echo READY'
+JOB_KEXT=""
+JOB_NVK=0
+JOB_PLUGIN=1
+JOB_REBUILD_AUXKC=0
+JOB_SYNC_USB_EFI=0
+JOB_REBOOT=0
+JOB_TEST="custom"
+JOB_TEST_CMD='rc=0; bash scripts/log_flavor_test.sh || rc=1; bash scripts/face_detection_test.sh || rc=1; bash scripts/msaa_sysmem_fault_test.sh || rc=1; bash scripts/status_docs_test.sh || rc=1; bash scripts/core_regression_test.sh || rc=1; if [ "$rc" = 0 ]; then echo "RESULT OK"; else echo "RESULT FAIL"; fi; exit $rc'
+JOB_PASS_REGEX="RESULT OK"
+JOB_TEST_TIMEOUT=600
+JOB_WAIT_NVACCEL=1
+JOB_READY_TIMEOUT=120
+JOB_ENSURE_WIFI=1
+JOB_ACTION="stop"
+JOB_AGENT_PROMPT="iterate"
+JOB_MAX_BOOTS=1
+JOB_NOTES="test175 deploy Release flavor with layered log macros (inline install, no reboot): build NVMTLDriver release (NVMTL_RELEASE=1 + nvmtl_log.h: fast cached g_nvmtl_log_runtime gate for NVLOG/NVLOG_PERIODIC; NVLOG_ERROR direct syslog; opts NVMTL_PROCESS_ENV=1 for tests) and translator release; install plugin via nvauto-root; run log_flavor_test (release markers, gate symbol, no log without opt-in, opt-in log works), face_detection_test, msaa_sysmem_fault_test, status_docs_test, core_regression_test. Expected RESULT OK. Debug flavor built separately in tmp/test175_diag/debug-stage and verified NVMTL_FLAVOR=dev/NVMTL_DEBUG=1."

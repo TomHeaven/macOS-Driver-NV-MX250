@@ -19,18 +19,18 @@ static void nvbt(const char *tag, int *count, int max);
 - (id)newBufferWithBytesNoCopy:(void *)a0 length:(NSUInteger)a1 options:(NSUInteger)a2 deallocator:(id)a3
 {
     const MTLStorageMode sm = (MTLStorageMode)((a2 >> MTLResourceStorageModeShift) & 0xF);
-    if (!a1) { nvlog("newBufferWithBytesNoCopy: zero length -> nil (the deallocator is not called)"); return nil; }
+    if (!a1) { NVLOG("newBufferWithBytesNoCopy: zero length -> nil (the deallocator is not called)"); return nil; }
     if (sm == MTLStorageModePrivate || sm == MTLStorageModeMemoryless) {
-        nvlog("newBufferWithBytesNoCopy: storage mode %d -> nil (a real driver ABORTS: storageModePrivate incompatible with ...WithBytes variant of newBuffer)", (int)sm);
+        NVLOG("newBufferWithBytesNoCopy: storage mode %d -> nil (a real driver ABORTS: storageModePrivate incompatible with ...WithBytes variant of newBuffer)", (int)sm);
         return nil; }
     if (!a0) {
         NVMTLBuffer *z = (NVMTLBuffer *)[self newBufferWithLength:a1 options:a2];
-        if (!z) { nvlog("newBufferWithBytesNoCopy: NULL pointer, %lu bytes: no buffer to stand in -> nil", (unsigned long)a1); return nil; }
+        if (!z) { NVLOG("newBufferWithBytesNoCopy: NULL pointer, %lu bytes: no buffer to stand in -> nil", (unsigned long)a1); return nil; }
         void *zc = [z contents];
         if (zc) { memset(zc, 0, a1); if (z->_shadow.map) [z didModifyRange:NSMakeRange(0, a1)]; }
         if (a3) { void (^user)(void *, NSUInteger) = [a3 copy]; const NSUInteger n = a1;
                   z->_hostDealloc = ^(void *p, NSUInteger l) { (void)p; (void)l; user(NULL, n); }; }
-        { static int said; if (!said++) nvlog("newBufferWithBytesNoCopy: NULL pointer, %lu bytes -> a zero-filled buffer of our own; its deallocator gets (NULL, %lu)", (unsigned long)a1, (unsigned long)a1); }
+        { static int said; if (!said++) NVLOG("newBufferWithBytesNoCopy: NULL pointer, %lu bytes -> a zero-filled buffer of our own; its deallocator gets (NULL, %lu)", (unsigned long)a1, (unsigned long)a1); }
         return z;
     }
     NVMTLBuffer *b = [NVMTLBuffer new];
@@ -54,16 +54,16 @@ static void nvbt(const char *tag, int *count, int max);
     if (vramMin == NSUIntegerMax) {
         const char *e = getenv("NVMTL_MANAGED_VRAM_MIN");
         vramMin = e && *e ? (NSUInteger)strtoull(e, NULL, 0) : 0;
-        nvlog("newBufferWithBytesNoCopy: managed buffers from %lu bytes get a VRAM copy (NVMTL_MANAGED_VRAM_MIN=%s)",
+        NVLOG("newBufferWithBytesNoCopy: managed buffers from %lu bytes get a VRAM copy (NVMTL_MANAGED_VRAM_MIN=%s)",
               (unsigned long)vramMin, e ? e : "unset");
     }
     if (sm == MTLStorageModeManaged && a1 >= vramMin && nvmtl_vk_buffer_import_host(a0, a1, &b->_shadow) == 0) {
         if (nvmtl_vk_buffer_create(a1, 0, &b->_b) == 0) {
             [b didModifyRange:NSMakeRange(0, a1)];
-            { static int said; if (!said++) nvlog("newBufferWithBytesNoCopy: managed %lu bytes -> VRAM copy, caller's pages are the shadow", (unsigned long)a1); }
+            { static int said; if (!said++) NVLOG("newBufferWithBytesNoCopy: managed %lu bytes -> VRAM copy, caller's pages are the shadow", (unsigned long)a1); }
             return b;
         }
-        nvlog("newBufferWithBytesNoCopy: managed %lu bytes: VRAM refused - the GPU reads the caller's pages directly", (unsigned long)a1);
+        NVLOG_ERROR("newBufferWithBytesNoCopy: managed %lu bytes: VRAM refused - the GPU reads the caller's pages directly", (unsigned long)a1);
         b->_b = b->_shadow; memset(&b->_shadow, 0, sizeof b->_shadow);
         return b;
     }
@@ -74,14 +74,14 @@ static void nvbt(const char *tag, int *count, int max);
     if (sm == MTLStorageModeManaged && a1 >= vramMin) {
         static int owned = -1;
         if (owned < 0) { const char *e = getenv("NVMTL_MANAGED_OWNED_VRAM"); owned = e && e[0] == '1';
-                         nvlog("newBufferWithBytesNoCopy: unimportable managed ranges %s (NVMTL_MANAGED_OWNED_VRAM=%s)", owned ? "get a VRAM copy with owned staging" : "use the system-memory copy", e ? e : "unset"); }
+                         NVLOG("newBufferWithBytesNoCopy: unimportable managed ranges %s (NVMTL_MANAGED_OWNED_VRAM=%s)", owned ? "get a VRAM copy with owned staging" : "use the system-memory copy", e ? e : "unset"); }
         if (owned) {
             nvmtl_swc *s = (nvmtl_swc *)calloc(1, sizeof *s);
             memset(&b->_shadow, 0, sizeof b->_shadow);
             if (s && nvmtl_swc_init(s, a1) == 0 && nvmtl_vk_buffer_create(a1, 1, &b->_shadow) == 0 && b->_shadow.map &&
                 nvmtl_vk_buffer_create(a1, 0, &b->_b) == 0 && !b->_b.map) {
                 b->_hostPtr = a0; b->_hostLen = (size_t)a1; b->_swc = s;
-                { static int said; if (!said++) nvlog("newBufferWithBytesNoCopy: managed %lu bytes at %p cannot be imported -> VRAM copy with owned staging", (unsigned long)a1, a0); }
+                { static int said; if (!said++) NVLOG_ERROR("newBufferWithBytesNoCopy: managed %lu bytes at %p cannot be imported -> VRAM copy with owned staging", (unsigned long)a1, a0); }
                 return b;
             }
             if (s) { nvmtl_swc_free(s); free(s); }
@@ -89,35 +89,35 @@ static void nvbt(const char *tag, int *count, int max);
             memset(&b->_shadow, 0, sizeof b->_shadow);
             if (b->_b.buf) nvmtl_vk_buffer_destroy(&b->_b);
             memset(&b->_b, 0, sizeof b->_b);
-            nvlog("newBufferWithBytesNoCopy: managed %lu bytes: VRAM copy refused - the system-memory copy", (unsigned long)a1);
+            NVLOG_ERROR("newBufferWithBytesNoCopy: managed %lu bytes: VRAM copy refused - the system-memory copy", (unsigned long)a1);
         }
     }
     if (nvmtl_vk_buffer_import_host(a0, a1, &b->_b) == 0) {
-        static int said; if (!said++) nvlog("newBufferWithBytesNoCopy: IMPORTED the caller's pages (%lu bytes at %p) \u2014 zero copy", (unsigned long)a1, a0);
+        static int said; if (!said++) NVLOG("newBufferWithBytesNoCopy: IMPORTED the caller's pages (%lu bytes at %p) \u2014 zero copy", (unsigned long)a1, a0);
         return b;
     }
     if (nvmtl_vk_buffer_create(a1, 1, &b->_b) || !b->_b.map) {
         nvmtl_alloc_failed("newBufferWithBytesNoCopy");
-        nvlog("newBufferWithBytesNoCopy: could neither import nor allocate %lu bytes -> nil", (unsigned long)a1);
+        NVLOG("newBufferWithBytesNoCopy: could neither import nor allocate %lu bytes -> nil", (unsigned long)a1);
         return nil;
     }
     memcpy(b->_b.map, a0, a1);
     b->_hostPtr = a0; b->_hostLen = (size_t)a1;
-    { static int said; if (!said++) nvlog("newBufferWithBytesNoCopy: COPIED %lu bytes at %p (import alignment %zu) \u2014 resynced at every submission",
+    { static int said; if (!said++) NVLOG("newBufferWithBytesNoCopy: COPIED %lu bytes at %p (import alignment %zu) \u2014 resynced at every submission",
                                           (unsigned long)a1, a0, nvmtl_vk_host_import_align()); }
     return b;
 }
-- (id)newBufferWithDescriptor:(id)a0 { nvlog("newBufferWithDescriptor: -> nil (not built yet)"); return nil; }
-- (id)newBufferWithIOSurface:(IOSurfaceRef)a0 { nvlog("newBufferWithIOSurface: -> nil (not built yet)"); return nil; }
-- (id)newIndirectCommandBufferWithDescriptor:(id)a0 maxCount:(NSUInteger)a1 options:(NSUInteger)a2 { nvlog("newIndirectCommandBufferWithDescriptor:maxCount:options: -> nil (not built yet)"); return nil; }
-- (id)newIndirectComputeCommandEncoderWithBuffer:(id)a0 { nvlog("newIndirectComputeCommandEncoderWithBuffer: -> nil (not built yet)"); return nil; }
-- (id)newIndirectRenderCommandEncoderWithBuffer:(id)a0 { nvlog("newIndirectRenderCommandEncoderWithBuffer: -> nil (not built yet)"); return nil; }
-- (id)newMotionEstimationPipelineWithDescriptor:(id)a0 { nvlog("newMotionEstimationPipelineWithDescriptor: -> nil (not built yet)"); return nil; }
-- (id)newVisibleFunctionTableWithDescriptor:(id)a0 { nvlog("newVisibleFunctionTableWithDescriptor: -> nil (not built yet)"); return nil; }
-- (void)receive:(id)a0 { nvlog("receive: (ignored)"); }
-- (void)reserveResourceIndicesForResourceType:(NSUInteger)a0 indices:(NSUInteger *)a1 indexCount:(NSUInteger)a2 { nvlog("reserveResourceIndicesForResourceType:indices:indexCount: (ignored)"); }
+- (id)newBufferWithDescriptor:(id)a0 { NVLOG("newBufferWithDescriptor: -> nil (not built yet)"); return nil; }
+- (id)newBufferWithIOSurface:(IOSurfaceRef)a0 { NVLOG("newBufferWithIOSurface: -> nil (not built yet)"); return nil; }
+- (id)newIndirectCommandBufferWithDescriptor:(id)a0 maxCount:(NSUInteger)a1 options:(NSUInteger)a2 { NVLOG("newIndirectCommandBufferWithDescriptor:maxCount:options: -> nil (not built yet)"); return nil; }
+- (id)newIndirectComputeCommandEncoderWithBuffer:(id)a0 { NVLOG("newIndirectComputeCommandEncoderWithBuffer: -> nil (not built yet)"); return nil; }
+- (id)newIndirectRenderCommandEncoderWithBuffer:(id)a0 { NVLOG("newIndirectRenderCommandEncoderWithBuffer: -> nil (not built yet)"); return nil; }
+- (id)newMotionEstimationPipelineWithDescriptor:(id)a0 { NVLOG("newMotionEstimationPipelineWithDescriptor: -> nil (not built yet)"); return nil; }
+- (id)newVisibleFunctionTableWithDescriptor:(id)a0 { NVLOG("newVisibleFunctionTableWithDescriptor: -> nil (not built yet)"); return nil; }
+- (void)receive:(id)a0 { NVLOG("receive: (ignored)"); }
+- (void)reserveResourceIndicesForResourceType:(NSUInteger)a0 indices:(NSUInteger *)a1 indexCount:(NSUInteger)a2 { NVLOG("reserveResourceIndicesForResourceType:indices:indexCount: (ignored)"); }
 - (NSUInteger)resourcePatchingTypeForResourceType:(NSUInteger)a0 { return 0; }
-- (void)setMetalAssertionsEnabled:(BOOL)a0 { nvlog("setMetalAssertionsEnabled: (ignored)"); }
+- (void)setMetalAssertionsEnabled:(BOOL)a0 { NVLOG("setMetalAssertionsEnabled: (ignored)"); }
 - (NSUInteger)singleFPConfig { return 0; }
 // Sparse tile sizes are the device's own sparse block shapes (nvmtl_sparse_query.h); a format the device reports none for has size (0, 0, 0).
 // The tile size is also (0, 0, 0) when sparse textures are switched off (NVMTL_SPARSE_TEXTURES=1 is required to make a sparse heap):

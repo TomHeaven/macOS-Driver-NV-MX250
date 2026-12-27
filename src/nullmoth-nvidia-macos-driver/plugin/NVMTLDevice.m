@@ -59,8 +59,15 @@ static char g_app_edit_ps_key;
 // /tmp and writes frame dumps there) is refused before it can ship or be installed.
 #if NVMTL_RELEASE
 __attribute__((used)) const char nvmtl_build_flavor[] = "NVMTL_FLAVOR=release";
+int g_nvmtl_log_runtime = -1;   /* nvmtl_log.h: release NVLOG/NVLOG_PERIODIC gate */
+__attribute__((constructor(101))) static void nvmtl_log_runtime_init(void) {
+    g_nvmtl_log_runtime = nvmtl_process_env_on() ? 1 : 0;
+}
 #else
 __attribute__((used)) const char nvmtl_build_flavor[] = "NVMTL_FLAVOR=dev";
+#if defined(NVMTL_DEBUG) && NVMTL_DEBUG
+__attribute__((used)) const char nvmtl_build_debug[] = "NVMTL_DEBUG=1";
+#endif
 #endif
 #if NVMTL_RELEASE
 #include <fcntl.h>
@@ -216,6 +223,18 @@ static void nvlog_line(const char *t) {
 #endif
     nvmtl_logf("pid %d NVMTL: %s\n", getpid(), t);
 }
+// Always-active error/failure path: release writes LOG_ERR without the failure-word scan and writes the
+// opt-in file only when NVMTL_PROCESS_ENV=1; debug keeps the normal file+syslog behaviour.
+void nvlog_error(const char *fmt, ...) {
+    char b[512]; va_list a; va_start(a, fmt); vsnprintf(b, sizeof b, fmt, a); va_end(a);
+#if NVMTL_RELEASE
+    syslog(LOG_ERR, "NullMoth: %s", b);
+    if (nvmtl_process_env_on()) nvmtl_logf("pid %d NVMTL: %s\n", getpid(), b);
+#else
+    syslog(LOG_NOTICE, "NVMTL: %s", b);
+    nvmtl_logf("pid %d NVMTL: %s\n", getpid(), b);
+#endif
+}
 
 #define NVMTL_OOM_STREAK      32
 #define NVMTL_OOM_COOLDOWN_NS (250ull * 1000ull * 1000ull)
@@ -236,7 +255,7 @@ static void nvmtl_alloc_failed(const char *what) {
     uint64_t bm = 0, bg = 0, im = 0, ig = 0; size_t bytes = 0;
     nvmtl_vk_counts(&bm, &bg, &im, &ig, &bytes);
     uint64_t cb = 0, cs = 0, ca = 0; nvmtl_vk_cmd_counts(&cb, &cs, &ca);
-    nvlog("ALLOCATION FAILING (%s) - throttling %llu ms. buffers made %llu freed %llu LIVE %llu | "
+    NVLOG_ERROR("ALLOCATION FAILING (%s) - throttling %llu ms. buffers made %llu freed %llu LIVE %llu | "
           "images made %llu freed %llu LIVE %llu | holding %llu MB of VkDeviceMemory | cmdbufs begun %llu submitted %llu abandoned %llu",
           what, (unsigned long long)(NVMTL_OOM_COOLDOWN_NS / 1000000ull),
           (unsigned long long)bm, (unsigned long long)bg, (unsigned long long)(bm - bg),
@@ -280,7 +299,7 @@ NSSet<NSString *> *nvmtl_mtlb_extern_names(NSData *raw);
 @end
 static nvk_queue *nvmtl_device_queue(void) {
     static nvk_queue q; static int made = 0;
-    if (!made) { if (nvmtl_vk_queue_create(&q)) { nvlog("device queue FAILED"); return NULL; } made = 1; }
+    if (!made) { if (nvmtl_vk_queue_create(&q)) { NVLOG_ERROR("device queue FAILED"); return NULL; } made = 1; }
     return &q;
 }
 static bool nvmtl_accel_armed(void)
@@ -409,32 +428,32 @@ static void nvmtl_nvdec_register(void)
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         const char *me = getprogname();
-        if (getenv("NVMTL_NO_NVDEC")) { nvlog("nvdec: NVMTL_NO_NVDEC set - not registering in %s", me); return; }
+        if (getenv("NVMTL_NO_NVDEC")) { NVLOG("nvdec: NVMTL_NO_NVDEC set - not registering in %s", me); return; }
         if (!nvmtl_nvdec_optin()) {
-            nvlog("nvdec: H.264 decoder NOT registered in %s (NVMTL_NVDEC=1 opts in: the 387 RM has no NVDEC class/engine)", me);
+            NVLOG("nvdec: H.264 decoder NOT registered in %s (NVMTL_NVDEC=1 opts in: the 387 RM has no NVDEC class/engine)", me);
             return;
         }
         if (!strcmp(me, "WindowServer")) return;
         if (nvmtl_decode_is_delegated(me)) {
-            nvlog("nvdec: %s is a sandboxed Apple process - not registering in-process H.264 decoder (delegates to VTDecoderXPCService)", me);
+            NVLOG("nvdec: %s is a sandboxed Apple process - not registering in-process H.264 decoder (delegates to VTDecoderXPCService)", me);
             return;
         }
         typedef int32_t (*RegFn)(uint32_t, CFDictionaryRef, void *);
         RegFn reg = (RegFn)dlsym(RTLD_DEFAULT, "VTRegisterVideoDecoderWithInfo");
-        if (!reg) { nvlog("nvdec: VideoToolbox is not loaded in %s - not registering", me); return; }
+        if (!reg) { NVLOG("nvdec: VideoToolbox is not loaded in %s - not registering", me); return; }
         Dl_info di;
-        if (!dladdr((const void *)nvmtl_nvdec_register, &di) || !di.dli_fname) { nvlog("nvdec: dladdr failed - not registering"); return; }
+        if (!dladdr((const void *)nvmtl_nvdec_register, &di) || !di.dli_fname) { NVLOG("nvdec: dladdr failed - not registering"); return; }
         char dir[1024], path[1200];
         strlcpy(dir, di.dli_fname, sizeof dir);
         snprintf(path, sizeof path, "%s/%s", dirname(dir), nvmtl_video_is_blackwell() ? "libnvdec_h264.dylib" : "libnvdec_h264_t2d.dylib");
         void *h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-        if (!h) { nvlog("nvdec: dlopen %s FAILED: %s", path, dlerror()); return; }
+        if (!h) { NVLOG_ERROR("nvdec: dlopen %s FAILED: %s", path, dlerror()); return; }
         void *fac = dlsym(h, "NVDecH264_CreateInstance");
-        if (!fac) { nvlog("nvdec: %s has no NVDecH264_CreateInstance", path); return; }
+        if (!fac) { NVLOG("nvdec: %s has no NVDecH264_CreateInstance", path); return; }
         NSDictionary *info = @{ @"CMClassImplementationID": @"com.nvmtl.videodecoder.avc.nvdec",
                                 @"VTRating": @1000, @"VTIsHardwareAccelerated": @YES };
         int32_t st = reg('avc1', (__bridge CFDictionaryRef)info, fac);
-        nvlog("nvdec: H.264 decoder %s in %s (VTRegisterVideoDecoderWithInfo -> %d, rating 1000, %s)",
+        NVLOG("nvdec: H.264 decoder %s in %s (VTRegisterVideoDecoderWithInfo -> %d, rating 1000, %s)",
               st ? "NOT registered" : "REGISTERED", me, (int)st, path);
     });
 }
@@ -455,25 +474,25 @@ static void nvmtl_nvenc_register(void)
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         const char *me = getprogname();
-        if (getenv("NVMTL_NO_NVENC")) { nvlog("nvenc: NVMTL_NO_NVENC set - not registering in %s", me); return; }
+        if (getenv("NVMTL_NO_NVENC")) { NVLOG("nvenc: NVMTL_NO_NVENC set - not registering in %s", me); return; }
         const char *lib = nvmtl_nvenc_library_for_this_gpu();
-        if (!lib) { nvlog("nvenc: no encoder library for %s - H.264 encode stays on Apple's encoder", nvmtl_vk_device_name()); return; }
+        if (!lib) { NVLOG("nvenc: no encoder library for %s - H.264 encode stays on Apple's encoder", nvmtl_vk_device_name()); return; }
         if (!strcmp(me, "WindowServer")) return;
         typedef int32_t (*RegFn)(uint32_t, CFDictionaryRef, void *);
         RegFn reg = (RegFn)dlsym(RTLD_DEFAULT, "VTRegisterVideoEncoderWithInfo");
-        if (!reg) { nvlog("nvenc: VideoToolbox is not loaded in %s - not registering", me); return; }
+        if (!reg) { NVLOG("nvenc: VideoToolbox is not loaded in %s - not registering", me); return; }
         Dl_info di;
-        if (!dladdr((const void *)nvmtl_nvenc_register, &di) || !di.dli_fname) { nvlog("nvenc: dladdr failed - not registering"); return; }
+        if (!dladdr((const void *)nvmtl_nvenc_register, &di) || !di.dli_fname) { NVLOG("nvenc: dladdr failed - not registering"); return; }
         char dir[1024], path[1200];
         strlcpy(dir, di.dli_fname, sizeof dir);
         snprintf(path, sizeof path, "%s/%s", dirname(dir), lib);
         void *h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-        if (!h) { nvlog("nvenc: dlopen %s FAILED: %s", path, dlerror()); return; }
+        if (!h) { NVLOG_ERROR("nvenc: dlopen %s FAILED: %s", path, dlerror()); return; }
         void *fac = dlsym(h, "NVEncH264_CreateInstance");
-        if (!fac) { nvlog("nvenc: %s has no NVEncH264_CreateInstance", path); return; }
+        if (!fac) { NVLOG("nvenc: %s has no NVEncH264_CreateInstance", path); return; }
         NSDictionary *info = nvmtl_encoder_registration_info(@"com.nvmtl.videoencoder.avc.nvenc", @"NVIDIA NVENC H.264");
         int32_t st = reg('avc1', (__bridge CFDictionaryRef)info, fac);
-        nvlog("nvenc: H.264 encoder %s in %s (VTRegisterVideoEncoderWithInfo -> %d, rating 1000, %s)",
+        NVLOG("nvenc: H.264 encoder %s in %s (VTRegisterVideoEncoderWithInfo -> %d, rating 1000, %s)",
               st ? "NOT registered" : "REGISTERED", me, (int)st, path);
     });
 }
@@ -527,21 +546,21 @@ static void nvmtl_nmxvt_register(void)
         if (!on) return;
         if (!strcmp(getprogname(), "WindowServer")) return;
         Dl_info di;
-        if (!dladdr((const void *)nvmtl_nmxvt_register, &di) || !di.dli_fname) { nvlog("nmxvt: dladdr failed - not registering"); return; }
+        if (!dladdr((const void *)nvmtl_nmxvt_register, &di) || !di.dli_fname) { NVLOG("nmxvt: dladdr failed - not registering"); return; }
         char dir[1024], path[1200];
         strlcpy(dir, di.dli_fname, sizeof dir);
         snprintf(path, sizeof path, "%s/libnmxvt.dylib", dirname(dir));
         if (!nvmtl_loadable_root_only(path))   /* not beside the plugin: where the AMD/Intel package puts it */
             snprintf(path, sizeof path, "/Library/NullMoth/gpu-userland/video/libnmxvt.dylib");
-        if (!nvmtl_loadable_root_only(path)) { nvlog("nmxvt: %s is absent, or is not a root-owned file inside a root-owned directory - REFUSED", path); return; }
+        if (!nvmtl_loadable_root_only(path)) { NVLOG_ERROR("nmxvt: %s is absent, or is not a root-owned file inside a root-owned directory - REFUSED", path); return; }
         setenv("NMXVT", "1", 1);
         void *h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-        if (!h) { nvlog("nmxvt: dlopen %s FAILED: %s", path, dlerror()); return; }
+        if (!h) { NVLOG_ERROR("nmxvt: dlopen %s FAILED: %s", path, dlerror()); return; }
         typedef int32_t (*RegFn)(int);
         RegFn r = (RegFn)dlsym(h, "NMXVT_Register");
-        if (!r) { nvlog("nmxvt: %s has no NMXVT_Register", path); return; }
+        if (!r) { NVLOG("nmxvt: %s has no NMXVT_Register", path); return; }
         int32_t st = r(1100);
-        nvlog("nmxvt: AV1 and VP9 decoders %s in %s (%d)", st ? "NOT registered" : "REGISTERED", getprogname(), (int)st);
+        NVLOG("nmxvt: AV1 and VP9 decoders %s in %s (%d)", st ? "NOT registered" : "REGISTERED", getprogname(), (int)st);
     });
 }
 static void nvmtl_nvencvt_register(bool decodersOnly)
@@ -554,25 +573,25 @@ static void nvmtl_nvencvt_register(bool decodersOnly)
         if (!nvmtl_nvencvt_selected(getenv("NVMTL_NVENCVT"), me, haveGen ? gen : NULL)) return;
         if (!strcmp(me, "WindowServer")) return;     // the codec registrars all stay out of it
         Dl_info di;
-        if (!dladdr((const void *)nvmtl_nvencvt_register, &di) || !di.dli_fname) { nvlog("nvencvt: dladdr failed - not registering"); return; }
+        if (!dladdr((const void *)nvmtl_nvencvt_register, &di) || !di.dli_fname) { NVLOG("nvencvt: dladdr failed - not registering"); return; }
         char dir[1024], path[1200];
         strlcpy(dir, di.dli_fname, sizeof dir);
         snprintf(path, sizeof path, "%s/libnvencvt.dylib", dirname(dir));
         if (!nvmtl_loadable_root_only(path)) {
-            nvlog("nvencvt: %s is absent, or is not a root-owned file inside a root-owned directory - REFUSED", path);
+            NVLOG_ERROR("nvencvt: %s is absent, or is not a root-owned file inside a root-owned directory - REFUSED", path);
             return;
         }
         void *h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-        if (!h) { nvlog("nvencvt: dlopen %s FAILED: %s", path, dlerror()); return; }
+        if (!h) { NVLOG_ERROR("nvencvt: dlopen %s FAILED: %s", path, dlerror()); return; }
         typedef int32_t (*RegFn)(int);
         const char *entry = decodersOnly ? "NVEncVT_RegisterDecoders" : "NVEncVT_Register";
         RegFn r = (RegFn)dlsym(h, entry);
-        if (!r) { nvlog("nvencvt: %s has no %s", path, entry); return; }
+        if (!r) { NVLOG("nvencvt: %s has no %s", path, entry); return; }
         int rating = 1100;                           // above our own 1000, so the opt-in one wins where it is asked for
         const char *rv = getenv("NVMTL_NVENCVT_RATING");
         if (rv) { int v = atoi(rv); if (v > 0) rating = v; }
         int32_t st = r(rating);
-        nvlog("nvencvt: %s %s in %s (%s -> %d, rating %d, %s)", decodersOnly ? "decoders" : "codecs",
+        NVLOG("nvencvt: %s %s in %s (%s -> %d, rating %d, %s)", decodersOnly ? "decoders" : "codecs",
               st ? "NOT registered" : "REGISTERED", me, entry, (int)st, rating, path);
     });
 }
@@ -581,32 +600,32 @@ static void nvmtl_nvdec_hevc_register(void)
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         const char *me = getprogname();
-        if (getenv("NVMTL_NO_NVDEC_HEVC")) { nvlog("nvdec: NVMTL_NO_NVDEC_HEVC set - not registering HEVC in %s", me); return; }
+        if (getenv("NVMTL_NO_NVDEC_HEVC")) { NVLOG("nvdec: NVMTL_NO_NVDEC_HEVC set - not registering HEVC in %s", me); return; }
         if (!nvmtl_nvdec_optin()) {
-            nvlog("nvdec: HEVC decoder NOT registered in %s (NVMTL_NVDEC=1 opts in: the 387 RM has no NVDEC class/engine)", me);
+            NVLOG("nvdec: HEVC decoder NOT registered in %s (NVMTL_NVDEC=1 opts in: the 387 RM has no NVDEC class/engine)", me);
             return;
         }
         if (!strcmp(me, "WindowServer")) return;
         if (nvmtl_decode_is_delegated(me)) {
-            nvlog("nvdec: %s is a sandboxed Apple process - not registering in-process HEVC decoder (delegates to VTDecoderXPCService)", me);
+            NVLOG("nvdec: %s is a sandboxed Apple process - not registering in-process HEVC decoder (delegates to VTDecoderXPCService)", me);
             return;
         }
         typedef int32_t (*RegFn)(uint32_t, CFDictionaryRef, void *);
         RegFn reg = (RegFn)dlsym(RTLD_DEFAULT, "VTRegisterVideoDecoderWithInfo");
-        if (!reg) { nvlog("nvdec: VideoToolbox is not loaded in %s - not registering HEVC", me); return; }
+        if (!reg) { NVLOG("nvdec: VideoToolbox is not loaded in %s - not registering HEVC", me); return; }
         Dl_info di;
-        if (!dladdr((const void *)nvmtl_nvdec_hevc_register, &di) || !di.dli_fname) { nvlog("nvdec: dladdr failed - not registering HEVC"); return; }
+        if (!dladdr((const void *)nvmtl_nvdec_hevc_register, &di) || !di.dli_fname) { NVLOG("nvdec: dladdr failed - not registering HEVC"); return; }
         char dir[1024], path[1200];
         strlcpy(dir, di.dli_fname, sizeof dir);
         snprintf(path, sizeof path, "%s/libnvdec_hevc.dylib", dirname(dir));
         void *h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-        if (!h) { nvlog("nvdec: dlopen %s FAILED: %s", path, dlerror()); return; }
+        if (!h) { NVLOG_ERROR("nvdec: dlopen %s FAILED: %s", path, dlerror()); return; }
         void *fac = dlsym(h, "NVDecHEVC_CreateInstance");
-        if (!fac) { nvlog("nvdec: %s has no NVDecHEVC_CreateInstance", path); return; }
+        if (!fac) { NVLOG("nvdec: %s has no NVDecHEVC_CreateInstance", path); return; }
         NSDictionary *info = @{ @"CMClassImplementationID": @"com.nvmtl.videodecoder.hevc.nvdec",
                                 @"VTRating": @1000, @"VTIsHardwareAccelerated": @YES };
         int32_t st = reg('hvc1', (__bridge CFDictionaryRef)info, fac);
-        nvlog("nvdec: HEVC decoder %s in %s (VTRegisterVideoDecoderWithInfo -> %d, rating 1000, %s)",
+        NVLOG("nvdec: HEVC decoder %s in %s (VTRegisterVideoDecoderWithInfo -> %d, rating 1000, %s)",
               st ? "NOT registered" : "REGISTERED", me, (int)st, path);
     });
 }
@@ -623,7 +642,7 @@ __attribute__((constructor)) static void nvmtl_nvdec_in_decode_service(void)
     if (!nvmtl_is_decode_service(me)) return;
     nvmtl_conf_settle();   // nvrm610.conf's NVMTL_NO_NVDEC and NVMTL_NVENCVT apply here as in every other process
     if (getenv("NVMTL_NO_NVDEC")) return;
-    if (!nvmtl_nvdec_optin()) { nvlog("nvdec: decode service %s: NVDEC decoders not registered (NVMTL_NVDEC=1 opts in)", me); return; }
+    if (!nvmtl_nvdec_optin()) { NVLOG("nvdec: decode service %s: NVDEC decoders not registered (NVMTL_NVDEC=1 opts in)", me); return; }
     // Off the loader's thread: the registration dlopens the decoder library. Not a utility queue: a client that opens its
     // first decode session while the machine is busy would find no hardware decoder and keep Apple's software one.
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -643,11 +662,11 @@ __attribute__((constructor)) static void nvmtl_nvdec_in_decode_service(void)
             }
             IOObjectRelease(it);
         }
-        if (!dev) { nvlog("nvdec: no NVIDIA GPU in the I/O registry - not registering in %s", me); return; }
+        if (!dev) { NVLOG("nvdec: no NVIDIA GPU in the I/O registry - not registering in %s", me); return; }
         char layout[32];
         if (nvmtl_gpu_profile_string(CFSTR("video-layout"), layout, sizeof layout)) g_video_blackwell = !strcmp(layout, "blackwell");
         else g_video_blackwell = dev >= 0x2b00 && dev < 0x3000;   // no profile (older NVRM): the GB20x device-id block
-        nvlog("nvdec: decode service, GPU 10de:%04x (%s): registering the decoders at load", dev,
+        NVLOG("nvdec: decode service, GPU 10de:%04x (%s): registering the decoders at load", dev,
               g_video_blackwell ? "Blackwell" : "before Blackwell");
         nvmtl_nvdec_register();
         nvmtl_nvdec_hevc_register();
@@ -662,25 +681,25 @@ static void nvmtl_nvenc_hevc_register(void)
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         const char *me = getprogname();
-        if (getenv("NVMTL_NO_NVENC_HEVC")) { nvlog("nvenc: NVMTL_NO_NVENC_HEVC set - not registering HEVC in %s", me); return; }
+        if (getenv("NVMTL_NO_NVENC_HEVC")) { NVLOG("nvenc: NVMTL_NO_NVENC_HEVC set - not registering HEVC in %s", me); return; }
         const char *lib = nvmtl_nvenc_hevc_library_for_this_gpu();
-        if (!lib) { nvlog("nvenc: no HEVC encoder library for %s - HEVC encode stays on Apple's encoder", nvmtl_vk_device_name()); return; }
+        if (!lib) { NVLOG("nvenc: no HEVC encoder library for %s - HEVC encode stays on Apple's encoder", nvmtl_vk_device_name()); return; }
         if (!strcmp(me, "WindowServer")) return;
         typedef int32_t (*RegFn)(uint32_t, CFDictionaryRef, void *);
         RegFn reg = (RegFn)dlsym(RTLD_DEFAULT, "VTRegisterVideoEncoderWithInfo");
-        if (!reg) { nvlog("nvenc: VideoToolbox is not loaded in %s - not registering HEVC", me); return; }
+        if (!reg) { NVLOG("nvenc: VideoToolbox is not loaded in %s - not registering HEVC", me); return; }
         Dl_info di;
-        if (!dladdr((const void *)nvmtl_nvenc_hevc_register, &di) || !di.dli_fname) { nvlog("nvenc: dladdr failed - not registering HEVC"); return; }
+        if (!dladdr((const void *)nvmtl_nvenc_hevc_register, &di) || !di.dli_fname) { NVLOG("nvenc: dladdr failed - not registering HEVC"); return; }
         char dir[1024], path[1200];
         strlcpy(dir, di.dli_fname, sizeof dir);
         snprintf(path, sizeof path, "%s/%s", dirname(dir), lib);
         void *h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-        if (!h) { nvlog("nvenc: dlopen %s FAILED: %s", path, dlerror()); return; }
+        if (!h) { NVLOG_ERROR("nvenc: dlopen %s FAILED: %s", path, dlerror()); return; }
         void *fac = dlsym(h, "NVEncHEVC_CreateInstance");
-        if (!fac) { nvlog("nvenc: %s has no NVEncHEVC_CreateInstance", path); return; }
+        if (!fac) { NVLOG("nvenc: %s has no NVEncHEVC_CreateInstance", path); return; }
         NSDictionary *info = nvmtl_encoder_registration_info(@"com.nvmtl.videoencoder.hevc.nvenc", @"NVIDIA NVENC HEVC");
         int32_t st = reg('hvc1', (__bridge CFDictionaryRef)info, fac);
-        nvlog("nvenc: HEVC encoder %s in %s (VTRegisterVideoEncoderWithInfo -> %d, rating 1000, %s)",
+        NVLOG("nvenc: HEVC encoder %s in %s (VTRegisterVideoEncoderWithInfo -> %d, rating 1000, %s)",
               st ? "NOT registered" : "REGISTERED", me, (int)st, path);
     });
 }
@@ -823,7 +842,7 @@ static bool nvmtl_gpu_policy_allows(const char *me)
         struct stat pst;
         if (fstat(pfd, &pst) == 0 && S_ISREG(pst.st_mode) && pst.st_uid == 0 && !(pst.st_mode & (S_IWGRP | S_IWOTH))) {
             ssize_t n = read(pfd, text, sizeof text - 1); text[n > 0 ? n : 0] = 0;
-        } else nvlog("  gpu policy file ignored: not a root-owned regular file closed to other writers");
+        } else NVLOG("  gpu policy file ignored: not a root-owned regular file closed to other writers");
         close(pfd);
     }
     int apple = 0;
@@ -835,7 +854,7 @@ static bool nvmtl_gpu_policy_allows(const char *me)
     }
     const char *why = "";
     int give = nmp_decide(lv, apple, pref, autosw, nvmtl_other_metal_gpu(), &why);
-    nvlog("  gpu policy for %s: %s (%s)", me, give ? "NVIDIA device" : "no NVIDIA device", why);
+    NVLOG("  gpu policy for %s: %s (%s)", me, give ? "NVIDIA device" : "no NVIDIA device", why);
     return give != 0;
 }
 static bool nvmtl_process_is_allowed(void)
@@ -848,32 +867,32 @@ static bool nvmtl_process_is_allowed(void)
     { int hv = 0; size_t hn = sizeof hv;
       if (!strcmp(me, "WindowServer") && (nvmtl_vk_vendor() != 0x10de ||
                                           (sysctlbyname("debug.nvaccel_headless", &hv, &hn, NULL, 0) == 0 && hv))) {
-          nvlog("  headless GPU: no device for WindowServer (it composites on the GPU that owns the display)"); return false; } }
+          NVLOG_ERROR("  headless GPU: no device for WindowServer (it composites on the GPU that owns the display)"); return false; } }
     if (getenv("NVMTL_ENABLE")) return true;
     if (!strcmp(me, "mtlprobe") || !strcmp(me, "nvmtltest") || !strcmp(me, "nvmtlrender")) return true;
     FILE *f = fopen("/Library/GPUBundles/nvmtl-allow.txt", "r");
     if (!f) f = fopen("/Library/Extensions/nvmtl-allow.txt", "r");
-    if (!f) { nvlog("  no allow-list readable from this process: no device for %s (cannot read nvmtl-allow.txt)", me); return false; }
+    if (!f) { NVLOG_ERROR("  no allow-list readable from this process: no device for %s (cannot read nvmtl-allow.txt)", me); return false; }
     char line[256]; bool ok = false;
     while (fgets(line, sizeof line, f)) {
         char *nl = strpbrk(line, "\r\n"); if (nl) *nl = 0;
         char *p = line; while (*p == ' ' || *p == '\t') p++;
         if (!*p || *p == '#') continue;
-        if (*p == '-') { p++; while (*p == ' ' || *p == '\t') p++; if (!strcmp(p, me)) { nvlog("  denied by list: no device for %s", me); fclose(f); return false; } continue; }
+        if (*p == '-') { p++; while (*p == ' ' || *p == '\t') p++; if (!strcmp(p, me)) { NVLOG_ERROR("  denied by list: no device for %s", me); fclose(f); return false; } continue; }
         bool armedOnly = false;
         if (*p == '!') { armedOnly = true; p++; while (*p == ' ' || *p == '\t') p++; }
         if (strcmp(p, "*") && strcmp(p, me)) continue;
         if (armedOnly && !nvmtl_accel_armed()) {
-            nvlog("  '%s' is armed-only and debug.nvaccelfb reads 0 -- no device (arm it with sysctl -w debug.nvaccelfb=1)", me);
+            NVLOG_ERROR("  '%s' is armed-only and debug.nvaccelfb reads 0 -- no device (arm it with sysctl -w debug.nvaccelfb=1)", me);
             break;
         }
         ok = true; break;
     }
     fclose(f);
-    if (ok) nvlog("  allow-listed: %s", me);
+    if (ok) NVLOG("  allow-listed: %s", me);
     // a list that was read but grants nothing to this process said so nowhere, so a field log showed only the final
     // refusal and could not tell an empty or replaced list from a deny rule
-    else nvlog("  no rule in nvmtl-allow.txt matches %s: no device (the list was read; it needs a '*' or '%s' line)", me, me);
+    else NVLOG_ERROR("  no rule in nvmtl-allow.txt matches %s: no device (the list was read; it needs a '*' or '%s' line)", me, me);
     if (ok && !nvmtl_gpu_policy_allows(me)) return false;
     return ok;
 }
@@ -902,12 +921,12 @@ static uint64_t nvmtl_rt_gate_working_set(uint64_t ws)
     uint64_t card = nvmtl_vk_vram_bytes();
     if (card < ((uint64_t)floor_mb << 20) + (1024ull << 20)) {
         static int refused;
-        if (!refused++) nvlog("working set: the %lld MB ray tracing floor is not applied on this %llu MB card (it needs %lld MB)",
+        if (!refused++) NVLOG("working set: the %lld MB ray tracing floor is not applied on this %llu MB card (it needs %lld MB)",
                               floor_mb, (unsigned long long)(card >> 20), floor_mb + 1024);
         return ws;
     }
     static int said;
-    if (!said++) nvlog("working set: answered %lld MB instead of %llu MB while ray tracing is available (NVMTL_WS_RT_GATE_MB)", floor_mb, (unsigned long long)(ws >> 20));
+    if (!said++) NVLOG("working set: answered %lld MB instead of %llu MB while ray tracing is available (NVMTL_WS_RT_GATE_MB)", floor_mb, (unsigned long long)(ws >> 20));
     return (uint64_t)floor_mb << 20;
 }
 @implementation NVMTLDevice
@@ -915,7 +934,7 @@ static uint64_t nvmtl_rt_gate_working_set(uint64_t ws)
 + (void)load {
     char me[1200], ts[40] = "?"; time_t now = time(NULL); struct tm tm;
     if (localtime_r(&now, &tm)) strftime(ts, sizeof ts, "%Y-%m-%dT%H:%M:%S%z", &tm);
-    nvlog("NVMTLDevice +load in pid %d (static class, image-owned) image %s at %s", getpid(),
+    NVLOG("NVMTLDevice +load in pid %d (static class, image-owned) image %s at %s", getpid(),
           nvmtl_image_ident((const void *)nvmtl_image_ident, me, sizeof me), ts);
 }
 /* nvmultigpu=1 (boot argument, or NVMTL_MULTIGPU=1 in the conf): more than one NVIDIA card is accelerated. Off, every function
@@ -979,7 +998,7 @@ static BOOL nvmtl_card_wanted(mach_port_t port)
     } else prim = nvmtl_card_nmx_primary(nvidia);
     const int wanted = nvmtl_card_for(getenv("NVMTL_CARD"), getprogname());
     const int ok = nvmtl_card_accept(1, wanted, prim, ordinal);
-    nvlog("nvmultigpu: %s accelerator %llu is card %d of %u, primary=%d, assignment=%d: %s", nv ? "NVIDIA" : "AMD/Intel",
+    NVLOG("nvmultigpu: %s accelerator %llu is card %d of %u, primary=%d, assignment=%d: %s", nv ? "NVIDIA" : "AMD/Intel",
           (unsigned long long)mine, ordinal, n, prim, wanted, ok ? "this process's device" : "left to another process");
     if (ok) {
         char b[32]; snprintf(b, sizeof b, "%llu", (unsigned long long)mine);
@@ -1000,7 +1019,7 @@ static BOOL nvmtl_card_wanted(mach_port_t port)
             if (nvmtl_gpu_use_pci_tag(same, have_loc)) {
                 char tag[32]; nvmtl_pci_tag(tag, sizeof tag, bus, dev, fn);
                 unsetenv("MESA_VK_DEVICE_SELECT"); setenv("DRI_PRIME", tag, 1);
-                nvlog("nvmultigpu: %d GPUs of model %04x:%04x, this one is %s", same, vid, did, tag);
+                NVLOG("nvmultigpu: %d GPUs of model %04x:%04x, this one is %s", same, vid, did, tag);
             } else if (vid && did) { char sel[32]; snprintf(sel, sizeof sel, "%04x:%04x", vid, did); setenv("MESA_VK_DEVICE_SELECT", sel, 1); }
         }
         nvmtl_card_registry_id = mine;
@@ -1017,10 +1036,10 @@ static void nvmtl_fill_pool_args(uint8_t *a, int second)
 }
 static void nvmtl_install_hw_resource_pools(id dev)
 {
-    if (!getenv("NVMTL_HWPOOL")) { nvlog("  hw resource pools: NVMTL_HWPOOL unset, leaving slot 2 NULL"); return; }
+    if (!getenv("NVMTL_HWPOOL")) { NVLOG("  hw resource pools: NVMTL_HWPOOL unset, leaving slot 2 NULL"); return; }
     Class POOL = objc_getClass("MTLIOAccelResourcePool");
     Class RES  = objc_getClass("MTLIOAccelPooledResource");
-    if (!POOL || !RES) { nvlog("  hw resource pools: MTLIOAccelResourcePool/PooledResource missing"); return; }
+    if (!POOL || !RES) { NVLOG_ERROR("  hw resource pools: MTLIOAccelResourcePool/PooledResource missing"); return; }
     SEL init = NSSelectorFromString(@"initWithDevice:resourceClass:resourceArgs:resourceArgsSize:options:");
     id (*mk)(id, SEL, id, Class, const void *, unsigned long, unsigned long) = (void *)objc_msgSend;
     static uint8_t args[3][2440];
@@ -1028,12 +1047,12 @@ static void nvmtl_install_hw_resource_pools(id dev)
     for (int i = 0; i < 3; i++) {
         nvmtl_fill_pool_args(args[i], i == 1);
         pools[i] = mk([POOL alloc], init, dev, RES, args[i], 2440, 0);
-        nvlog("  pool %d -> %p", i, (__bridge void *)pools[i]);
-        if (!pools[i]) { nvlog("  hw resource pools: pool %d came back nil, NOT installing", i); return; }
+        NVLOG("  pool %d -> %p", i, (__bridge void *)pools[i]);
+        if (!pools[i]) { NVLOG("  hw resource pools: pool %d came back nil, NOT installing", i); return; }
     }
     void (*set)(id, SEL, __unsafe_unretained id *, int) = (void *)objc_msgSend;
     set(dev, NSSelectorFromString(@"setHwResourcePool:count:"), pools, 3);
-    nvlog("  hw resource pools: installed 3 (slot 2 + count)");
+    NVLOG("  hw resource pools: installed 3 (slot 2 + count)");
 }
 /* A refusal before [super initWithAcceleratorPort:] must not free the object. Under ARC, returning nil from an init
    releases self, and -[_MTLDevice dealloc] then releases dispatch objects that only the superclass's init creates: a NULL
@@ -1046,7 +1065,7 @@ static id nvmtl_refuse_before_init(id obj)
     return nil;
 }
 - (instancetype)initWithAcceleratorPort:(mach_port_t)port {
-    nvlog("-[NVMTLDevice initWithAcceleratorPort:%u] in %s", port, getprogname());
+    NVLOG("-[NVMTLDevice initWithAcceleratorPort:%u] in %s", port, getprogname());
     {   /* the 2.x driver is built for macOS 15 and 26 only: on any later macOS, or when the version cannot be
            read, it creates no device, before touching the accelerator */
         char v[32] = {0}, d[32] = {0}; size_t n = sizeof v - 1, dn = sizeof d - 1;
@@ -1059,27 +1078,27 @@ static id nvmtl_refuse_before_init(id obj)
            macOS 10.13.4; only a build whose floor is below 10.14 accepts an unreadable version. */
         const int lowest = __MAC_OS_X_VERSION_MIN_REQUIRED >= 110000 ? __MAC_OS_X_VERSION_MIN_REQUIRED / 10000 : 10;
         const int unreadable = major == 0 && __MAC_OS_X_VERSION_MIN_REQUIRED < 101400;
-        if (!unreadable && (major < lowest || major > 26)) { nvlog("  macOS %s is not supported by this build: no device", v[0] ? v : "unknown"); return nvmtl_refuse_before_init(self); }
+        if (!unreadable && (major < lowest || major > 26)) { NVLOG_ERROR("  macOS %s is not supported by this build: no device", v[0] ? v : "unknown"); return nvmtl_refuse_before_init(self); }
 #else
-        if (major < 15 || major > 26) { nvlog("  macOS %s is not supported by this driver: no device", v[0] ? v : "unknown"); return nvmtl_refuse_before_init(self); }
+        if (major < 15 || major > 26) { NVLOG_ERROR("  macOS %s is not supported by this driver: no device", v[0] ? v : "unknown"); return nvmtl_refuse_before_init(self); }
 #endif
     }
     if (!nvmtl_card_wanted(port)) return nvmtl_refuse_before_init(self);   // nvmultigpu=1 only: this process drives another card
     self = [super initWithAcceleratorPort:port];
-    if (!self) { nvlog("  super initWithAcceleratorPort: returned nil"); return nil; }
+    if (!self) { NVLOG("  super initWithAcceleratorPort: returned nil"); return nil; }
     {   /* one GPU per process: the plugin runs a single Vulkan device, so a second Metal device on another vendor's
            accelerator (a PC with an NVIDIA card and an AMD or Intel GPU) is refused rather than given the wrong GPU */
         uint16_t mine = nvmtl_vk_set_accelerator(port), live = nvmtl_vk_vendor();
-        if (mine && mine != live) { nvlog("  accelerator vendor %04x, but this process runs Metal on %04x: no second device", mine, live); return nil; }
-        nvlog("  GPU vendor %04x (%s)", live, live == 0x1002 ? "AMD, RADV" : live == 0x8086 ? "Intel, ANV" : "NVIDIA, NVK");
+        if (mine && mine != live) { NVLOG("  accelerator vendor %04x, but this process runs Metal on %04x: no second device", mine, live); return nil; }
+        NVLOG("  GPU vendor %04x (%s)", live, live == 0x1002 ? "AMD, RADV" : live == 0x8086 ? "Intel, ANV" : "NVIDIA, NVK");
     }
-    if (!nvmtl_process_is_allowed()) { nvlog("  not allow-listed: no device for %s", getprogname()); return nil; }
-    nvlog("MTLIOAccelDevice's initWithAcceleratorPort: -> %p", (__bridge void *)self);
+    if (!nvmtl_process_is_allowed()) { NVLOG_ERROR("  not allow-listed: no device for %s", getprogname()); return nil; }
+    NVLOG("MTLIOAccelDevice's initWithAcceleratorPort: -> %p", (__bridge void *)self);
     gNVMTLMainDevice = self;
     nvmtl_install_hw_resource_pools(self);
     [self nvmtlProbeGPUPass];
     if (nvmtl_vk_init()) {
-        nvlog("  NVK did not come up in this process - refusing to be the Metal device for %s", getprogname());
+        NVLOG("  NVK did not come up in this process - refusing to be the Metal device for %s", getprogname());
         return nil;
     }
     nvmtl_gl_caps_enable();
@@ -1095,30 +1114,30 @@ static id nvmtl_refuse_before_init(id obj)
     if ([self respondsToSelector:il]) {
         ((void (*)(id, SEL))objc_msgSend)(self, il);
         #define NVMTL_U(n) ((unsigned long)((NSUInteger (*)(id, SEL))objc_msgSend)(self, sel_registerName(n)))
-        nvlog("limits: -initLimits (featureProfile %lu) -> maxTextureWidth2D %lu, maxComputeTextures %lu, maxComputeBuffers %lu",
+        NVLOG("limits: -initLimits (featureProfile %lu) -> maxTextureWidth2D %lu, maxComputeTextures %lu, maxComputeBuffers %lu",
               NVMTL_U("featureProfile"), NVMTL_U("maxTextureWidth2D"), NVMTL_U("maxComputeTextures"), NVMTL_U("maxComputeBuffers"));
         #undef NVMTL_U
-    } else nvlog("limits: -initLimits not found - every table-served limit stays 0 (CoreImage will refuse renders)");
+    } else NVLOG("limits: -initLimits not found - every table-served limit stays 0 (CoreImage will refuse renders)");
     return self;
 }
 
 - (void)nvmtlProbeGPUPass {
     if (access("/Library/GPUBundles/nvmtl-gpupass-probe", F_OK) != 0) return;
     static int done = 0; if (done) return; done = 1;
-    if (nvmtl_vk_init()) { nvlog("gpupass probe: Vulkan is down in this process — cannot answer"); return; }
+    if (nvmtl_vk_init()) { NVLOG_ERROR("gpupass probe: Vulkan is down in this process — cannot answer"); return; }
     NSString *p = @"/System/Library/Frameworks/CoreDisplay.framework/Versions/A/Resources/default.metallib";
     NSData *d = [NSData dataWithContentsOfFile:p];
-    if (!d) { nvlog("gpupass probe: cannot read CoreDisplay's metallib"); return; }
+    if (!d) { NVLOG_ERROR("gpupass probe: cannot read CoreDisplay's metallib"); return; }
     NSDictionary<NSString *, NSData *> *fns = nvmtl_translate_metallib(d, NULL, NULL);
-    nvlog("gpupass probe: %lu functions translated from CoreDisplay's metallib", (unsigned long)fns.count);
+    NVLOG("gpupass probe: %lu functions translated from CoreDisplay's metallib", (unsigned long)fns.count);
     NSData *v = fns[@"ViewportToNDC"];
-    if (!v) { nvlog("gpupass probe: NO ViewportToNDC — the vertex half is missing"); return; }
+    if (!v) { NVLOG_ERROR("gpupass probe: NO ViewportToNDC — the vertex half is missing"); return; }
     for (NSString *fname in @[@"GPUPass", @"ColorFill", @"TextureCopy"]) {
         NSData *f = fns[fname];
-        if (!f) { nvlog("gpupass probe: no %s in the translated set", fname.UTF8String); continue; }
+        if (!f) { NVLOG("gpupass probe: no %s in the translated set", fname.UTF8String); continue; }
         nvk_pipeline pipe; memset(&pipe, 0, sizeof pipe);
         int rc = nvmtl_vk_pipeline_create_depth(v.bytes, v.length, f.bytes, f.length, 1, 0, &pipe);
-        nvlog("gpupass probe: ViewportToNDC + %s -> %s   (%lu + %lu bytes of SPIR-V)",
+        NVLOG_ERROR("gpupass probe: ViewportToNDC + %s -> %s   (%lu + %lu bytes of SPIR-V)",
               fname.UTF8String, rc ? "*** vkCreateGraphicsPipelines FAILED ***" : "*** PIPELINE BUILT ***",
               (unsigned long)v.length, (unsigned long)f.length);
     }
@@ -1127,7 +1146,7 @@ static id nvmtl_refuse_before_init(id obj)
     static NSMutableSet *seen; static dispatch_once_t once; dispatch_once(&once, ^{ seen = [NSMutableSet new]; });
     Dl_info i = {0}; const char *who = dladdr(__builtin_return_address(0), &i) && i.dli_fname ? i.dli_fname : "?";
     NSString *v = nvmtl_vk_vendor() == 0x1002 ? @"AMD" : nvmtl_vk_vendor() == 0x8086 ? @"Intel" : @"NVIDIA";
-    @synchronized(seen) { NSString *k = @(who); if (![seen containsObject:k]) { [seen addObject:k]; nvlog("vendorName -> %s (asked by %s)", v.UTF8String, who); } }
+    @synchronized(seen) { NSString *k = @(who); if (![seen containsObject:k]) { [seen addObject:k]; NVLOG("vendorName -> %s (asked by %s)", v.UTF8String, who); } }
     return v;
 }
 - (NSString *)name {
@@ -1140,12 +1159,12 @@ static id nvmtl_refuse_before_init(id obj)
 }
 - (id<MTLCommandQueue>)newCommandQueue { return [self newCommandQueueWithMaxCommandBufferCount:64]; }
 - (id<MTLCommandQueue>)newCommandQueueWithMaxCommandBufferCount:(NSUInteger)n {
-    if (nvmtl_vk_init()) { nvlog("newCommandQueue: Vulkan/NVK is down — no queue"); return nil; }
+    if (nvmtl_vk_init()) { NVLOG("newCommandQueue: Vulkan/NVK is down — no queue"); return nil; }
     NVMTLCommandQueue *q = [NVMTLCommandQueue new];
     q->_capacityCount = n ? n : 64;
     q->_dev = self;
-    if (nvmtl_vk_queue_create(&q->_q)) { nvlog("newCommandQueue: command pool FAILED"); return nil; }
-    nvlog("newCommandQueue -> %p (NVK command pool)", (__bridge void *)q); return q; }
+    if (nvmtl_vk_queue_create(&q->_q)) { NVLOG_ERROR("newCommandQueue: command pool FAILED"); return nil; }
+    NVLOG("newCommandQueue -> %p (NVK command pool)", (__bridge void *)q); return q; }
 
 static void nvmtl_zero_new_buffer(NVMTLBuffer *b, NSUInteger len);
 static __thread int gZeroSkip;
@@ -1160,7 +1179,7 @@ static int nvmtl_managed_sysmem(void)
     if (on < 0) {
         const char *e = getenv("NVMTL_MANAGED_SYSMEM");
         on = e && e[0] == '1';
-        if (e || on) nvlog("buffers: Managed buffers %s (NVMTL_MANAGED_SYSMEM=%s)", on ? "go to mapped system memory" : "keep VRAM + shadow", e ? e : "unset");
+        if (e || on) NVLOG("buffers: Managed buffers %s (NVMTL_MANAGED_SYSMEM=%s)", on ? "go to mapped system memory" : "keep VRAM + shadow", e ? e : "unset");
     }
     return on;
 }
@@ -1173,7 +1192,7 @@ static int nvmtl_shared_vram_wants(NSUInteger len) {
         on = e && e[0] == '1';
         if (a && *a) lo = (size_t)strtoull(a, NULL, 0);
         if (z && *z) hi = (size_t)strtoull(z, NULL, 0);
-        nvlog("buffers: Shared buffers of %zu..%zu bytes %s (NVMTL_SHARED_VRAM=%s)", lo, hi, on ? "get a VRAM working copy" : "stay in system memory", e ? e : "unset");
+        NVLOG("buffers: Shared buffers of %zu..%zu bytes %s (NVMTL_SHARED_VRAM=%s)", lo, hi, on ? "get a VRAM working copy" : "stay in system memory", e ? e : "unset");
     }
     return nvmtl_swc_wants(on, 1, len, lo, hi);
 }
@@ -1187,12 +1206,12 @@ static int nvmtl_shared_vram_wants(NSUInteger len) {
     int hv = ((b->_storage == MTLStorageModeShared) && !swc) || (b->_storage == MTLStorageModeManaged && nvmtl_managed_sysmem());
     if (b->_storage == MTLStorageModeManaged && hv) {
         static _Atomic int said;
-        if (!atomic_exchange(&said, 1)) nvlog("buffers: first Managed buffer (%lu bytes) placed in system memory by NVMTL_MANAGED_SYSMEM=1", (unsigned long)len);
+        if (!atomic_exchange(&said, 1)) NVLOG("buffers: first Managed buffer (%lu bytes) placed in system memory by NVMTL_MANAGED_SYSMEM=1", (unsigned long)len);
     }
     if (nvmtl_vk_buffer_create(len, (hv && b->_storage == MTLStorageModeShared) ? 2 : hv, &b->_b)) {
-        if (hv) { nvmtl_alloc_failed("newBufferWithLength"); nvlog("newBufferWithLength: FAILED"); return nil; }
-        nvlog("newBufferWithLength:%lu private: VRAM refused - placing it in system memory", (unsigned long)len);
-        if (nvmtl_vk_buffer_create(len, 1, &b->_b)) { nvmtl_alloc_failed("newBufferWithLength"); nvlog("newBufferWithLength: FAILED"); return nil; }
+        if (hv) { nvmtl_alloc_failed("newBufferWithLength"); NVLOG_ERROR("newBufferWithLength: FAILED"); return nil; }
+        NVLOG_ERROR("newBufferWithLength:%lu private: VRAM refused - placing it in system memory", (unsigned long)len);
+        if (nvmtl_vk_buffer_create(len, 1, &b->_b)) { nvmtl_alloc_failed("newBufferWithLength"); NVLOG_ERROR("newBufferWithLength: FAILED"); return nil; }
     }
     nvmtl_alloc_ok();
     if (swc && b->_b.map) swc = 0;   // VRAM refused and the buffer landed in system memory: it is the plain Shared case
@@ -1200,7 +1219,7 @@ static int nvmtl_shared_vram_wants(NSUInteger len) {
         nvmtl_swc *s = (nvmtl_swc *)calloc(1, sizeof *s);
         if (s && nvmtl_swc_init(s, len) == 0 && nvmtl_vk_buffer_create(len, 1, &b->_shadow) == 0 && b->_shadow.map) b->_swc = s;
         else {
-            nvlog("newBufferWithLength:%lu shared: VRAM working copy refused - placing it in system memory", (unsigned long)len);
+            NVLOG_ERROR("newBufferWithLength:%lu shared: VRAM working copy refused - placing it in system memory", (unsigned long)len);
             if (s) { nvmtl_swc_free(s); free(s); }
             if (b->_shadow.buf) nvmtl_vk_buffer_destroy(&b->_shadow);
             memset(&b->_shadow, 0, sizeof b->_shadow); nvmtl_vk_buffer_destroy(&b->_b);
@@ -1209,12 +1228,12 @@ static int nvmtl_shared_vram_wants(NSUInteger len) {
     }
     if (b->_storage == MTLStorageModeManaged && !b->_b.map &&
         nvmtl_vk_buffer_import_owned(len, &b->_shadow) && nvmtl_vk_buffer_create(len, 1, &b->_shadow)) {
-        nvlog("newBufferWithLength:%lu managed: shadow refused - placing it in system memory", (unsigned long)len);
+        NVLOG_ERROR("newBufferWithLength:%lu managed: shadow refused - placing it in system memory", (unsigned long)len);
         memset(&b->_shadow, 0, sizeof b->_shadow); nvmtl_vk_buffer_destroy(&b->_b);
         if (nvmtl_vk_buffer_create(len, 1, &b->_b)) { nvmtl_alloc_failed("newBufferWithLength"); return nil; }
     }
     if (!gZeroSkip) nvmtl_zero_new_buffer(b, len);
-    nvlog("newBufferWithLength:%lu storage %d -> %p%s", (unsigned long)len, (int)b->_storage, (__bridge void *)b, b->_b.map ? "" : (b->_swc ? " VRAM working copy" : " VRAM")); return b; }
+    NVLOG("newBufferWithLength:%lu storage %d -> %p%s", (unsigned long)len, (int)b->_storage, (__bridge void *)b, b->_b.map ? "" : (b->_swc ? " VRAM working copy" : " VRAM")); return b; }
 
 - (id<MTLBuffer>)newBufferWithBytes:(const void *)bytes length:(NSUInteger)len options:(MTLResourceOptions)opt {
     int priv = (((opt >> MTLResourceStorageModeShift) & 0xF) == MTLStorageModePrivate);
@@ -1323,7 +1342,7 @@ static int nvmtl_pixfmt(MTLPixelFormat f, uint32_t *vk, uint32_t *bpp, int *a8)
     }
     static MTLPixelFormat seen[32]; static int nseen;
     int dup = 0; for (int i = 0; i < nseen; i++) if (seen[i] == f) dup = 1;
-    if (!dup) { if (nseen < 32) seen[nseen++] = f; nvlog("pixel format %lu is NOT carried by this driver yet (compressed / depth-stencil / packed YUV) — nil", (unsigned long)f); }
+    if (!dup) { if (nseen < 32) seen[nseen++] = f; NVLOG("pixel format %lu is NOT carried by this driver yet (compressed / depth-stencil / packed YUV) — nil", (unsigned long)f); }
     return -1;
 }
 int nvmtl_pixfmt_public(MTLPixelFormat f, uint32_t *vk, uint32_t *bpp, int *a8) { return nvmtl_pixfmt(f, vk, bpp, a8); }
@@ -1342,19 +1361,19 @@ static NSData *nvmtl_varying_link(NVMTLFunction *vf, NVMTLFunction *ff) {
     NSDictionary *vr = nvmtl_function_reflection(vf), *fr = nvmtl_function_reflection(ff);
     NSArray *vv = [vr isKindOfClass:[NSDictionary class]] ? vr[@"varyings"] : nil, *fv = [fr isKindOfClass:[NSDictionary class]] ? fr[@"varyings"] : nil;
     if (![fv isKindOfClass:[NSArray class]] || !fv.count) return nil;
-    if (![vv isKindOfClass:[NSArray class]]) { static int said; if (!said++) nvlog("varylink: %s has no reflected varyings - %s keeps its own Locations", vf->_fname.UTF8String ?: "?", ff->_fname.UTF8String ?: "?"); return nil; }
+    if (![vv isKindOfClass:[NSArray class]]) { static int said; if (!said++) NVLOG("varylink: %s has no reflected varyings - %s keeps its own Locations", vf->_fname.UTF8String ?: "?", ff->_fname.UTF8String ?: "?"); return nil; }
     enum { NL = 128 };
     uint8_t used[NL] = { 0 }, have[NL] = { 0 }; uint32_t remap[NL]; for (uint32_t i = 0; i < NL; i++) remap[i] = i;
     NSMutableDictionary<NSString *, NSNumber *> *out = [NSMutableDictionary new];
     for (id v in vv) {
         NSNumber *l = [v isKindOfClass:[NSDictionary class]] ? ((NSDictionary *)v)[@"location"] : nil;
-        if (![l isKindOfClass:[NSNumber class]] || l.unsignedIntValue >= NL || !nvmtl_varying_one_location(v)) { static int said; if (!said++) nvlog("varylink: a vertex varying of %s is not one Location in 0..127 - pipeline keeps its Locations", vf->_fname.UTF8String ?: "?"); return nil; }
+        if (![l isKindOfClass:[NSNumber class]] || l.unsignedIntValue >= NL || !nvmtl_varying_one_location(v)) { static int said; if (!said++) NVLOG("varylink: a vertex varying of %s is not one Location in 0..127 - pipeline keeps its Locations", vf->_fname.UTF8String ?: "?"); return nil; }
         used[l.unsignedIntValue] = 1; NSString *k = nvmtl_varying_key(v); if (k) out[k] = l;
     }
     uint32_t next = 0; int change = 0, unmatched = 0;
     for (id f in fv) {
         NSNumber *l = [f isKindOfClass:[NSDictionary class]] ? ((NSDictionary *)f)[@"location"] : nil;
-        if (![l isKindOfClass:[NSNumber class]] || l.unsignedIntValue >= NL || !nvmtl_varying_one_location(f)) { static int said; if (!said++) nvlog("varylink: a fragment varying of %s is not one Location in 0..127 - pipeline keeps its Locations", ff->_fname.UTF8String ?: "?"); return nil; }
+        if (![l isKindOfClass:[NSNumber class]] || l.unsignedIntValue >= NL || !nvmtl_varying_one_location(f)) { static int said; if (!said++) NVLOG("varylink: a fragment varying of %s is not one Location in 0..127 - pipeline keeps its Locations", ff->_fname.UTF8String ?: "?"); return nil; }
         uint32_t L = l.unsignedIntValue, T; NSString *k = nvmtl_varying_key(f); NSNumber *to = k ? out[k] : nil;
         if (to) T = to.unsignedIntValue;
         else { while (next < NL && used[next]) next++; if (next >= NL) return nil; T = next; used[next] = 1; unmatched++; }
@@ -1370,16 +1389,16 @@ static NSData *nvmtl_varying_link(NVMTLFunction *vf, NVMTLFunction *ff) {
         if (op == 59  && wc >= 4 && m[i + 3] == 1 ) [inputs addIndex:m[i + 2]];
         if (op == 72  && wc >= 5 && m[i + 3] == 30 ) memberLoc = 1;
         i += wc; }
-    if (memberLoc) { static int said; if (!said++) nvlog("varylink: %s decorates Locations on block members - not linked (said once)", ff->_fname.UTF8String ?: "?"); return nil; }
+    if (memberLoc) { static int said; if (!said++) NVLOG("varylink: %s decorates Locations on block members - not linked (said once)", ff->_fname.UTF8String ?: "?"); return nil; }
     int moved = 0;
     for (size_t i = 5; i < n; ) { uint32_t op = m[i] & 0xffffu, wc = m[i] >> 16;
         if (op == 71  && wc >= 4 && m[i + 2] == 30  && [inputs containsIndex:m[i + 1]]) {
             uint32_t L = m[i + 3];
-            if (L >= NL || !have[L]) { static int said; if (!said++) nvlog("varylink: %s reads Input Location %u that its reflection does not name - not linked", ff->_fname.UTF8String ?: "?", L); return nil; }
+            if (L >= NL || !have[L]) { static int said; if (!said++) NVLOG("varylink: %s reads Input Location %u that its reflection does not name - not linked", ff->_fname.UTF8String ?: "?", L); return nil; }
             if (remap[L] != L) { m[i + 3] = remap[L]; moved++; } }
         i += wc; }
     static unsigned told; if (told++ < 8 || told % 4096 == 0)
-        nvlog("varylink: %s -> %s: %d fragment input(s) moved onto the vertex output of the same name, %d written by no vertex output (#%u)",
+        NVLOG("varylink: %s -> %s: %d fragment input(s) moved onto the vertex output of the same name, %d written by no vertex output (#%u)",
               vf->_fname.UTF8String ?: "?", ff->_fname.UTF8String ?: "?", moved, unmatched, told);
     return md;
 }
@@ -1396,7 +1415,7 @@ static inline BOOL nvmtl_bgr10_storage_remap(MTLTextureDescriptor *d, uint32_t *
     if (!(d.usage & MTLTextureUsageShaderWrite) || d.storageMode != MTLStorageModePrivate) return NO;
     if (getenv("NVMTL_NO_BGR10_REMAP")) return NO;
     *vkf = 64u;
-    { static int said; if (!said++) nvlog("texture: writable BGR10A2Unorm is held as R10G10B10A2 so kernels can store to it"); }
+    { static int said; if (!said++) NVLOG("texture: writable BGR10A2Unorm is held as R10G10B10A2 so kernels can store to it"); }
     return YES;
 }
 // GBGR422 / BGRG422 (on by default, NVMTL_YUV422=0 turns them off): a full-width RGBA8 image holding what Metal's sampler returns, with the packed bytes
@@ -1407,9 +1426,9 @@ static inline BOOL nvmtl_bgr10_storage_remap(MTLTextureDescriptor *d, uint32_t *
 // tile blocks to pages; its mip tail is bound to a contiguous run of pages when it is made.
 id nvmtl_sparse_heap_texture(NVMTLHeap *heap, MTLTextureDescriptor *d) {
     if ((d.textureType != MTLTextureType2D && d.textureType != MTLTextureType2DArray) || d.sampleCount > 1) {
-        nvlog("sparse heap: only single-sample 2D and 2D-array textures are carried (type %lu, %lu samples) -> nil", (unsigned long)d.textureType, (unsigned long)d.sampleCount); return nil; }
+        NVLOG("sparse heap: only single-sample 2D and 2D-array textures are carried (type %lu, %lu samples) -> nil", (unsigned long)d.textureType, (unsigned long)d.sampleCount); return nil; }
     uint32_t vkf = 0, bpp = 0; int a8 = 0;
-    if (nvmtl_pixfmt(d.pixelFormat, &vkf, &bpp, &a8) || a8) { nvlog("sparse heap: pixel format %lu is not carried -> nil", (unsigned long)d.pixelFormat); return nil; }
+    if (nvmtl_pixfmt(d.pixelFormat, &vkf, &bpp, &a8) || a8) { NVLOG("sparse heap: pixel format %lu is not carried -> nil", (unsigned long)d.pixelFormat); return nil; }
     NVMTLTexture *t = [NVMTLTexture new];
     t->_ropt = (MTLResourceOptions)d.cpuCacheMode | ((MTLResourceOptions)NVMTL_SINCE(10.15, NSUInteger, d.hazardTrackingMode, 0) << MTLResourceHazardTrackingModeShift) | ((MTLResourceOptions)d.storageMode << MTLResourceStorageModeShift);
     t->_fmt = d.pixelFormat;
@@ -1422,7 +1441,7 @@ id nvmtl_sparse_heap_texture(NVMTLHeap *heap, MTLTextureDescriptor *d) {
         const uint32_t pages = (uint32_t)((si->tail_size + NVMTL_SPARSE_BLOCK_BYTES - 1) / NVMTL_SPARSE_BLOCK_BYTES);
         int first;
         @synchronized (heap) { first = nvmtl_page_alloc_run(&heap->_pool, pages); heap->_used = (NSUInteger)heap->_pool.used * NVMTL_SPARSE_BLOCK_BYTES; }
-        if (first < 0) { nvlog("sparse heap: no room for the %u-page mip tail -> nil", pages); nvmtl_vk_image_destroy(&t->_i); return nil; }
+        if (first < 0) { NVLOG("sparse heap: no room for the %u-page mip tail -> nil", pages); nvmtl_vk_image_destroy(&t->_i); return nil; }
         t->_sparseTailFirst = first; t->_sparseTailPages = pages;
         if (nvmtl_vk_image_sparse_bind(&t->_i, heap->_hm.mem, NULL, 0, (uint64_t)first * NVMTL_SPARSE_BLOCK_BYTES, 1) != 0) {
             t->_sparseTailPages = 0;
@@ -1430,20 +1449,20 @@ id nvmtl_sparse_heap_texture(NVMTLHeap *heap, MTLTextureDescriptor *d) {
             nvmtl_vk_image_destroy(&t->_i); return nil; }
     }
     t->_sparseHeap = heap; t->_sparseTiles = [NSMutableDictionary new];
-    nvlog("sparse heap: %lux%lu texture, %u level(s), block %ux%u, tail from level %u -> %p", (unsigned long)d.width, (unsigned long)d.height, si->mips, si->gran[0], si->gran[1], si->first_tail, (__bridge void *)t);
+    NVLOG("sparse heap: %lux%lu texture, %u level(s), block %ux%u, tail from level %u -> %p", (unsigned long)d.width, (unsigned long)d.height, si->mips, si->gran[0], si->gran[1], si->first_tail, (__bridge void *)t);
     return t;
 }
 void nvmtl_sparse_update(id<MTLTexture> tex, MTLSparseTextureMappingMode mode, MTLRegion r, NSUInteger mip, NSUInteger slice) {
     NVMTLTexture *t = [(id)tex isKindOfClass:[NVMTLTexture class]] ? (NVMTLTexture *)tex : nil;
     NVMTLHeap *heap = t ? t->_sparseHeap : nil; const nvmtl_vk_sparse_info *si = t ? t->_i.sparse : NULL;
-    if (!heap || !si) { nvlog("updateTextureMapping: not a texture of a sparse heap - ignored"); return; }
+    if (!heap || !si) { NVLOG("updateTextureMapping: not a texture of a sparse heap - ignored"); return; }
     const uint32_t org[3] = { (uint32_t)r.origin.x, (uint32_t)r.origin.y, 0 }, size[3] = { (uint32_t)r.size.width, (uint32_t)r.size.height, 1 };
     if (r.origin.x > UINT32_MAX || r.origin.y > UINT32_MAX || r.size.width > UINT32_MAX || r.size.height > UINT32_MAX || r.origin.z || r.size.depth > 1 || mip > 31 || slice >= si->layers) {
-        nvlog("updateTextureMapping: region/level/slice outside what a 2D sparse texture has - ignored"); return; }
+        NVLOG("updateTextureMapping: region/level/slice outside what a 2D sparse texture has - ignored"); return; }
     const char *why = nvmtl_sparse_region_refusal(si->w, si->h, 1, (uint32_t)mip, si->first_tail, si->gran, org, size);
-    if (why) { nvlog("updateTextureMapping: %s - ignored", why); return; }
+    if (why) { NVLOG("updateTextureMapping: %s - ignored", why); return; }
     const uint64_t count = (uint64_t)((size[0] + si->gran[0] - 1) / si->gran[0]) * ((size[1] + si->gran[1] - 1) / si->gran[1]);
-    if (count > 65536) { nvlog("updateTextureMapping: %llu tile blocks in one call is over the 65536 limit - ignored", (unsigned long long)count); return; }
+    if (count > 65536) { NVLOG("updateTextureMapping: %llu tile blocks in one call is over the 65536 limit - ignored", (unsigned long long)count); return; }
     nvmtl_sparse_tile *tiles = calloc((size_t)count, sizeof *tiles);
     nvmtl_vk_sparse_blk *blk = calloc((size_t)count, sizeof *blk); uint64_t *keys = calloc((size_t)count, sizeof *keys); int *pages = calloc((size_t)count, sizeof *pages);
     if (!tiles || !blk || !keys || !pages) { free(tiles); free(blk); free(keys); free(pages); return; }
@@ -1456,7 +1475,7 @@ void nvmtl_sparse_update(id<MTLTexture> tex, MTLSparseTextureMappingMode mode, M
             NSNumber *have = t->_sparseTiles[@(key)];
             if (map == (have != nil)) continue;   // already mapped, or already unmapped
             int page = map ? nvmtl_page_alloc(&heap->_pool) : have.intValue;
-            if (page < 0) { nvlog("updateTextureMapping: the sparse heap is full (%u pages) - the rest of the region stays unmapped", heap->_pool.npages); break; }
+            if (page < 0) { NVLOG("updateTextureMapping: the sparse heap is full (%u pages) - the rest of the region stays unmapped", heap->_pool.npages); break; }
             blk[m] = (nvmtl_vk_sparse_blk){ (uint32_t)mip, (uint32_t)slice, tiles[i].x, tiles[i].y, 0, tiles[i].w, tiles[i].h, 1, (uint64_t)page * NVMTL_SPARSE_BLOCK_BYTES };
             keys[m] = key; pages[m] = page; m++;
         }
@@ -1476,11 +1495,11 @@ static id<MTLTexture> nvmtl_make_y422_texture(MTLTextureDescriptor *d, NVMTLText
     const char *on = getenv("NVMTL_YUV422");
     // On unless NVMTL_YUV422=0. Apple's drivers create both 4:2:2 formats for every process and CoreVideo hands camera
     // frames (2vuy, yuvs) to Metal as these textures; refusing them left a camera preview black.
-    if (on && on[0] == '0') { static int said; if (!said++) nvlog("newTextureWithDescriptor: 4:2:2 pixel format %lu is switched off (NVMTL_YUV422=0) -> nil", (unsigned long)d.pixelFormat); return nil; }
+    if (on && on[0] == '0') { static int said; if (!said++) NVLOG("newTextureWithDescriptor: 4:2:2 pixel format %lu is switched off (NVMTL_YUV422=0) -> nil", (unsigned long)d.pixelFormat); return nil; }
     if (d.textureType != MTLTextureType2D || d.mipmapLevelCount != 1 || d.arrayLength > 1 || d.depth != 1 || d.sampleCount > 1 ||
         !d.width || !d.height || (d.width & 1u) || d.width > 16384 || d.height > 16384 ||
         (d.usage & (MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget))) {
-        nvlog("newTextureWithDescriptor: 4:2:2 texture refused (needs a 2D one-level texture of even width, sampled only): %lux%lu type %lu usage 0x%lx",
+        NVLOG_ERROR("newTextureWithDescriptor: 4:2:2 texture refused (needs a 2D one-level texture of even width, sampled only): %lux%lu type %lu usage 0x%lx",
               (unsigned long)d.width, (unsigned long)d.height, (unsigned long)d.textureType, (unsigned long)d.usage);
         return nil; }
     if (nvmtl_vk_image_create_typed((uint32_t)d.width, (uint32_t)d.height, 37u, 4u, 0, 1, 0, 2u, 1u, &t->_i)) { nvmtl_alloc_failed("newTextureWithDescriptor"); return nil; }
@@ -1489,7 +1508,7 @@ static id<MTLTexture> nvmtl_make_y422_texture(MTLTextureDescriptor *d, NVMTLText
     t->_y422Raw = [NSMutableData dataWithLength:nvmtl_y422_row_bytes((uint32_t)d.width) * (size_t)d.height];
     nvmtl_texture_desc_swizzle(t, d);
     [t nvmtlY422Upload:0 rows:(uint32_t)d.height];
-    nvlog("newTextureWithDescriptor: %lux%lu 4:2:2 format %lu as full-width RGBA8 -> %p", (unsigned long)d.width, (unsigned long)d.height, (unsigned long)d.pixelFormat, (__bridge void *)t);
+    NVLOG("newTextureWithDescriptor: %lux%lu 4:2:2 format %lu as full-width RGBA8 -> %p", (unsigned long)d.width, (unsigned long)d.height, (unsigned long)d.pixelFormat, (__bridge void *)t);
     return t;
 }
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d {
@@ -1498,7 +1517,7 @@ static id<MTLTexture> nvmtl_make_y422_texture(MTLTextureDescriptor *d, NVMTLText
         extern int nvmtl_pixfmt_public(MTLPixelFormat f, uint32_t *vk, uint32_t *bpp, int *a8);
         uint32_t vkf = 0, bpp = 0; int a8 = 0;
         if (!nvmtl_vk_texel_on() || !d.width || nvmtl_pixfmt_public(d.pixelFormat, &vkf, &bpp, &a8) || !bpp) {
-            nvlog("newTextureWithDescriptor: texture buffer %lu x fmt %lu not carried -> nil", (unsigned long)d.width, (unsigned long)d.pixelFormat); return nil; }
+            NVLOG("newTextureWithDescriptor: texture buffer %lu x fmt %lu not carried -> nil", (unsigned long)d.width, (unsigned long)d.pixelFormat); return nil; }
         id<MTLBuffer> b = [self newBufferWithLength:(NSUInteger)d.width * bpp options:d.resourceOptions];
         return b ? [b newTextureWithDescriptor:d offset:0 bytesPerRow:(NSUInteger)d.width * bpp] : nil;
     }
@@ -1513,9 +1532,9 @@ static id<MTLTexture> nvmtl_make_y422_texture(MTLTextureDescriptor *d, NVMTLText
         t->_q = nvmtl_device_queue();
         const uint32_t dtt = (uint32_t)d.textureType, dms = (d.textureType == MTLTextureType2DMultisample || dtt == 8) ? (uint32_t)d.sampleCount : 1u;
         if (nvmtl_vk_depth_create_full((uint32_t)d.width, (uint32_t)d.height, dvk, dasp, dms, dtt,
-                                       nvmtl_vk_layers_for_desc(dtt, (uint32_t)d.arrayLength, 1u), (uint32_t)(d.mipmapLevelCount ? d.mipmapLevelCount : 1), &t->_i)) { nvlog("depth texture FAILED (format %lu)", (unsigned long)d.pixelFormat); return nil; }
+                                       nvmtl_vk_layers_for_desc(dtt, (uint32_t)d.arrayLength, 1u), (uint32_t)(d.mipmapLevelCount ? d.mipmapLevelCount : 1), &t->_i)) { NVLOG_ERROR("depth texture FAILED (format %lu)", (unsigned long)d.pixelFormat); return nil; }
         t->_usage = d.usage;
-        nvlog("newTextureWithDescriptor: %lux%lu DEPTH32F type %lu layers %u mips %u -> %p", (unsigned long)d.width, (unsigned long)d.height, (unsigned long)d.textureType, t->_i.layers, t->_i.mips, (__bridge void *)t);
+        NVLOG("newTextureWithDescriptor: %lux%lu DEPTH32F type %lu layers %u mips %u -> %p", (unsigned long)d.width, (unsigned long)d.height, (unsigned long)d.textureType, t->_i.layers, t->_i.mips, (__bridge void *)t);
         return t;
     }
     if (nvmtl_y422_is_format((uint32_t)d.pixelFormat)) return nvmtl_make_y422_texture(d, t);
@@ -1524,21 +1543,21 @@ static id<MTLTexture> nvmtl_make_y422_texture(MTLTextureDescriptor *d, NVMTLText
     const BOOL rbSwap = nvmtl_bgr10_storage_remap(d, &vkf);
     int wantStex = (d.usage & MTLTextureUsageShaderWrite) != 0;
     if (d.textureType == MTLTextureType2DMultisample || d.textureType == MTLTextureType2DMultisampleArray) {
-        if (d.mipmapLevelCount != 1 || d.depth != 1) { nvlog("newTextureWithDescriptor: invalid multisample color descriptor"); return nil; }
+        if (d.mipmapLevelCount != 1 || d.depth != 1) { NVLOG("newTextureWithDescriptor: invalid multisample color descriptor"); return nil; }
         if (wantStex) { static _Atomic unsigned long msw; const unsigned long k = atomic_fetch_add(&msw, 1) + 1;
-            if (!(k & (k - 1))) nvlog("newTextureWithDescriptor: %lu multisample texture(s) asked for ShaderWrite - created like Apple (M1/D300 create them); no storage view", k); }
-        if (nvmtl_vk_image_create_ms_full((uint32_t)d.width, (uint32_t)d.height, vkf, bpp, (uint32_t)d.sampleCount, (uint32_t)d.textureType, (uint32_t)d.arrayLength, &t->_i)) { nvmtl_alloc_failed("newTextureWithDescriptor"); nvlog("newTextureWithDescriptor: FAILED (multisample)"); return nil; }
+            if (!(k & (k - 1))) NVLOG("newTextureWithDescriptor: %lu multisample texture(s) asked for ShaderWrite - created like Apple (M1/D300 create them); no storage view", k); }
+        if (nvmtl_vk_image_create_ms_full((uint32_t)d.width, (uint32_t)d.height, vkf, bpp, (uint32_t)d.sampleCount, (uint32_t)d.textureType, (uint32_t)d.arrayLength, &t->_i)) { nvmtl_alloc_failed("newTextureWithDescriptor"); NVLOG_ERROR("newTextureWithDescriptor: FAILED (multisample)"); return nil; }
     } else
-    if (nvmtl_vk_image_create_typed((uint32_t)d.width, (uint32_t)d.height, vkf, bpp, a8, (uint32_t)d.mipmapLevelCount, wantStex, (uint32_t)d.textureType, nvmtl_vk_layers_for_desc((uint32_t)d.textureType, (uint32_t)d.arrayLength, (uint32_t)d.depth), &t->_i)) { nvmtl_alloc_failed("newTextureWithDescriptor"); nvlog("newTextureWithDescriptor: FAILED"); return nil; }
+    if (nvmtl_vk_image_create_typed((uint32_t)d.width, (uint32_t)d.height, vkf, bpp, a8, (uint32_t)d.mipmapLevelCount, wantStex, (uint32_t)d.textureType, nvmtl_vk_layers_for_desc((uint32_t)d.textureType, (uint32_t)d.arrayLength, (uint32_t)d.depth), &t->_i)) { nvmtl_alloc_failed("newTextureWithDescriptor"); NVLOG_ERROR("newTextureWithDescriptor: FAILED"); return nil; }
     nvmtl_alloc_ok();
     t->_q = nvmtl_device_queue();
     t->_stex = t->_i.storage == 1;
     t->_rbSwap = rbSwap;
     t->_usage = d.usage;
     if (wantStex && !t->_stex) { static unsigned long lost; lost++;
-        if (!(lost & (lost - 1))) nvlog("newTextureWithDescriptor: pixel format %lu asked for ShaderWrite and NVK cannot make it a storage image — shader writes to it will be LOST (%lu texture(s) so far in this process)", (unsigned long)d.pixelFormat, lost); }
+        if (!(lost & (lost - 1))) NVLOG_ERROR("newTextureWithDescriptor: pixel format %lu asked for ShaderWrite and NVK cannot make it a storage image — shader writes to it will be LOST (%lu texture(s) so far in this process)", (unsigned long)d.pixelFormat, lost); }
     nvmtl_texture_desc_swizzle(t, d);
-    nvlog("newTextureWithDescriptor: %lux%lu%s -> %p", (unsigned long)d.width, (unsigned long)d.height, t->_stex ? " +storage" : "", (__bridge void *)t); return t; }
+    NVLOG("newTextureWithDescriptor: %lux%lu%s -> %p", (unsigned long)d.width, (unsigned long)d.height, t->_stex ? " +storage" : "", (__bridge void *)t); return t; }
 
 typedef struct { uint32_t magic, seed, gen; } nvmtl_vram_tag;
 #define NVMTL_VRAM_MAGIC 0x564d5634u
@@ -1636,7 +1655,7 @@ static int nvmtl_ic_on(void)
 {
     static int on = -1;
     if (on < 0) { const char *e = getenv("NVMTL_SURF_IMPORT_CACHE"); on = e && e[0] == '1';
-                  nvlog("family VRAM import cache %s (NVMTL_SURF_IMPORT_CACHE=%s)", on ? "on" : "off", e ?: "unset"); }
+                  NVLOG("family VRAM import cache %s (NVMTL_SURF_IMPORT_CACHE=%s)", on ? "on" : "off", e ?: "unset"); }
     return on;
 }
 static uint64_t nvmtl_ic_idle_ns(void) { static uint64_t v; static dispatch_once_t o; dispatch_once(&o, ^{ v = nvmtl_ic_env_u64("NVMTL_SURF_IMPORT_CACHE_IDLE_MS", 2000) * 1000000ull; }); return v; }
@@ -1722,7 +1741,7 @@ static int nvmtl_surface_image_create(NVMTLTexture *t, IOSurfaceRef surf, NSUInt
                     int current = nvmtl_vram_tag_current(surf, 0, seed);
                     if (current) { t->_surfSeed = seed; t->_surfSynced = YES; }
                     static unsigned n; if (n++ < 8 || n % 2000 == 0)
-                        nvlog("item 7: surface %u %ux%u pitch %zu -> the family's VRAM%s (vram %llu, private %llu)", (unsigned)IOSurfaceGetID(surf),
+                        NVLOG("item 7: surface %u %ux%u pitch %zu -> the family's VRAM%s (vram %llu, private %llu)", (unsigned)IOSurfaceGetID(surf),
                               w, h, row, current ? ", already current (no upload)" : "", g_surf_vram, g_surf_private);
                     return 0;
                 }
@@ -1737,7 +1756,7 @@ static int nvmtl_surface_image_create(NVMTLTexture *t, IOSurfaceRef surf, NSUInt
     if (!stex && nvmtl_vk_format_is_storage(vkf)) stex = 1;
     if (surf) {
         const size_t prow = IOSurfaceGetBytesPerRow(surf), pplanes = IOSurfaceGetPlaneCount(surf);
-        nvlog("item 7: surface %u %ux%u plane %lu -> a private image, copied in and out (%s; row %zu bytes, %zu plane(s))",
+        NVLOG("item 7: surface %u %ux%u plane %lu -> a private image, copied in and out (%s; row %zu bytes, %zu plane(s))",
               (unsigned)IOSurfaceGetID(surf), w, h, (unsigned long)plane,
               (plane != 0 || pplanes > 1) ? "more than one plane" : ((size_t)w * (bpp ? bpp : 4) > prow || h > IOSurfaceGetHeight(surf)) ? "image larger than the surface"
               : (prow % 32) ? "the row is not a multiple of 32 bytes" : "the family VRAM could not be used", prow, pplanes);
@@ -1784,7 +1803,7 @@ static char nvmtl_surface_cache_key;
     t->_fbo = nvmtl_desc_fbo(d);
     t->_fmt = d.pixelFormat;
     if (nvmtl_y422_is_format((uint32_t)d.pixelFormat)) {   // a video frame: decoded on use, never cached or written back
-        if (!surf || w != IOSurfaceGetWidthOfPlane(surf, (uint32_t)plane) || h != IOSurfaceGetHeightOfPlane(surf, (uint32_t)plane)) { nvlog("4:2:2 texture over an IOSurface plane: size mismatch or no surface - nil"); return nil; }
+        if (!surf || w != IOSurfaceGetWidthOfPlane(surf, (uint32_t)plane) || h != IOSurfaceGetHeightOfPlane(surf, (uint32_t)plane)) { NVLOG("4:2:2 texture over an IOSurface plane: size mismatch or no surface - nil"); return nil; }
         id<MTLTexture> made = nvmtl_make_y422_texture(d, t);
         if (made) { t->_y422Surf = (IOSurfaceRef)CFRetain(surf); t->_y422Plane = plane; }
         return made;
@@ -1807,7 +1826,7 @@ static char nvmtl_surface_cache_key;
         }
     }
     if (nvmtl_surface_image_create(t, surf, plane, (uint32_t)w, (uint32_t)h, vkf, bpp, a8, wantStex)) {
-        nvlog("newTextureWithDescriptor:iosurface:plane: image create FAILED (%zux%zu)", w, h); return nil; }
+        NVLOG_ERROR("newTextureWithDescriptor:iosurface:plane: image create FAILED (%zux%zu)", w, h); return nil; }
     t->_q = nvmtl_device_queue();
     t->_surf = surf; if (surf) { CFRetain(surf); t->_surfOwned = YES; t->_clientWritten = nvmtl_busy_foreign(surf, plane) != 0; }
     t->_plane = plane;
@@ -1816,16 +1835,16 @@ static char nvmtl_surface_cache_key;
     t->_usage = nvmtl_surface_usage(d.usage, t->_fbo, t->_stex);
     nvmtl_texture_desc_swizzle(t, d);
     if (key && !t->_vramOn) [cache setObject:t forKey:key];
-    nvlog("newTextureWithDescriptor:iosurface:%p plane:%lu -> %p (%zux%zu fmt %lu)",
+    NVLOG("newTextureWithDescriptor:iosurface:%p plane:%lu -> %p (%zux%zu fmt %lu)",
           (void *)surf, (unsigned long)plane, (__bridge void *)t, w, h, (unsigned long)d.pixelFormat);
     return t; }
 
 - (id<MTLLibrary>)nvmtlNewLibraryWithSPIRV:(NSDictionary<NSString *, NSData *> *)fns {
     NVMTLLibrary *lib = [NVMTLLibrary new]; lib->_fns = fns;
-    nvlog("library from SPIR-V: %lu functions", (unsigned long)fns.count); return lib; }
+    NVLOG("library from SPIR-V: %lu functions", (unsigned long)fns.count); return lib; }
 
 static id nvmtl_fail(NSError **err, NSString *why) {
-    nvlog("%s", why ? why.UTF8String : "(no reason given)");
+    NVLOG("%s", why ? why.UTF8String : "(no reason given)");
     if (err) *err = [NSError errorWithDomain:MTLLibraryErrorDomain code:MTLLibraryErrorCompileFailure
                                     userInfo:@{ NSLocalizedDescriptionKey: why ?: @"failed" }];
     return nil;
@@ -1843,7 +1862,7 @@ static id nvmtl_fail(NSError **err, NSString *why) {
     NSData *libKey = objc_getAssociatedObject(lib, &gNVMTLLibKeyAssoc), *ckey = getenv("NVMTL_NO_TWINMEMO") ? nil : libKey;
     if (ckey) {
         id t; @synchronized (twinByKey) { t = [twinByKey objectForKey:ckey]; }
-        if (t) { lib->_appleTwin = t; nvlog("apple twin: shared by content key -> %s", object_getClassName(t)); return t; }
+        if (t) { lib->_appleTwin = t; NVLOG("apple twin: shared by content key -> %s", object_getClassName(t)); return t; }
     }
     NSArray *file = getenv("NVMTL_NO_TWINURL") ? nil : objc_getAssociatedObject(lib, &gNVMTLLibFileAssoc);
     if (file.count == 2 && libKey && [file[1] length] == sizeof(struct stat)) {
@@ -1857,9 +1876,9 @@ static id nvmtl_fail(NSError **err, NSString *why) {
             for (NSString *k in @[byPath, byIno]) { id t = [twinByFile objectForKey:k]; NSData *tk = t ? objc_getAssociatedObject(t, &gNVMTLLibKeyAssoc) : nil;
                 if (t && ![tk isEqual:libKey]) { live = t; liveKey = tk; break; } } }
         if (stat(fp.fileSystemRepresentation, &now) != 0 || !nvmtl_stat_same(then.bytes, &now))
-            nvlog("apple twin: %s changed since it was indexed - building from the bytes instead", fp.UTF8String);
+            NVLOG("apple twin: %s changed since it was indexed - building from the bytes instead", fp.UTF8String);
         else if (live)
-            nvlog("apple twin: a live Apple library of %s holds other content (Apple's file cache would serve it) - building from the bytes instead", fp.UTF8String);
+            NVLOG("apple twin: a live Apple library of %s holds other content (Apple's file cache would serve it) - building from the bytes instead", fp.UTF8String);
         else if (ub && class_respondsToSelector(ub, @selector(newLibraryWithURL:error:))) {
             struct objc_super usup = { self, ub }; NSError *ue = nil;
             id apple = ((id (*)(struct objc_super *, SEL, NSURL *, NSError **))objc_msgSendSuper)(
@@ -1869,20 +1888,20 @@ static id nvmtl_fail(NSError **err, NSString *why) {
                 objc_setAssociatedObject(apple, &gNVMTLLibKeyAssoc, libKey, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 @synchronized (twinByKey) { if (ckey) [twinByKey setObject:apple forKey:ckey];
                                             [twinByFile setObject:apple forKey:byPath]; [twinByFile setObject:apple forKey:byIno]; }
-                nvlog("apple twin: %s via its file (no container copy or hash) -> %s", fp.lastPathComponent.UTF8String, object_getClassName(apple));
+                NVLOG("apple twin: %s via its file (no container copy or hash) -> %s", fp.lastPathComponent.UTF8String, object_getClassName(apple));
                 return apple; }
-            nvlog("apple twin: super refused the file %s: %s - building from the bytes instead", fp.UTF8String,
+            NVLOG_ERROR("apple twin: super refused the file %s: %s - building from the bytes instead", fp.UTF8String,
                   [ue localizedDescription].UTF8String ?: "(no reason given)");
         }
     }
     NSData *raw = lib->_raw;
     if (!raw.length && lib->_rawPath.length)
         raw = [NSData dataWithContentsOfFile:lib->_rawPath options:NSDataReadingMappedIfSafe error:NULL];
-    if (!raw.length) { nvlog("apple twin: this library kept no container bytes%s - cannot build one",
+    if (!raw.length) { NVLOG_ERROR("apple twin: this library kept no container bytes%s - cannot build one",
                              lib->_rawPath.length ? " and its file could not be re-read" : ""); return nil; }
     Class base = class_getSuperclass(object_getClass(self));
     if (!base || !class_respondsToSelector(base, @selector(newLibraryWithData:error:))) {
-        nvlog("apple twin: base class %s has no newLibraryWithData:error: - nothing to build from",
+        NVLOG("apple twin: base class %s has no newLibraryWithData:error: - nothing to build from",
               base ? class_getName(base) : "(none)");
         return nil; }
     dispatch_block_t keep = ^{ (void)raw; };
@@ -1894,12 +1913,12 @@ static id nvmtl_fail(NSError **err, NSString *why) {
     id apple = ((id (*)(struct objc_super *, SEL, dispatch_data_t, NSError **))objc_msgSendSuper)(
                    &sup, @selector(newLibraryWithData:error:), dd, &e);
     if (!apple) {
-        nvlog("apple twin: super refused the %lu B container: %s", (unsigned long)raw.length,
+        NVLOG_ERROR("apple twin: super refused the %lu B container: %s", (unsigned long)raw.length,
               [e localizedDescription].UTF8String ?: "(no reason given)");
         return nil; }
     lib->_appleTwin = apple;
     if (ckey) @synchronized (twinByKey) { [twinByKey setObject:apple forKey:ckey]; }
-    nvlog("apple twin: %lu B container -> %s", (unsigned long)raw.length, object_getClassName(apple));
+    NVLOG("apple twin: %lu B container -> %s", (unsigned long)raw.length, object_getClassName(apple));
     return apple; }
 
 static NSString *nvmtl_link_dump_dir(void);
@@ -1922,7 +1941,7 @@ static void nvmtl_stitch_dump(const char *what, NSString *dag, NSArray *fns, id 
     SEL s = sel_registerName("libraryDataContents");
     NSData *c = [apple respondsToSelector:s] ? ((id (*)(id, SEL))objc_msgSend)(apple, s) : nil;
     BOOL okc = [c isKindOfClass:[NSData class]] && [c writeToFile:[base stringByAppendingString:@".mtlb"] atomically:YES];
-    nvlog("stitch dump %d (%s): %s, container %s", n, what, ok ? base.UTF8String : "text FAILED to write", okc ? "written" : "NOT written");
+    NVLOG_ERROR("stitch dump %d (%s): %s, container %s", n, what, ok ? base.UTF8String : "text FAILED to write", okc ? "written" : "NOT written");
 }
 - (id<MTLLibrary>)newLibraryWithStitchedDescriptor:(id)desc error:(NSError **)err {
     if (err) *err = nil;
@@ -1930,7 +1949,7 @@ static void nvmtl_stitch_dump(const char *what, NSString *dag, NSArray *fns, id 
                     ? [desc performSelector:@selector(functionGraphs)] : nil;
     NSArray *fns = [desc respondsToSelector:@selector(functions)]
                  ? [desc performSelector:@selector(functions)] : nil;
-    nvlog("newLibraryWithStitchedDescriptor: %lu graph(s), %lu function(s) supplied",
+    NVLOG("newLibraryWithStitchedDescriptor: %lu graph(s), %lu function(s) supplied",
           (unsigned long)graphs.count, (unsigned long)fns.count);
     for (id g in graphs) {
         NSString *gn = [g respondsToSelector:@selector(functionName)]
@@ -1938,7 +1957,7 @@ static void nvmtl_stitch_dump(const char *what, NSString *dag, NSArray *fns, id 
         NSArray *nodes = [g respondsToSelector:@selector(nodes)] ? [g performSelector:@selector(nodes)] : nil;
         id outn = [g respondsToSelector:@selector(outputNode)] ? [g performSelector:@selector(outputNode)] : nil;
         NSString *on = [outn respondsToSelector:@selector(name)] ? [outn performSelector:@selector(name)] : nil;
-        nvlog("  graph \"%s\": %lu node(s), output \"%s\"", gn.UTF8String ?: "?",
+        NVLOG("  graph \"%s\": %lu node(s), output \"%s\"", gn.UTF8String ?: "?",
               (unsigned long)nodes.count, on.UTF8String ?: "-");
         for (id n in nodes) {
             NSString *nn = [n respondsToSelector:@selector(name)] ? [n performSelector:@selector(name)] : nil;
@@ -1952,12 +1971,12 @@ static void nvmtl_stitch_dump(const char *what, NSString *dag, NSArray *fns, id 
                 else if (an.length) [wiring appendFormat:@"%@() ", an];
                 else [wiring appendString:@"? "];
             }
-            nvlog("    node \"%s\"(%s)", nn.UTF8String ?: "?", wiring.UTF8String);
+            NVLOG("    node \"%s\"(%s)", nn.UTF8String ?: "?", wiring.UTF8String);
         }
     }
     Class base = class_getSuperclass(object_getClass(self));
     if (!base || !class_respondsToSelector(base, @selector(newLibraryWithStitchedDescriptor:error:))) {
-        nvlog("newLibraryWithStitchedDescriptor: base class %s does not implement it - nothing to bridge",
+        NVLOG("newLibraryWithStitchedDescriptor: base class %s does not implement it - nothing to bridge",
               base ? class_getName(base) : "(none)");
         return nvmtl_fail(err, @"newLibraryWithStitchedDescriptor: the base class does not implement it either");
     }
@@ -1972,7 +1991,7 @@ static void nvmtl_stitch_dump(const char *what, NSString *dag, NSArray *fns, id 
                 return nvmtl_fail(err, @"newLibraryWithStitchedDescriptor: the descriptor cannot be rebuilt with Apple's functions");
             ((void (*)(id, SEL, NSArray *))objc_msgSend)(copy, @selector(setFunctions:), subbed);
             sendDesc = copy;
-            nvlog("newLibraryWithStitchedDescriptor: %lu of %lu function(s) swapped for Apple's own",
+            NVLOG("newLibraryWithStitchedDescriptor: %lu of %lu function(s) swapped for Apple's own",
                   (unsigned long)swapped, (unsigned long)fns.count);
         }
     }
@@ -1980,7 +1999,7 @@ static void nvmtl_stitch_dump(const char *what, NSString *dag, NSArray *fns, id 
     id apple = ((id (*)(struct objc_super *, SEL, id, NSError **))objc_msgSendSuper)(
                    &sup, @selector(newLibraryWithStitchedDescriptor:error:), sendDesc, err);
     if (!apple) {
-        if (err && *err) { nvlog("newLibraryWithStitchedDescriptor: Apple's stitcher failed: %s",
+        if (err && *err) { NVLOG("newLibraryWithStitchedDescriptor: Apple's stitcher failed: %s",
                                  [*err localizedDescription].UTF8String ?: "(no reason)"); return nil; }
         return nvmtl_fail(err, @"newLibraryWithStitchedDescriptor: Apple's stitcher returned nothing and said nothing");
     }
@@ -2007,7 +2026,7 @@ static void nvmtl_stitch_dump(const char *what, NSString *dag, NSArray *fns, id 
             if (ours->_fcv) fd.constantValues = ours->_fcv;
             NSError *fe = nil;
             af = [twin newFunctionWithDescriptor:fd error:&fe];
-            if (!af) nvlog("  %s: apple twin refused \"%s\" as \"%s\": %s", what, fname.UTF8String,
+            if (!af) NVLOG_ERROR("  %s: apple twin refused \"%s\" as \"%s\": %s", what, fname.UTF8String,
                            ours->_specName.UTF8String, [fe localizedDescription].UTF8String ?: "(no reason)");
           }
         }
@@ -2015,13 +2034,13 @@ static void nvmtl_stitch_dump(const char *what, NSString *dag, NSArray *fns, id 
           if (@available(macOS 10.12, *)) {   // function constants arrive with macOS 10.12
             NSError *fe = nil;
             af = [twin newFunctionWithName:fname constantValues:ours->_fcv error:&fe];
-            if (!af) nvlog("  %s: apple twin refused \"%s\" with its constant values: %s", what,
+            if (!af) NVLOG_ERROR("  %s: apple twin refused \"%s\" with its constant values: %s", what,
                            fname.UTF8String, [fe localizedDescription].UTF8String ?: "(no reason)");
           }
         }
         if (twin && !af) af = [twin newFunctionWithName:fname];
         if (!af) {
-            nvlog("%s: no Apple twin function for \"%s\" - refusing rather than handing Apple's compiler a function "
+            NVLOG_ERROR("%s: no Apple twin function for \"%s\" - refusing rather than handing Apple's compiler a function "
                   "it cannot read", what, fname.UTF8String);
             return nvmtl_fail(err, [NSString stringWithFormat:@"%s: cannot supply function \"%@\" to Apple's compiler", what, fname]);
         }
@@ -2035,19 +2054,19 @@ static void nvmtl_stitch_dump(const char *what, NSString *dag, NSArray *fns, id 
     if (err) *err = nil;
     Class base = class_getSuperclass(object_getClass(self));
     if (!base || !class_respondsToSelector(base, @selector(newLibraryWithDAG:functions:error:))) {
-        nvlog("newLibraryWithDAG: base class %s does not implement it - nothing to bridge", base ? class_getName(base) : "(none)");
+        NVLOG("newLibraryWithDAG: base class %s does not implement it - nothing to bridge", base ? class_getName(base) : "(none)");
         return nvmtl_fail(err, @"newLibraryWithDAG: the base class does not implement it either");
     }
     NSUInteger swapped = 0;
     NSArray *afns = [self nvmtlAppleFunctionsFor:fns what:"newLibraryWithDAG" swapped:&swapped error:err];
     if (!afns) return nil;
-    nvlog("newLibraryWithDAG: %lu B DAG, %lu of %lu function(s) swapped for Apple's own",
+    NVLOG("newLibraryWithDAG: %lu B DAG, %lu of %lu function(s) swapped for Apple's own",
           (unsigned long)dag.length, (unsigned long)swapped, (unsigned long)fns.count);
     struct objc_super sup = { self, base };
     id apple = ((id (*)(struct objc_super *, SEL, id, id, NSError **))objc_msgSendSuper)(
                    &sup, @selector(newLibraryWithDAG:functions:error:), dag, afns, err);
     if (!apple) {
-        if (err && *err) { nvlog("newLibraryWithDAG: Apple's stitcher failed: %s",
+        if (err && *err) { NVLOG("newLibraryWithDAG: Apple's stitcher failed: %s",
                                  [*err localizedDescription].UTF8String ?: "(no reason)"); return nil; }
         return nvmtl_fail(err, @"newLibraryWithDAG: Apple's stitcher returned nothing and said nothing");
     }
@@ -2062,11 +2081,11 @@ static void nvmtl_stitch_dump(const char *what, NSString *dag, NSArray *fns, id 
     if (handler) handler(lib, lib ? nil : e);
 }
 - (id<MTLLibrary>)newLibraryWithStitchedDescriptorSPI:(id)desc error:(NSError **)err {
-    nvlog("newLibraryWithStitchedDescriptorSPI: routed through the public stitcher bridge");
+    NVLOG("newLibraryWithStitchedDescriptorSPI: routed through the public stitcher bridge");
     return [self newLibraryWithStitchedDescriptor:desc error:err];
 }
 - (id<MTLLibrary>)newLibraryWithStitchedDescriptor:(id)desc destinationBinaryArchive:(id)archive error:(NSError **)err {
-    nvlog("newLibraryWithStitchedDescriptor:destinationBinaryArchive: archive %p NOT written (no binary archive support)", archive);
+    NVLOG("newLibraryWithStitchedDescriptor:destinationBinaryArchive: archive %p NOT written (no binary archive support)", archive);
     return [self newLibraryWithStitchedDescriptor:desc error:err];
 }
 
@@ -2090,14 +2109,14 @@ static void nvmtl_stitch_dump(const char *what, NSString *dag, NSArray *fns, id 
     if (![mtlb isKindOfClass:[NSData class]] || mtlb.length < 4) return nvmtl_fail(err, [NSString stringWithFormat:@"%s: libraryDataContents is not a container", what]);
     dispatch_data_t dd = dispatch_data_create(mtlb.bytes, mtlb.length, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), DISPATCH_DATA_DESTRUCTOR_DEFAULT);
     id<MTLLibrary> mine = [self newLibraryWithData:dd error:err];
-    nvlog("%s: Apple's %s (%lu B container) -> %s", what, object_getClassName(apple), (unsigned long)mtlb.length, mine ? "ours" : "FAILED to translate");
+    NVLOG_ERROR("%s: Apple's %s (%lu B container) -> %s", what, object_getClassName(apple), (unsigned long)mtlb.length, mine ? "ours" : "FAILED to translate");
     return mine;
 }
 - (id)nvmtlLinkCI:(SEL)s functions:(id)fns info:(const void *)info error:(NSError **)err {
     struct objc_super sup = { self, class_getSuperclass(object_getClass(self)) };
     id apple = ((id (*)(struct objc_super *, SEL, id, const void *, NSError **))objc_msgSendSuper)(&sup, s, fns, info, err);
     if (!apple) {
-        if (err && *err) { nvlog("%s: Apple's linker failed: %s", sel_getName(s), [*err localizedDescription].UTF8String ?: "(no reason)"); return nil; }
+        if (err && *err) { NVLOG("%s: Apple's linker failed: %s", sel_getName(s), [*err localizedDescription].UTF8String ?: "(no reason)"); return nil; }
         return nvmtl_fail(err, [NSString stringWithFormat:@"%s: Apple's linker returned nothing and said nothing", sel_getName(s)]);
     }
     if ([apple isKindOfClass:[NVMTLLibrary class]]) return apple;
@@ -2124,7 +2143,7 @@ static void nvmtl_stitch_dump(const char *what, NSString *dag, NSArray *fns, id 
     static id arch; static dispatch_once_t once;
     dispatch_once(&once, ^{
         Class c = NSClassFromString(@"MTLTargetDeviceArchitecture");
-        if (!c) { nvlog("targetDeviceArchitecture: Metal has no MTLTargetDeviceArchitecture class — returning nil"); return; }
+        if (!c) { NVLOG("targetDeviceArchitecture: Metal has no MTLTargetDeviceArchitecture class — returning nil"); return; }
         arch = [c new];
         ((void (*)(id, SEL, unsigned))objc_msgSend)(arch, sel_registerName("setCpuType:"), 0x01000016u);
         ((void (*)(id, SEL, unsigned))objc_msgSend)(arch, sel_registerName("setSubType:"), 0u);
@@ -2133,7 +2152,7 @@ static void nvmtl_stitch_dump(const char *what, NSString *dag, NSArray *fns, id 
 }
 - (id<MTLLibrary>)newDefaultLibrary {
     NSURL *u = [[NSBundle mainBundle] URLForResource:@"default" withExtension:@"metallib"];
-    if (!u) { nvlog("newDefaultLibrary: the main bundle has no default.metallib"); return nil; }
+    if (!u) { NVLOG_ERROR("newDefaultLibrary: the main bundle has no default.metallib"); return nil; }
     return [self newLibraryWithURL:u error:NULL];
 }
 - (id<MTLLibrary>)newDefaultLibraryWithBundle:(NSBundle *)b error:(NSError **)err {
@@ -2148,7 +2167,7 @@ static void nvmtl_stitch_dump(const char *what, NSString *dag, NSArray *fns, id 
     if (!d && url.path.length) {
         fp = url.path; st0 = stat(fp.fileSystemRepresentation, &s0);
         d = [NSData dataWithContentsOfFile:url.path];
-        if (d) nvlog("newLibraryWithURL: %s has no scheme - read %lu bytes by path instead",
+        if (d) NVLOG("newLibraryWithURL: %s has no scheme - read %lu bytes by path instead",
                      url.path.UTF8String, (unsigned long)d.length);
     }
     if (!d) return nvmtl_fail(err, [NSString stringWithFormat:@"newLibraryWithURL: cannot read %@", url.path ?: url.absoluteString]);
@@ -2173,7 +2192,7 @@ static void nvmtl_stitch_dump(const char *what, NSString *dag, NSArray *fns, id 
     NSData *ckey = (st0 == 0 ? nvmtl_libkey_for_file(path, d, &s0) : nil) ?: nvmtl_lib_sha256(d);
     NSDictionary<NSString *, NSData *> *fns = nvmtl_translate_metallib_k(d, ckey, &stages, &airs);
     if (!fns.count) return nvmtl_fail(err, [NSString stringWithFormat:@"newLibraryWithFile: translation produced nothing for %@", path]);
-    nvlog("newLibraryWithFile: %s -> %lu functions", path.UTF8String, (unsigned long)fns.count);
+    NVLOG("newLibraryWithFile: %s -> %lu functions", path.UTF8String, (unsigned long)fns.count);
     NVMTLLibrary *lib = [NVMTLLibrary new]; lib->_fns = fns; lib->_stages = stages; lib->_airs = airs; lib->_externs = nvmtl_externs_of_airs(airs);
     lib->_rawPath = [path copy];
     objc_setAssociatedObject(lib, &gNVMTLLibKeyAssoc, ckey, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -2187,7 +2206,7 @@ static void nvmtl_stitch_dump(const char *what, NSString *dag, NSArray *fns, id 
 enum { NVMTL_MTLBlendFactorUnspecialized = 19, NVMTL_MTLBlendOperationUnspecialized = 5 };
 static int nvmtl_blend_factor(MTLBlendFactor f, uint32_t *v) {
     if ((NSUInteger)f == NVMTL_MTLBlendFactorUnspecialized) {
-        nvlog("blend: factor %lu is MTLBlendFactorUnspecialized — the app expects this slot's factor at PSO specialization; not implemented",
+        NVLOG("blend: factor %lu is MTLBlendFactorUnspecialized — the app expects this slot's factor at PSO specialization; not implemented",
             (unsigned long)f); return -1; }
     switch (f) {
         case MTLBlendFactorZero: *v = VK_BLEND_FACTOR_ZERO; return 0;
@@ -2211,14 +2230,14 @@ static int nvmtl_blend_factor(MTLBlendFactor f, uint32_t *v) {
                 *v = f == MTLBlendFactorSource1Color ? VK_BLEND_FACTOR_SRC1_COLOR : f == MTLBlendFactorOneMinusSource1Color ? VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR
                    : f == MTLBlendFactorSource1Alpha ? VK_BLEND_FACTOR_SRC1_ALPHA : VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA;
                 return 0; }
-            nvlog("blend: factor %lu is DUAL-SOURCE (Source1*) and this device did not enable dualSrcBlend", (unsigned long)f); return -1;
+            NVLOG("blend: factor %lu is DUAL-SOURCE (Source1*) and this device did not enable dualSrcBlend", (unsigned long)f); return -1;
         default:
-            nvlog("blend: factor %lu is not a value this driver knows (newer than its Metal enum table)", (unsigned long)f); return -1;
+            NVLOG("blend: factor %lu is not a value this driver knows (newer than its Metal enum table)", (unsigned long)f); return -1;
     }
 }
 static int nvmtl_blend_op(MTLBlendOperation op, uint32_t *v) {
     if ((NSUInteger)op == NVMTL_MTLBlendOperationUnspecialized) {
-        nvlog("blend: operation %lu is MTLBlendOperationUnspecialized — supplied at PSO specialization; not implemented",
+        NVLOG("blend: operation %lu is MTLBlendOperationUnspecialized — supplied at PSO specialization; not implemented",
             (unsigned long)op); return -1; }
     switch (op) {
         case MTLBlendOperationAdd: *v = VK_BLEND_OP_ADD; return 0;
@@ -2227,7 +2246,7 @@ static int nvmtl_blend_op(MTLBlendOperation op, uint32_t *v) {
         case MTLBlendOperationMin: *v = VK_BLEND_OP_MIN; return 0;
         case MTLBlendOperationMax: *v = VK_BLEND_OP_MAX; return 0;
         default:
-            nvlog("blend: operation %lu is not a value this driver knows", (unsigned long)op); return -1;
+            NVLOG("blend: operation %lu is not a value this driver knows", (unsigned long)op); return -1;
     }
 }
 // An A8Unorm attachment is an R8 image on Vulkan whose red lane holds Metal's alpha (the shader variant broadcasts alpha
@@ -2302,7 +2321,7 @@ static void nvmtl_pipeline_key_log(id f, const char *stage, const void *pipe)
     const uint32_t x = nvmtl_function_spv_fnv(fn);
     char air[17] = "-";
     if (fn->_air.length) snprintf(air, sizeof air, "%016llx", (unsigned long long)nvmtl_function_air_key(fn));
-    nvlog_every("pipeline key: %s %s spv-fnv %08x air %s%s%s pipe %p", stage, fn->_fname.UTF8String ?: "-", x, air,
+    NVLOG_PERIODIC("pipeline key: %s %s spv-fnv %08x air %s%s%s pipe %p", stage, fn->_fname.UTF8String ?: "-", x, air,
           fn->_specName.length ? " fc " : "", fn->_specName.length ? fn->_specName.UTF8String : "", pipe);
 }
 // Render pipeline state cache (NVMTL_PIPE_CACHE=0 turns it off). Microsoft PowerPoint builds fresh MTLFunction objects
@@ -2322,7 +2341,7 @@ static int nvmtl_pipe_cache_on(void) {
     if (on < 0) {
         const char *e = getenv("NVMTL_PIPE_CACHE");
         on = !(e && e[0] == '0');
-        nvlog("pipeline cache: %s (NVMTL_PIPE_CACHE=%s)", on ? "ON" : "OFF", e ? e : "unset");
+        NVLOG("pipeline cache: %s (NVMTL_PIPE_CACHE=%s)", on ? "ON" : "OFF", e ? e : "unset");
     }
     return on;
 }
@@ -2441,7 +2460,7 @@ static NSData *nvmtl_render_pipeline_cache_key(MTLRenderPipelineDescriptor *d, i
         }
         pthread_mutex_unlock(&g_pipe_cache_lock);
         if (npcHit) {
-            if (npcLog) nvlog_every("pipeline cache: %d hits, %d misses, %lu entries", npcLogHits, npcLogMisses, npcEntries);
+            if (npcLog) NVLOG_PERIODIC("pipeline cache: %d hits, %d misses, %lu entries", npcLogHits, npcLogMisses, npcEntries);
             if (NVMTL_SINCE(10.14, BOOL, d.supportIndirectCommandBuffers, NO)) nvmtl_icb_register_pipeline(npcHit, NO);
             return npcHit;
         }
@@ -2488,7 +2507,7 @@ static NSData *nvmtl_render_pipeline_cache_key(MTLRenderPipelineDescriptor *d, i
         if (i != 0) return nvmtl_fail(err, [NSString stringWithFormat:@"pipeline: colour attachment %u uses a dual-source factor; only attachment 0 may (Metal and Vulkan alike)", i]);
         if (!nvmtl_spirv_has_index1(ff->_spirv.bytes, ff->_spirv.length))
             return nvmtl_fail(err, [NSString stringWithFormat:@"pipeline: %@ uses a dual-source blend factor and its fragment SPIR-V has no Index 1 output (the translator predates dual-source)", ff->_fname]);
-        static int said; if (said++ < 4) nvlog("pipeline: par2 dual-source blending on %s", ff->_fname.UTF8String);
+        static int said; if (said++ < 4) NVLOG("pipeline: par2 dual-source blending on %s", ff->_fname.UTF8String);
     }
     uint32_t dvk = 0, dasp = 0;
     MTLPixelFormat dpf = d.depthAttachmentPixelFormat != MTLPixelFormatInvalid ? d.depthAttachmentPixelFormat : d.stencilAttachmentPixelFormat;
@@ -2499,14 +2518,14 @@ static NSData *nvmtl_render_pipeline_cache_key(MTLRenderPipelineDescriptor *d, i
     ps->_vname = vf->_fname; ps->_fname = ff->_fname;
     ps->_blend = [NSString stringWithFormat:@"%u rgb(%u,%u,op %u) a(%u,%u,op %u) mask %x fmt %u", blend.enabled, blend.src_rgb, blend.dst_rgb,
         blend.op_rgb, blend.src_alpha, blend.dst_alpha, blend.op_alpha, blend.write_mask, (unsigned)cvk];
-    if (blend.enabled || blend.write_mask != 0xf) nvlog("pipeline: blend %u rgb(%u,%u,op %u) alpha(%u,%u,op %u) vkmask %x", blend.enabled,
+    if (blend.enabled || blend.write_mask != 0xf) NVLOG("pipeline: blend %u rgb(%u,%u,op %u) alpha(%u,%u,op %u) vkmask %x", blend.enabled,
         blend.src_rgb, blend.dst_rgb, blend.op_rgb, blend.src_alpha, blend.dst_alpha, blend.op_alpha, blend.write_mask);
     for (uint32_t i = 0; i < rt.ncol; i++)
-        if (rt.cfmt[i]) nvlog("pipeline: rt slot %u/%u cfmt %u blend %u rgb(%u,%u,op %u) alpha(%u,%u,op %u) vkmask %x%s",
+        if (rt.cfmt[i]) NVLOG("pipeline: rt slot %u/%u cfmt %u blend %u rgb(%u,%u,op %u) alpha(%u,%u,op %u) vkmask %x%s",
             i, rt.ncol, rt.cfmt[i], rt.blend[i].enabled, rt.blend[i].src_rgb, rt.blend[i].dst_rgb, rt.blend[i].op_rgb,
             rt.blend[i].src_alpha, rt.blend[i].dst_alpha, rt.blend[i].op_alpha, rt.blend[i].write_mask,
             rt.blend[i].write_mask ? "" : "  <- writes NO colour");
-    if (rt.a2c || rt.a2one) nvlog("pipeline: alphaToCoverage %u alphaToOne %u", rt.a2c, rt.a2one);
+    if (rt.a2c || rt.a2one) NVLOG("pipeline: alphaToCoverage %u alphaToOne %u", rt.a2c, rt.a2one);
     nvk_vertex_input vin; memset(&vin, 0, sizeof vin); NSMutableString *vdesc = [NSMutableString string];
     MTLVertexDescriptor *vd = d.vertexDescriptor;
     for (NSUInteger a = 0; vd && a < NVMTL_NVIN; a++) {
@@ -2537,7 +2556,7 @@ static NSData *nvmtl_render_pipeline_cache_key(MTLRenderPipelineDescriptor *d, i
             ffx = [NVMTLFunction new]; ffx->_spirv = fa; ffx->_fname = ff->_fname; ffx->_stage = ff->_stage; ffx->_fc = ff->_fc;
             ffx->_refl = ff->_refl; ffx->_airNames = ff->_airNames; ffx->_arguments = ff->_arguments; ffx->_embedded = ff->_embedded;
             static _Atomic unsigned na8; if (atomic_fetch_add(&na8, 1) < 8)
-                nvlog("pipeline: %s writes alpha into A8 target(s) mask %#x (%lu B variant)", ff->_fname.UTF8String, a8mask, (unsigned long)fa.length);
+                NVLOG("pipeline: %s writes alpha into A8 target(s) mask %#x (%lu B variant)", ff->_fname.UTF8String, a8mask, (unsigned long)fa.length);
         }
     }
     // Vertex amplification (NVMTL_VERTEX_AMPLIFICATION=1): the descriptor's maxVertexAmplificationCount is the number of
@@ -2562,7 +2581,7 @@ static NSData *nvmtl_render_pipeline_cache_key(MTLRenderPipelineDescriptor *d, i
             ffx = nvmtl_function_with_spirv(ff, fa);
         }
         rt.view_mask = mask;
-        static _Atomic unsigned nmv; if (atomic_fetch_add(&nmv, 1) < 8) nvlog("pipeline: vertex amplification %u views (mask 0x%x) for %s / %s", want, mask, vf->_fname.UTF8String ?: "?", ff->_fname.UTF8String ?: "?");
+        static _Atomic unsigned nmv; if (atomic_fetch_add(&nmv, 1) < 8) NVLOG("pipeline: vertex amplification %u views (mask 0x%x) for %s / %s", want, mask, vf->_fname.UTF8String ?: "?", ff->_fname.UTF8String ?: "?");
     }
     // a descriptor without rasterSampleCount answers the older sampleCount message, sent by name since that property is deprecated
     uint32_t rsc = (uint32_t)([d respondsToSelector:@selector(rasterSampleCount)] ? d.rasterSampleCount : ((NSUInteger (*)(id, SEL))objc_msgSend)(d, @selector(sampleCount))); if (!rsc) rsc = 1;
@@ -2582,7 +2601,7 @@ static NSData *nvmtl_render_pipeline_cache_key(MTLRenderPipelineDescriptor *d, i
             return nvmtl_fail(err, [NSString stringWithFormat:@"tess pipeline: REFUSED - %@ reflects %u control points and its module reads %u", vf->_fname, rn.unsignedIntValue, tcps]);
         if (!n || n > 32)
             return nvmtl_fail(err, [NSString stringWithFormat:@"tess pipeline: REFUSED - %@ has no fixed control-point count in 1..32 (%u)", vf->_fname, n]);
-        if (!tr) nvlog("tess pipeline: %s has no reflection - its instance_id Location is inferred from the interface", vf->_fname.UTF8String ?: "?");
+        if (!tr) NVLOG("tess pipeline: %s has no reflection - its instance_id Location is inferred from the interface", vf->_fname.UTF8String ?: "?");
         float mf = (float)NVMTL_SINCE(10.12, NSUInteger, d.maxTessellationFactor, 16); if (mf > 64.0f) mf = 64.0f; if (mf < 1.0f) mf = 1.0f;
         nvk_tess_desc td = { tpt, n, (uint32_t)NVMTL_SINCE(10.12, NSUInteger, d.tessellationPartitionMode, 0), (uint32_t)NVMTL_SINCE(10.12, NSUInteger, d.tessellationOutputWindingOrder, 0),
             (uint32_t)NVMTL_SINCE(10.12, NSUInteger, d.tessellationFactorStepFunction, 0), NVMTL_SINCE(10.12, BOOL, d.isTessellationFactorScaleEnabled, NO) ? 1u : 0u, (uint32_t)NVMTL_SINCE(10.12, NSUInteger, d.tessellationControlPointIndexType, 0),
@@ -2596,9 +2615,9 @@ static NSData *nvmtl_render_pipeline_cache_key(MTLRenderPipelineDescriptor *d, i
                 &rt, vin.nattr ? &vin : NULL, rsc, &ps->_p);
     }
     if (prc) {
-        nvlog("pipeline FAILED: %s / %s — see the vk: line above for the VkResult", vf->_fname.UTF8String ?: "?", ff->_fname.UTF8String ?: "?");
+        NVLOG_ERROR("pipeline FAILED: %s / %s — see the vk: line above for the VkResult", vf->_fname.UTF8String ?: "?", ff->_fname.UTF8String ?: "?");
         return nvmtl_fail(err, [NSString stringWithFormat:@"pipeline: vkCreateGraphicsPipelines FAILED (%@ / %@)", vf->_fname, ff->_fname]); }
-    nvlog("newRenderPipelineStateWithDescriptor: -> %p (VkPipeline from %lu+%lu B of SPIR-V)",
+    NVLOG("newRenderPipelineStateWithDescriptor: -> %p (VkPipeline from %lu+%lu B of SPIR-V)",
           (__bridge void *)ps, (unsigned long)vf->_spirv.length, (unsigned long)ff->_spirv.length); nvmtl_render_keep_linked(ps, vf, ff);
           if (NVMTL_SINCE(10.14, BOOL, d.supportIndirectCommandBuffers, NO)) nvmtl_icb_register_pipeline(ps, NO);
           if (npcKey) {
@@ -2616,7 +2635,7 @@ static NSData *nvmtl_render_pipeline_cache_key(MTLRenderPipelineDescriptor *d, i
                   if ((m & (m - 1)) == 0) { npcLog = 1; npcHits = g_pipe_cache_hits; npcMisses = m; npcEntries = (unsigned long)g_pipe_cache.count; }
               }
               pthread_mutex_unlock(&g_pipe_cache_lock);
-              if (npcLog) nvlog_every("pipeline cache: %d hits, %d misses, %lu entries", npcHits, npcMisses, npcEntries);
+              if (npcLog) NVLOG_PERIODIC("pipeline cache: %d hits, %d misses, %lu entries", npcHits, npcMisses, npcEntries);
           }
           return ps; }
 
@@ -2660,7 +2679,7 @@ static NSOperationQueue *nvmtl_pipeline_compile_queue(void) {
         queue.name = @"nvmtl.pipeline.compile";
         queue.qualityOfService = NSQualityOfServiceUserInitiated;   // what the completion handlers run at
         queue.maxConcurrentOperationCount = nvmtl_pipeline_compile_width();
-        nvlog("pipeline compile: %ld asynchronous builds at a time", (long)queue.maxConcurrentOperationCount);
+        NVLOG("pipeline compile: %ld asynchronous builds at a time", (long)queue.maxConcurrentOperationCount);
     });
     return queue;
 }
@@ -2700,7 +2719,7 @@ id nvmtl_tile_compute_pipeline(NVMTLRenderPipelineState *tp, uint32_t tw, uint32
         if (!tp->_tileCps) tp->_tileCps = [NSMutableDictionary new];
         tp->_tileCps[key] = cps ?: (id)[NSNull null];
         if (!cps && why) *why = w ?: @"tile function translation failed";
-        if (cps) nvlog("tile function %s: compute pipeline for %ux%u tiles built", tp->_tileFn->_fname.UTF8String ?: "?", tw, th);
+        if (cps) NVLOG("tile function %s: compute pipeline for %ux%u tiles built", tp->_tileFn->_fname.UTF8String ?: "?", tw, th);
         return cps;
     }
 }
@@ -2717,10 +2736,10 @@ static NSString *nvmtl_tile_refusal(MTLTileRenderPipelineDescriptor *d) {
         tp->_tileSamples = d.rasterSampleCount > 1 ? (uint32_t)d.rasterSampleCount : 1u;
         if (tp->_tileSamples > 1 && !nvmtl_vk_ms_storage_ok()) return nvmtl_fail(err, @"tile render pipeline: REFUSED - a multisampled tile pipeline needs shaderStorageImageMultisample, which this device does not offer");
         NSString *w = nil;   // translate once now (32x32 tiles) so a function that cannot be carried is refused here, with the reason
-        if (!nvmtl_tile_compute_pipeline(tp, 32, 32, &w)) { NSString *why = [NSString stringWithFormat:@"tile render pipeline (%@): REFUSED - %@", tf->_fname, w]; nvlog("%s", why.UTF8String); return nvmtl_fail(err, why); }
+        if (!nvmtl_tile_compute_pipeline(tp, 32, 32, &w)) { NSString *why = [NSString stringWithFormat:@"tile render pipeline (%@): REFUSED - %@", tf->_fname, w]; NVLOG("%s", why.UTF8String); return nvmtl_fail(err, why); }
         return tp;
     }
-    NSString *why = nvmtl_tile_refusal(d); nvlog("%s", why.UTF8String);
+    NSString *why = nvmtl_tile_refusal(d); NVLOG("%s", why.UTF8String);
     return nvmtl_fail(err, why);
 }
 - (void)newRenderPipelineStateWithTileDescriptor:(MTLTileRenderPipelineDescriptor *)d options:(MTLPipelineOption)o
@@ -2783,7 +2802,7 @@ static void nvmtl_log_compute_descriptor(MTLComputePipelineDescriptor *d) {
         if ([lf respondsToSelector:@selector(privateFunctions)])
             p = (unsigned long)[(NSArray *)[lf valueForKey:@"privateFunctions"] count];
     }
-    nvlog("computePipelineDescriptor: \"%s\" linked=%s functions=%lu private=%lu binary=%lu groups=%lu maxTG=%lu multWidth=%d",
+    NVLOG("computePipelineDescriptor: \"%s\" linked=%s functions=%lu private=%lu binary=%lu groups=%lu maxTG=%lu multWidth=%d",
           d.computeFunction.name.UTF8String ?: "(nil)", lf ? "YES" : "no", f, p, b, g,
           (unsigned long)NVMTL_SINCE(10.14, NSUInteger, d.maxTotalThreadsPerThreadgroup, 0),
           (int)d.threadGroupSizeIsMultipleOfThreadExecutionWidth);
@@ -2826,7 +2845,7 @@ static void nvmtl_log_compute_descriptor(MTLComputePipelineDescriptor *d) {
     }}];
 }
 - (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d error:(NSError **)err {
-    nvlog("cpdesc: withDescriptor:error: -> options route");
+    NVLOG("cpdesc: withDescriptor:error: -> options route");
     return [self newComputePipelineStateWithDescriptor:d options:MTLPipelineOptionNone reflection:nil error:err];
 }
 - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d
@@ -2878,7 +2897,7 @@ static void nvmtl_log_compute_descriptor(MTLComputePipelineDescriptor *d) {
     else if (f >= 130 && f < 250) why = "a block-compressed or subsampled format";
     else if (nvmtl_pixfmt(f, &vkf, &bpp, &a8) || !bpp) why = "a pixel format this driver cannot make";
     if (why) {
-        nvlog("copyIOSurfaceSharedTextureProperties: fmt %lu %lux%lu type %lu mips %lu -> nil (%s; apps3)", (unsigned long)f,
+        NVLOG("copyIOSurfaceSharedTextureProperties: fmt %lu %lux%lu type %lu mips %lu -> nil (%s; apps3)", (unsigned long)f,
               (unsigned long)(d ? d.width : 0), (unsigned long)(d ? d.height : 0), (unsigned long)(d ? d.textureType : 0), (unsigned long)(d ? d.mipmapLevelCount : 0), why);
         return nil; }
     size_t row = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, (size_t)d.width * bpp);
@@ -2886,18 +2905,18 @@ static void nvmtl_log_compute_descriptor(MTLComputePipelineDescriptor *d) {
     NSMutableDictionary *p = [@{ (__bridge NSString *)kIOSurfaceWidth: @(d.width), (__bridge NSString *)kIOSurfaceHeight: @(d.height),
                                  (__bridge NSString *)kIOSurfaceBytesPerElement: @(bpp), (__bridge NSString *)kIOSurfaceBytesPerRow: @(row),
                                  (__bridge NSString *)kIOSurfaceAllocSize: @(alloc) } mutableCopy];
-    nvlog("copyIOSurfaceSharedTextureProperties: fmt %lu %lux%lu -> %zu B/row, %zu B (apps1)", (unsigned long)f, (unsigned long)d.width, (unsigned long)d.height, row, alloc);
+    NVLOG("copyIOSurfaceSharedTextureProperties: fmt %lu %lux%lu -> %zu B/row, %zu B (apps1)", (unsigned long)f, (unsigned long)d.width, (unsigned long)d.height, row, alloc);
     return p;
 }
 - (id<MTLTexture>)newSharedTextureWithHandle:(MTLSharedTextureHandle *)h {
     id<MTLTexture> t = [super newSharedTextureWithHandle:h];
     BOOL ours = [(id)t isKindOfClass:[NVMTLTexture class]];
     if (ours) ((NVMTLTexture *)t)->_shareable = YES;
-    nvlog("newSharedTextureWithHandle: %p -> %p%s", (__bridge void *)h, (__bridge void *)t, !t ? " (nil)" : ours ? " shareable" : " NOT ours - left as it is");
+    NVLOG("newSharedTextureWithHandle: %p -> %p%s", (__bridge void *)h, (__bridge void *)t, !t ? " (nil)" : ours ? " shareable" : " NOT ours - left as it is");
     return t;
 }
 - (id<MTLSharedEvent>)newSharedEventWithHandle:(MTLSharedEventHandle *)h {
-    nvlog("newSharedEventWithHandle: %p -> nil (cross-process shared events are not built; apps3)", (__bridge void *)h);
+    NVLOG("newSharedEventWithHandle: %p -> nil (cross-process shared events are not built; apps3)", (__bridge void *)h);
     return nil;
 }
 
@@ -2914,7 +2933,7 @@ static void nvmtl_log_compute_descriptor(MTLComputePipelineDescriptor *d) {
         o[f][4] = x ? (uint32_t)(x.readMask & 0xffu) : 0xffu;   o[f][5] = x ? (uint32_t)(x.writeMask & 0xffu) : 0xffu;
         if (o[f][0] != 7u || o[f][1] || o[f][2] || o[f][3]) s->_stencil = 1;
     }
-    nvlog("newDepthStencilStateWithDescriptor: -> %p (write %d, compare %d, stencil %d f{%u %u %u %u %x %x} b{%u %u %u %u %x %x})",
+    NVLOG("newDepthStencilStateWithDescriptor: -> %p (write %d, compare %d, stencil %d f{%u %u %u %u %x %x} b{%u %u %u %u %x %x})",
           (__bridge void *)s, s->_write, s->_compare, s->_stencil, s->_sf[0], s->_sf[1], s->_sf[2], s->_sf[3], s->_sf[4], s->_sf[5],
           s->_sb[0], s->_sb[1], s->_sb[2], s->_sb[3], s->_sb[4], s->_sb[5]);
     return s; }
@@ -2940,7 +2959,7 @@ static void nvmtl_vc_caller_log_dev(const char *what, void *ra)
     if (fresh) snprintf(seen[nseen++], sizeof seen[0], "%s", p);
     if (nra < 32) seenra[nra++] = ra;
     pthread_mutex_unlock(&lk);
-    if (fresh) nvlog("vc caller %s: %s", what, p);
+    if (fresh) NVLOG("vc caller %s: %s", what, p);
 }
 // Equivalent sampler states share one immutable NVMTLSamplerState (NVMTL_SAMPLER_CACHE=0 turns it off, for an A/B).
 // PowerPoint builds the same sampler descriptor again for every draw of every slideshow frame; each call previously
@@ -2961,7 +2980,7 @@ static int nvmtl_sampler_cache_on(void)
     if (on < 0) {
         const char *e = getenv("NVMTL_SAMPLER_CACHE");
         on = !(e && e[0] == '0');
-        nvlog("sampler state cache: %s (NVMTL_SAMPLER_CACHE=%s) - equivalent normalized sampler descriptors share one MTLSamplerState",
+        NVLOG("sampler state cache: %s (NVMTL_SAMPLER_CACHE=%s) - equivalent normalized sampler descriptors share one MTLSamplerState",
               on ? "ON" : "OFF", e ? e : "unset");
     }
     return on;
@@ -3006,7 +3025,7 @@ static int nvmtl_sampler_cache_match(const nvmtl_sampler_centry *e, const nvmtl_
                     const int n = g_sampler_cache_n;
                     pthread_mutex_unlock(&g_sampler_cache_mu);
                     if ((h & (h - 1)) == 0)
-                        nvlog_every("sampler state cache: %llu hits, %llu misses, %d entries", h, ms, n);
+                        NVLOG_PERIODIC("sampler state cache: %llu hits, %llu misses, %d entries", h, ms, n);
                     return (__bridge_transfer NVMTLSamplerState *)ov;
                 }
             pthread_mutex_unlock(&g_sampler_cache_mu);
@@ -3026,7 +3045,7 @@ static int nvmtl_sampler_cache_match(const nvmtl_sampler_centry *e, const nvmtl_
             @"lod_min_clamp":@(sd.lodMinClamp),@"lod_max_clamp":@(sd.lodMaxClamp),
             @"border_color":(@[@"TransparentBlack",@"OpaqueBlack",@"OpaqueWhite"])[MIN(NVMTL_SINCE(10.12, NSUInteger, sd.borderColor, 0),2u)],
             @"reduction":@"WeightedAverage",@"lod_bias":@0};
-        nvlog("pixel sampler: %s",s->_pixelState.description.UTF8String);
+        NVLOG("pixel sampler: %s",s->_pixelState.description.UTF8String);
     }
     int linear = (sd.minFilter == MTLSamplerMinMagFilterLinear || sd.magFilter == MTLSamplerMinMagFilterLinear);
     int repeat = (sd.sAddressMode == MTLSamplerAddressModeRepeat);
@@ -3040,7 +3059,7 @@ static int nvmtl_sampler_cache_match(const nvmtl_sampler_centry *e, const nvmtl_
         failed = nvmtl_vk_sampler_create_desc(&request, &s->_s);
     } else
         failed = nvmtl_vk_sampler_create(linear, repeat, &s->_s);
-    if (failed) { nvlog("newSamplerStateWithDescriptor: FAILED"); return nil; }
+    if (failed) { NVLOG_ERROR("newSamplerStateWithDescriptor: FAILED"); return nil; }
     if (contract && nvmtl_sampler_cache_on()) {
         pthread_mutex_lock(&g_sampler_cache_mu);
         const unsigned long long ms = ++g_sampler_cache_misses;
@@ -3057,9 +3076,9 @@ static int nvmtl_sampler_cache_match(const nvmtl_sampler_centry *e, const nvmtl_
         const int n = g_sampler_cache_n;
         pthread_mutex_unlock(&g_sampler_cache_mu);
         if (ms && !(ms & (ms - 1)))
-            nvlog_every("sampler state cache: %llu hits, %llu misses, %d entries", h, ms, n);
+            NVLOG_PERIODIC("sampler state cache: %llu hits, %llu misses, %d entries", h, ms, n);
     }
-    nvlog("newSamplerStateWithDescriptor: -> %p (%s, %s)", (__bridge void *)s,
+    NVLOG("newSamplerStateWithDescriptor: -> %p (%s, %s)", (__bridge void *)s,
           linear ? "linear" : "nearest", repeat ? "repeat" : "clamp");
     return s; }
 
@@ -3082,7 +3101,7 @@ static int nvmtl_cpipe_cache_on(void) {
     if (on < 0) {
         const char *e = getenv("NVMTL_CPIPE_CACHE");
         on = !(e && e[0] == '0');
-        nvlog("compute pipeline cache: %s (NVMTL_CPIPE_CACHE=%s)", on ? "ON" : "OFF", e ? e : "unset");
+        NVLOG("compute pipeline cache: %s (NVMTL_CPIPE_CACHE=%s)", on ? "ON" : "OFF", e ? e : "unset");
     }
     return on;
 }
@@ -3139,7 +3158,7 @@ static NSData *nvmtl_compute_pipeline_cache_key(NVMTLFunction *f, NSUInteger att
     if (sass && f.functionType == MTLFunctionTypeKernel) {
         NVMTLComputePipelineState *ps = [NVMTLComputePipelineState new];
         ps->_function = f; ps->_attrT = nvmtl_air_max_tg(f); ps->_sassKernel = sass; ps->_sassOnly = YES;
-        nvlog("newComputePipelineStateWithFunction: %s -> %p from compiled machine code",
+        NVLOG("newComputePipelineStateWithFunction: %s -> %p from compiled machine code",
               f->_fname.UTF8String, (__bridge void *)ps);
         return ps;
     }
@@ -3159,12 +3178,12 @@ static NSData *nvmtl_compute_pipeline_cache_key(NVMTLFunction *f, NSUInteger att
                 return nvmtl_fail(err, @"Configured shader compatibility module is unavailable");
             f->_spirv = replacement;
             objc_setAssociatedObject(f, &compatShaderKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            nvlog("replacement module for %08x: %lu bytes from NVMTL_BDA_PROBE_FILE", hash, (unsigned long)replacement.length);
+            NVLOG("replacement module for %08x: %lu bytes from NVMTL_BDA_PROBE_FILE", hash, (unsigned long)replacement.length);
         }
     }
 
     if (f.functionType != MTLFunctionTypeKernel) {
-        nvlog("newComputePipelineState: \"%s\" is a %s, not a kernel — REFUSED",
+        NVLOG_ERROR("newComputePipelineState: \"%s\" is a %s, not a kernel — REFUSED",
               f->_fname.UTF8String, f->_stage.length ? f->_stage.UTF8String : "non-kernel");
         if (err) *err = [NSError errorWithDomain:MTLLibraryErrorDomain code:MTLLibraryErrorCompileFailure
                                         userInfo:@{ NSLocalizedDescriptionKey: @"function is not a kernel" }];
@@ -3185,7 +3204,7 @@ static NSData *nvmtl_compute_pipeline_cache_key(NVMTLFunction *f, NSUInteger att
         }
         pthread_mutex_unlock(&g_cpipe_cache_lock);
         if (hit) {
-            if (logh) nvlog_every("compute pipeline cache: %d hits, %d misses, %lu entries", hits, misses, entries);
+            if (logh) NVLOG_PERIODIC("compute pipeline cache: %d hits, %d misses, %lu entries", hits, misses, entries);
             return hit;
         }
     }
@@ -3197,10 +3216,10 @@ static NSData *nvmtl_compute_pipeline_cache_key(NVMTLFunction *f, NSUInteger att
         return nvmtl_fail(err, @"newComputePipelineState: vkCreateComputePipelines FAILED"); }
     if (g_app_edit_last) {
         objc_setAssociatedObject(ps, &g_app_edit_ps_key, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        nvlog("profile: %s: edited kernel %s (module %08x -> %08x)", g_app_profile->exe, f->_fname.UTF8String,
+        NVLOG("profile: %s: edited kernel %s (module %08x -> %08x)", g_app_profile->exe, f->_fname.UTF8String,
               g_app_profile->shader_from, g_app_profile->shader_to);
     }
-    nvlog("newComputePipelineStateWithFunction: %s -> %p (%lu B of SPIR-V)",
+    NVLOG("newComputePipelineStateWithFunction: %s -> %p (%lu B of SPIR-V)",
           f->_fname.UTF8String, (__bridge void *)ps, (unsigned long)f->_spirv.length);
     nvmtl_vendor_attach_sass(self, ps, f);
     { id apple = nvmtl_vendor_apple_pipeline(self, f); if (apple) return apple; }
@@ -3219,12 +3238,12 @@ static NSData *nvmtl_compute_pipeline_cache_key(NVMTLFunction *f, NSUInteger att
             if ((m & (m - 1)) == 0) { logm = 1; hits = g_cpipe_cache_hits; misses = m; entries = (unsigned long)g_cpipe_cache.count; }
         }
         pthread_mutex_unlock(&g_cpipe_cache_lock);
-        if (logm) nvlog_every("compute pipeline cache: %d hits, %d misses, %lu entries", hits, misses, entries);
+        if (logm) NVLOG_PERIODIC("compute pipeline cache: %d hits, %d misses, %lu entries", hits, misses, entries);
     }
     return ps; }
 
-- (BOOL)supportsRaytracing { const BOOL y = nvmtl_vk_rt_available() != 0; static int said; if (!said++) nvlog("QUERY supportsRaytracing -> %s", y ? "YES" : "NO"); return y; }
-- (BOOL)supportsRaytracingFromRender { const BOOL y = nvmtl_vk_rt_available() != 0; static int said; if (!said++) nvlog("QUERY supportsRaytracingFromRender -> %s", y ? "YES" : "NO"); return y; }
+- (BOOL)supportsRaytracing { const BOOL y = nvmtl_vk_rt_available() != 0; static int said; if (!said++) NVLOG("QUERY supportsRaytracing -> %s", y ? "YES" : "NO"); return y; }
+- (BOOL)supportsRaytracingFromRender { const BOOL y = nvmtl_vk_rt_available() != 0; static int said; if (!said++) NVLOG("QUERY supportsRaytracingFromRender -> %s", y ? "YES" : "NO"); return y; }
 - (MTLAccelerationStructureSizes)accelerationStructureSizesWithDescriptor:(MTLAccelerationStructureDescriptor *)desc {
     MTLAccelerationStructureSizes s = { 0, 0, 0 };
     // One per thread: these are filled from the descriptor and read by the build, and the game
@@ -3234,13 +3253,13 @@ static NSData *nvmtl_compute_pipeline_cache_key(NVMTLFunction *f, NSUInteger att
     uint32_t n = nvmtl_geoms_from_descriptor(desc, geoms, NVMTL_MAX_GEOMS, &instance, &icount, nil);
     size_t as = 0, sc = 0;
     if (nvmtl_vk_accel_sizes(geoms, n, instance, icount, &as, &sc)) {
-        nvlog("accelerationStructureSizesWithDescriptor: FAILED (%s)", nvmtl_vk_rt_available() ? "sizes" : "no ray tracing on this NVK"); return s; }
+        NVLOG_ERROR("accelerationStructureSizesWithDescriptor: FAILED (%s)", nvmtl_vk_rt_available() ? "sizes" : "no ray tracing on this NVK"); return s; }
     s.accelerationStructureSize = as; s.buildScratchBufferSize = sc + 256; s.refitScratchBufferSize = sc + 256;
-    nvlog("accelerationStructureSizesWithDescriptor: %s -> %zu bytes, scratch %zu", instance ? "instances" : "primitives", as, sc);
+    NVLOG("accelerationStructureSizesWithDescriptor: %s -> %zu bytes, scratch %zu", instance ? "instances" : "primitives", as, sc);
     return s;
 }
 - (id<MTLAccelerationStructure>)newAccelerationStructureWithSize:(NSUInteger)size {
-    if (nvmtl_vk_init() || !nvmtl_vk_rt_available()) { nvlog("newAccelerationStructureWithSize: no ray tracing on this NVK"); return nil; }
+    if (nvmtl_vk_init() || !nvmtl_vk_rt_available()) { NVLOG("newAccelerationStructureWithSize: no ray tracing on this NVK"); return nil; }
     NVMTLAccelerationStructure *a = [NVMTLAccelerationStructure new];
     a->_storage = MTLStorageModePrivate;
     const size_t as_len = size < 256 ? 256 : size;
@@ -3250,17 +3269,17 @@ static NSData *nvmtl_compute_pipeline_cache_key(NVMTLFunction *f, NSUInteger att
         // keeps the nil, hands it back at build time (the "nil structure" refusal), and the
         // structure its instance descriptors still name is never built - so the traversal reads
         // uninitialised memory and the channel faults at an address that moves from run to run.
-        nvlog("newAccelerationStructureWithSize:%lu: VRAM refused - placing it in system memory", (unsigned long)size);
+        NVLOG_ERROR("newAccelerationStructureWithSize:%lu: VRAM refused - placing it in system memory", (unsigned long)size);
         if (nvmtl_vk_buffer_create(as_len, 1, &a->_b)) {
             nvmtl_alloc_failed("newAccelerationStructureWithSize");
             nvmtl_rt_count_bump(NVMTL_RT_AS_FAILED);
-            nvlog("newAccelerationStructureWithSize: FAILED in system memory too");
+            NVLOG_ERROR("newAccelerationStructureWithSize: FAILED in system memory too");
             return nil;
         }
         nvmtl_rt_count_bump(NVMTL_RT_AS_SYSMEM);
     } else nvmtl_rt_count_bump(NVMTL_RT_AS_VRAM);
     nvmtl_alloc_ok();
-    nvlog("newAccelerationStructureWithSize:%lu -> %p", (unsigned long)size, (__bridge void *)a); return a;
+    NVLOG("newAccelerationStructureWithSize:%lu -> %p", (unsigned long)size, (__bridge void *)a); return a;
 }
 - (id<MTLAccelerationStructure>)newAccelerationStructureWithDescriptor:(MTLAccelerationStructureDescriptor *)desc {
     MTLAccelerationStructureSizes s = [self accelerationStructureSizesWithDescriptor:desc];
@@ -3299,7 +3318,7 @@ static NSData *nvmtl_compute_pipeline_cache_key(NVMTLFunction *f, NSUInteger att
     void *pool = why ? NULL : nvmtl_vk_ts_pool_create((uint32_t)n);
     if (!why && !pool) { why = "the query pool could not be made"; code = MTLCounterSampleBufferErrorInternal; }
     if (why) {
-        nvlog("newCounterSampleBuffer: refused - %s (set %s, %lu samples)", why, desc.counterSet.name.UTF8String ?: "nil", (unsigned long)n);
+        NVLOG_ERROR("newCounterSampleBuffer: refused - %s (set %s, %lu samples)", why, desc.counterSet.name.UTF8String ?: "nil", (unsigned long)n);
         if (err) *err = [NSError errorWithDomain:MTLCounterErrorDomain code:code
                                         userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"counter sample buffer refused: %s", why]}];
         return nil;
@@ -3315,7 +3334,7 @@ static NSData *nvmtl_compute_pipeline_cache_key(NVMTLFunction *f, NSUInteger att
 - (void)sampleTimestamps:(MTLTimestamp *)cpu gpuTimestamp:(MTLTimestamp *)gpu {
     uint64_t c = 0, g = 0;
     if (nvmtl_vk_gpu_timestamp(&c, &g)) {
-        static int said; if (!said++) nvlog("sampleTimestamps: the GPU clock could not be read - gpu answers 0 (said once)");
+        static int said; if (!said++) NVLOG("sampleTimestamps: the GPU clock could not be read - gpu answers 0 (said once)");
     }
     if (cpu) *cpu = c;
     if (gpu) *gpu = g;
@@ -3323,7 +3342,7 @@ static NSData *nvmtl_compute_pipeline_cache_key(NVMTLFunction *f, NSUInteger att
 - (id<MTLResidencySet>)newResidencySetWithDescriptor:(MTLResidencySetDescriptor *)d error:(NSError **)err {
     if (err) *err = nil;
     NVMTLResidencySet *r = [NVMTLResidencySet new]; r->_dev = self; r->_label = d.label; r->_allocs = [NSMutableArray new];
-    nvlog("newResidencySetWithDescriptor: -> %p (residency is implicit here)", (__bridge void *)r); return r;
+    NVLOG("newResidencySetWithDescriptor: -> %p (residency is implicit here)", (__bridge void *)r); return r;
 }
 - (id<MTLEvent>)newEvent { NVMTLEvent *e = [NVMTLEvent new]; e->_dev = self; return e; }
 - (id<MTLSharedEvent>)newSharedEvent { NVMTLSharedEvent *e = [NVMTLSharedEvent new]; e->_dev = self; return e; }
@@ -3380,7 +3399,7 @@ static BOOL nvmtl_family_answer(NSInteger f, BOOL yes, const char *why)
 {
     static _Atomic uint32_t seen; const uint32_t bit = 1u << ((f % 1000) & 15);
     if (!(atomic_fetch_or(&seen, bit) & bit))
-        nvlog("QUERY supportsFamily %ld -> %s (%s; claim up to Apple%ld)", (long)f, yes ? "YES" : "NO", why, (long)nvmtl_apple_family_max());
+        NVLOG("QUERY supportsFamily %ld -> %s (%s; claim up to Apple%ld)", (long)f, yes ? "YES" : "NO", why, (long)nvmtl_apple_family_max());
     return yes;
 }
 - (BOOL)supportsFamily:(MTLGPUFamily)f {
@@ -3398,32 +3417,32 @@ static BOOL nvmtl_family_answer(NSInteger f, BOOL yes, const char *why)
 }
 - (BOOL)supportsFeatureSet:(MTLFeatureSet)fs API_DEPRECATED("Use supportsFamily instead", macos(10.11, 13.0), ios(8.0, 16.0), tvos(9.0, 16.0)) { return fs >= 10000 && fs <= 10005; }
 - (id<MTLHeap>)newHeapWithDescriptor:(MTLHeapDescriptor *)hd {
-    if (!hd || !hd.size) { nvlog("newHeapWithDescriptor: no size"); return nil; }
+    if (!hd || !hd.size) { NVLOG("newHeapWithDescriptor: no size"); return nil; }
     const MTLHeapType hdType = NVMTL_SINCE(10.15, MTLHeapType, hd.type, MTLHeapTypeAutomatic);   // heaps before macOS 10.15 are all automatic
     const MTLHazardTrackingMode hdHazard = NVMTL_SINCE(10.15, MTLHazardTrackingMode, hd.hazardTrackingMode, MTLHazardTrackingModeDefault);
     if (hdType == MTLHeapTypeSparse) {   // NVMTL_SPARSE_TEXTURES=1: one device memory carved into 64 KiB pages
-        if (!nvmtl_vk_sparse_textures_ok()) { nvlog("newHeapWithDescriptor: a sparse heap needs NVMTL_SPARSE_TEXTURES=1 and sparse residency on this device -> nil"); return nil; }
+        if (!nvmtl_vk_sparse_textures_ok()) { NVLOG("newHeapWithDescriptor: a sparse heap needs NVMTL_SPARSE_TEXTURES=1 and sparse residency on this device -> nil"); return nil; }
         const NSUInteger size = (hd.size + NVMTL_SPARSE_BLOCK_BYTES - 1) / NVMTL_SPARSE_BLOCK_BYTES * NVMTL_SPARSE_BLOCK_BYTES;
         NVMTLHeap *sh = [NVMTLHeap new];
         sh->_dev = self; sh->_size = size; sh->_used = 0; sh->_storage = MTLStorageModePrivate; sh->_cache = hd.cpuCacheMode; sh->_type = MTLHeapTypeSparse; sh->_hazard = hdHazard;
-        if (nvmtl_vk_heap_create(size, 0, &sh->_hm)) { nvlog("newHeapWithDescriptor: SPARSE %lu bytes FAILED", (unsigned long)size); return nil; }
+        if (nvmtl_vk_heap_create(size, 0, &sh->_hm)) { NVLOG_ERROR("newHeapWithDescriptor: SPARSE %lu bytes FAILED", (unsigned long)size); return nil; }
         const uint32_t npages = (uint32_t)(size / NVMTL_SPARSE_BLOCK_BYTES);
         sh->_poolBits = calloc(nvmtl_page_pool_words(npages), sizeof(uint64_t)); if (!sh->_poolBits) return nil;
         nvmtl_page_pool_init(&sh->_pool, sh->_poolBits, npages); sh->_sparse = YES;
-        nvlog("newHeapWithDescriptor: SPARSE %lu bytes, %u pages -> %p", (unsigned long)size, npages, (__bridge void *)sh);
+        NVLOG("newHeapWithDescriptor: SPARSE %lu bytes, %u pages -> %p", (unsigned long)size, npages, (__bridge void *)sh);
         return sh;
     }
     NVMTLHeap *h = [NVMTLHeap new];
     h->_dev = self; h->_size = hd.size; h->_used = 0; h->_storage = hd.storageMode; h->_cache = hd.cpuCacheMode; h->_type = hdType;
     h->_hazard = hdHazard;
     if (hdType == MTLHeapTypePlacement) {
-        if (nvmtl_vk_heap_create(hd.size, hd.storageMode == MTLStorageModeShared, &h->_hm)) { nvlog("newHeapWithDescriptor: PLACEMENT %lu bytes FAILED", (unsigned long)hd.size); return nil; }
-        nvlog("newHeapWithDescriptor: PLACEMENT %lu bytes (%s) -> %p", (unsigned long)hd.size, hd.storageMode == MTLStorageModeShared ? "shared" : "private", (__bridge void *)h);
+        if (nvmtl_vk_heap_create(hd.size, hd.storageMode == MTLStorageModeShared, &h->_hm)) { NVLOG_ERROR("newHeapWithDescriptor: PLACEMENT %lu bytes FAILED", (unsigned long)hd.size); return nil; }
+        NVLOG("newHeapWithDescriptor: PLACEMENT %lu bytes (%s) -> %p", (unsigned long)hd.size, hd.storageMode == MTLStorageModeShared ? "shared" : "private", (__bridge void *)h);
         return h;
     }
     if (!getenv("NVMTL_NO_HEAP_ALIAS") && (hd.storageMode == MTLStorageModePrivate || hd.storageMode == MTLStorageModeShared))
         nvmtl_heap_back(h, hd.size, hd.storageMode == MTLStorageModeShared);
-    nvlog("newHeapWithDescriptor: %lu bytes -> %p", (unsigned long)hd.size, (__bridge void *)h);
+    NVLOG("newHeapWithDescriptor: %lu bytes -> %p", (unsigned long)hd.size, (__bridge void *)h);
     return h;
 }
 - (MTLSizeAndAlign)heapBufferSizeAndAlignWithLength:(NSUInteger)len options:(MTLResourceOptions)opt {
@@ -3443,23 +3462,23 @@ static BOOL nvmtl_family_answer(NSInteger f, BOOL yes, const char *why)
 }
 - (id<MTLIndirectCommandBuffer>)newIndirectCommandBufferWithDescriptor:(MTLIndirectCommandBufferDescriptor *)d
                                                        maxCommandCount:(NSUInteger)n options:(MTLResourceOptions)o {
-    if (!n) { nvlog("newIndirectCommandBufferWithDescriptor: maxCommandCount 0"); return nil; }
+    if (!n) { NVLOG("newIndirectCommandBufferWithDescriptor: maxCommandCount 0"); return nil; }
     NVMTLIndirectCommandBuffer *icb = [NVMTLIndirectCommandBuffer new];
     icb->_dev = self; icb->_cmds = [NSMutableArray arrayWithCapacity:n];
     icb->_opts = o;
     if (nvmtl_gpu_icb_on() && nvmtl_icb_slots(n)) {   // the record array a kernel writes with the encode intrinsics; its address is the buffer's resource id
         icb->_recBuf = (NVMTLBuffer *)[self newBufferWithLength:n * NVMTL_ICB_REC_BYTES options:MTLResourceStorageModeShared];
-        if (icb->_recBuf) memset(((id<MTLBuffer>)icb->_recBuf).contents, 0, n * NVMTL_ICB_REC_BYTES); else nvlog("newIndirectCommandBuffer: the GPU record array of %lu slots FAILED - CPU-encoded commands only", (unsigned long)n);
+        if (icb->_recBuf) memset(((id<MTLBuffer>)icb->_recBuf).contents, 0, n * NVMTL_ICB_REC_BYTES); else NVLOG_ERROR("newIndirectCommandBuffer: the GPU record array of %lu slots FAILED - CPU-encoded commands only", (unsigned long)n);
     }
     for (NSUInteger i = 0; i < n; i++) [icb->_cmds addObject:[NVMTLIndirectCommand new]];
-    nvlog("newIndirectCommandBufferWithDescriptor: %lu slots -> %p", (unsigned long)n, (__bridge void *)icb);
+    NVLOG("newIndirectCommandBufferWithDescriptor: %lu slots -> %p", (unsigned long)n, (__bridge void *)icb);
     return icb;
 }
 - (id<MTLFence>)newFence {
     NVMTLFence *f = [NVMTLFence new]; f->_dev = self; return f;
 }
 - (id<MTLArgumentEncoder>)newArgumentEncoderWithArguments:(NSArray<MTLArgumentDescriptor *> *)args {
-    if (!args.count) { nvlog("newArgumentEncoderWithArguments: 0 argument(s) -> nil"); return nil; }
+    if (!args.count) { NVLOG("newArgumentEncoderWithArguments: 0 argument(s) -> nil"); return nil; }
     NSMutableArray *fields = [NSMutableArray new]; NSUInteger off = 0;
     for (MTLArgumentDescriptor *a in args) {
         NSUInteger sz = 8;
@@ -3480,7 +3499,7 @@ static BOOL nvmtl_family_answer(NSInteger f, BOOL yes, const char *why)
     }
     NVMTLArgumentEncoder *e = [NVMTLArgumentEncoder new];
     e->_fields = fields; e->_fieldByIndex = nvmtl_index_argument_fields(fields);
-    nvlog("newArgumentEncoderWithArguments: %lu descriptor(s) -> %lu field(s), %lu bytes", (unsigned long)args.count, (unsigned long)fields.count, (unsigned long)off);
+    NVLOG("newArgumentEncoderWithArguments: %lu descriptor(s) -> %lu field(s), %lu bytes", (unsigned long)args.count, (unsigned long)fields.count, (unsigned long)off);
     return e;
 }
 - (NSUInteger)currentAllocatedSize { return (NSUInteger)nvmtl_vk_allocated_bytes(); }
@@ -3492,8 +3511,8 @@ static BOOL nvmtl_family_answer(NSInteger f, BOOL yes, const char *why)
     // never answer under 1 GB. An unknown budget falls back to the card rather than telling the app
     // that nothing fits.
     if (!ws) { ws = nvmtl_vk_vram_bytes();
-        static int said; if (!said++) nvlog("recommendedMaxWorkingSetSize: working set UNKNOWN - answering the card's %llu MB", (unsigned long long)(ws >> 20)); }
-    nvlog("recommendedMaxWorkingSetSize -> %llu MB", (unsigned long long)(ws >> 20));
+        static int said; if (!said++) NVLOG("recommendedMaxWorkingSetSize: working set UNKNOWN - answering the card's %llu MB", (unsigned long long)(ws >> 20)); }
+    NVLOG("recommendedMaxWorkingSetSize -> %llu MB", (unsigned long long)(ws >> 20));
     return ws;
 }
 - (BOOL)hasUnifiedMemory { return NO; }
@@ -3502,7 +3521,7 @@ static BOOL nvmtl_family_answer(NSInteger f, BOOL yes, const char *why)
 - (BOOL)nvmtlSampleCountOK:(NSUInteger)n {
     if (n == 0 || (n & (n - 1)) != 0 || n > 64) return NO;
     uint32_t col = 0, dep = 0; nvmtl_vk_pubcaps(&col, &dep, NULL, NULL);
-    if (!col) { static int said; if (!said++) nvlog("supportsTextureSampleCount:%lu: NVK reported no sample-count mask (Vulkan down) - answering NO (UNKNOWN)", (unsigned long)n); return NO; }
+    if (!col) { static int said; if (!said++) NVLOG("supportsTextureSampleCount:%lu: NVK reported no sample-count mask (Vulkan down) - answering NO (UNKNOWN)", (unsigned long)n); return NO; }
     return ((col & dep) & (uint32_t)n) != 0;
 }
 - (BOOL)supportsTextureSampleCount:(NSUInteger)n { return [self nvmtlSampleCountOK:n]; }
@@ -3510,16 +3529,16 @@ static BOOL nvmtl_family_answer(NSInteger f, BOOL yes, const char *why)
 
 - (NSUInteger)maxBufferLength {
     uint64_t range = 0; nvmtl_vk_pubcaps(NULL, NULL, &range, NULL);
-    if (!range) { static int said; if (!said++) nvlog("maxBufferLength: NVK limits unavailable - answering 0 (UNKNOWN)"); return 0; }
+    if (!range) { static int said; if (!said++) NVLOG("maxBufferLength: NVK limits unavailable - answering 0 (UNKNOWN)"); return 0; }
     // A zero working set means the budget is UNKNOWN, not that no buffer can be made. maxBufferLength
     // is a capability an app may treat as hard, and three quarters of zero is zero, so an unknown
     // budget leaves NVK's own range as the answer rather than reporting that nothing fits.
     const uint64_t ws = nvmtl_vk_working_set();
     uint64_t three_q = ws / 4 * 3;
-    if (!ws) { static int saidws; if (!saidws++) nvlog("maxBufferLength: working set UNKNOWN - answering NVK's maxStorageBufferRange alone"); three_q = range; }
+    if (!ws) { static int saidws; if (!saidws++) NVLOG("maxBufferLength: working set UNKNOWN - answering NVK's maxStorageBufferRange alone"); three_q = range; }
     uint64_t v = range < three_q ? range : three_q;
     static int said;
-    if (!said++) nvlog("maxBufferLength -> %llu MB (NVK maxStorageBufferRange %llu MB, 3/4 of working set %llu MB)",
+    if (!said++) NVLOG("maxBufferLength -> %llu MB (NVK maxStorageBufferRange %llu MB, 3/4 of working set %llu MB)",
                        (unsigned long long)(v >> 20), (unsigned long long)(range >> 20), (unsigned long long)(three_q >> 20));
     return (NSUInteger)v;
 }
@@ -3529,7 +3548,7 @@ static BOOL nvmtl_family_answer(NSInteger f, BOOL yes, const char *why)
     uint64_t a = 0; nvmtl_vk_pubcaps(NULL, NULL, NULL, &a);
     uint64_t v = a > 256 ? a : 256;
     static int said;
-    if (!said++) nvlog("minimumLinearTextureAlignmentForPixelFormat: -> %llu (NVK asked %llu, Apple's D300 ruler 256)",
+    if (!said++) NVLOG("minimumLinearTextureAlignmentForPixelFormat: -> %llu (NVK asked %llu, Apple's D300 ruler 256)",
                        (unsigned long long)v, (unsigned long long)a);
     return (NSUInteger)v;
 }
@@ -3547,14 +3566,14 @@ static BOOL nvmtl_family_answer(NSInteger f, BOOL yes, const char *why)
 - (BOOL)shouldMaximizeConcurrentCompilation { return [objc_getAssociatedObject(self, _cmd) boolValue]; }
 - (void)setShouldMaximizeConcurrentCompilation:(BOOL)v {
     objc_setAssociatedObject(self, @selector(shouldMaximizeConcurrentCompilation), @(v ? YES : NO), OBJC_ASSOCIATION_RETAIN);
-    nvlog("setShouldMaximizeConcurrentCompilation:%d - recorded; the translator path is still serialised", v ? 1 : 0);
+    NVLOG("setShouldMaximizeConcurrentCompilation:%d - recorded; the translator path is still serialised", v ? 1 : 0);
 }
 
 - (id<MTLCommandQueue>)newCommandQueueWithDescriptor:(MTLCommandQueueDescriptor *)d {
     NSUInteger n = d ? d.maxCommandBufferCount : 0;
     if (d && [d respondsToSelector:@selector(logState)] && [d logState]) {
         static int said;
-        if (!said++) nvlog("newCommandQueueWithDescriptor: an MTLLogState was set - shader logging is not implemented; the queue is created without it");
+        if (!said++) NVLOG("newCommandQueueWithDescriptor: an MTLLogState was set - shader logging is not implemented; the queue is created without it");
     }
     return [self newCommandQueueWithMaxCommandBufferCount:n ? n : 64];
 }
@@ -3566,7 +3585,7 @@ static BOOL nvmtl_family_answer(NSInteger f, BOOL yes, const char *why)
     Ivar nv = ac ? class_getInstanceVariable(ac, "_name") : NULL;
     if (!ac || !nv) {
         static int said;
-        if (!said++) nvlog("architecture: MTLArchitecture%s unavailable on this macOS - answering nil (UNKNOWN)", ac ? "'s _name ivar" : "");
+        if (!said++) NVLOG("architecture: MTLArchitecture%s unavailable on this macOS - answering nil (UNKNOWN)", ac ? "'s _name ivar" : "");
         return nil;
     }
     NSMutableString *s = [NSMutableString stringWithString:@"nvk_"];
@@ -3578,10 +3597,10 @@ static BOOL nvmtl_family_answer(NSInteger f, BOOL yes, const char *why)
         else if (!gap) { [s appendString:@"_"]; gap = 1; }
     }
     id a = [[ac alloc] init];
-    if (!a) { static int said; if (!said++) nvlog("architecture: [MTLArchitecture alloc] init failed - answering nil (UNKNOWN)"); return nil; }
+    if (!a) { static int said; if (!said++) NVLOG("architecture: [MTLArchitecture alloc] init failed - answering nil (UNKNOWN)"); return nil; }
     object_setIvar(a, nv, (__bridge id)CFBridgingRetain([s copy]));
     objc_setAssociatedObject(self, _cmd, a, OBJC_ASSOCIATION_RETAIN);
-    nvlog("architecture -> %s", [s UTF8String]);
+    NVLOG("architecture -> %s", [s UTF8String]);
     return a;
 }
 
@@ -3590,7 +3609,7 @@ static BOOL nvmtl_family_answer(NSInteger f, BOOL yes, const char *why)
 - (NSUInteger)maxThreadgroupMemoryLength { return [self maxComputeThreadgroupMemory]; }
 - (MTLSize)maxThreadsPerThreadgroup { uint32_t wg[3] = { 0, 0, 0 }; nvmtl_vk_limits(NULL, NULL, wg, NULL, NULL); return MTLSizeMake(wg[0], wg[1], wg[2]); }
 - (NSUInteger)gpuCoreCount { uint32_t sm = 0; nvmtl_vk_limits(NULL, NULL, NULL, NULL, &sm);
-    if (!sm) { static int said; if (!said++) nvlog("gpuCoreCount: NVK reported no SM count; answering 1 so MPS divides by something real"); return 1; }
+    if (!sm) { static int said; if (!said++) NVLOG("gpuCoreCount: NVK reported no SM count; answering 1 so MPS divides by something real"); return 1; }
     return sm; }
 
 // mesh shaders (formerly the B42Mesh category in NVMTLLibraryLoad.m)
@@ -3650,7 +3669,7 @@ static BOOL nvmtl_family_answer(NSInteger f, BOOL yes, const char *why)
     NVMTLRenderPipelineState *ps = (NVMTLRenderPipelineState *)[self newRenderPipelineStateWithDescriptor:d error:&pe];
     if (!ps) { *why = [NSString stringWithFormat:@"\"%@\" + \"%@\": no render pipeline (%@)", mf->_fname, [ffn name], pe.localizedDescription ?: @"?"]; return nil; }
     *kout = kp;
-    nvlog("mesh pipeline: \"%s\" mode %u -> %s%lu B kernel + %lu B vertex SPIR-V, block %u B (NV %u NP %u k %u) tr %u rs %u cap %u",
+    NVLOG("mesh pipeline: \"%s\" mode %u -> %s%lu B kernel + %lu B vertex SPIR-V, block %u B (NV %u NP %u k %u) tr %u rs %u cap %u",
           mf->_fname.UTF8String, mode, of ? "object + " : "", (unsigned long)kspv.length, (unsigned long)vspv.length,
           lay[6], lay[0], lay[1], lay[2], lay[7], lay[8], cap);
     return ps;
@@ -3691,11 +3710,11 @@ static BOOL nvmtl_family_answer(NSInteger f, BOOL yes, const char *why)
         NVMTLComputePipelineState *ki = nil, *unused = nil; NSString *w2 = nil;
         NVMTLRenderPipelineState *psi = [self nvmtlMeshVariant:mf object:nil fragment:ffn desc:md mode:2 cap:mi->_capi layout:mi->_layi kernel:&ki object:&unused why:&w2];
         if (psi) { mi->_psi = psi; mi->_ki = ki; }
-        else { mi->_indWhy = w2; nvlog("mesh pipeline: \"%s\" has NO indirect variant (%s) - drawMeshThreadgroupsWithIndirectBuffer: will be refused; direct draws are unaffected",
+        else { mi->_indWhy = w2; NVLOG_ERROR("mesh pipeline: \"%s\" has NO indirect variant (%s) - drawMeshThreadgroupsWithIndirectBuffer: will be refused; direct draws are unaffected",
                                        mf->_fname.UTF8String, w2.UTF8String); }
     }
     objc_setAssociatedObject(ps, &kNVMTLMeshInfo, mi, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    nvlog("mesh pipeline: \"%s\"%s%s / fragment %s -> %p (indirect variant %s, %lu+%lu constant(s))", mf->_fname.UTF8String, of ? " behind " : "",
+    NVLOG("mesh pipeline: \"%s\"%s%s / fragment %s -> %p (indirect variant %s, %lu+%lu constant(s))", mf->_fname.UTF8String, of ? " behind " : "",
           of ? of->_fname.UTF8String : "", [[ffn name] UTF8String], (__bridge void *)ps, of ? "n/a" : (mi->_psi ? "yes" : "NO"),
           (unsigned long)(of ? of->_fc.count : 0), (unsigned long)mf->_fc.count);
     if (r && ps) {

@@ -139,7 +139,7 @@ int nvmtl_hz_mode(void)
     if (m < 0) {
         const char *e = getenv("NVMTL_HAZARD");
         int v = !e ? 0 : !strcmp(e, "1") ? 1 : !strcmp(e, "census") ? 2 : 0;
-        nvlog("vk: hazard tracking %s (NVMTL_HAZARD=%s)", v == 1 ? "ON - encoders barrier only on a read/write overlap" :
+        NVLOG("vk: hazard tracking %s (NVMTL_HAZARD=%s)", v == 1 ? "ON - encoders barrier only on a read/write overlap" :
               v == 2 ? "CENSUS - the model counts what it would skip; every barrier is still emitted" : "off", e ? e : "unset");
         m = g_hz_m = v;
     }
@@ -150,7 +150,7 @@ int nvmtl_hz_heaps_all(void)
 {
     static int f = -1;
     if (f < 0) { const char *e = getenv("NVMTL_HAZARD_HEAPS"); f = e && !strcmp(e, "all");
-        if (hzm() > 0) nvlog("vk: hazard model %s (NVMTL_HAZARD_HEAPS=%s)", f ? "tracks every resource and reads all memory for every used heap"
+        if (hzm() > 0) NVLOG("vk: hazard model %s (NVMTL_HAZARD_HEAPS=%s)", f ? "tracks every resource and reads all memory for every used heap"
                                                                            : "follows Metal: untracked resources and heaps add nothing; a tracked heap is its own memory", e ? e : "unset"); }
     return f;
 }
@@ -168,7 +168,7 @@ static int nvmtl_hz_dyn_ready(void)
             pvkCmdEndRendering = (PFN_vkCmdEndRendering)pvkGetDeviceProcAddr(g_dev, "vkCmdEndRendering");
         }
         r = hzm() == 1 ? pvkCmdBeginRendering && pvkCmdEndRendering : g_hz_dynr;   // census: what real mode would find
-        nvlog("vk: hazard passes %s", r ? "begin with vkCmdBeginRendering when eligible (no render-pass dependencies)"
+        NVLOG("vk: hazard passes %s", r ? "begin with vkCmdBeginRendering when eligible (no render-pass dependencies)"
                                           : "keep their render passes - dynamicRendering is unavailable");
     }
     return r;

@@ -22,7 +22,7 @@ static BOOL nvmtl_gl_ready(void) {
     static dispatch_once_t once; static BOOL ready;
     dispatch_once(&once, ^{
         void *llvm = dlopen(NVGL_LLVM, RTLD_NOW | RTLD_LOCAL), *plug = llvm ? dlopen(NVGL_PLUGIN, RTLD_NOW | RTLD_LOCAL) : NULL;
-        if (!llvm || !plug) { const char *e = dlerror(); gGLWhy = [NSString stringWithFormat:@"GL lowering unavailable: %s", e ?: "dlopen failed"]; nvlog("GL: %s", gGLWhy.UTF8String); return; }
+        if (!llvm || !plug) { const char *e = dlerror(); gGLWhy = [NSString stringWithFormat:@"GL lowering unavailable: %s", e ?: "dlopen failed"]; NVLOG("GL: %s", gGLWhy.UTF8String); return; }
         gGL.ctx_create = dlsym(llvm, "LLVMContextCreate");            gGL.ctx_dispose = dlsym(llvm, "LLVMContextDispose");
         gGL.mod_dispose = dlsym(llvm, "LLVMDisposeModule");           gGL.write_bc = dlsym(llvm, "LLVMWriteBitcodeToMemoryBuffer");
         gGL.buf_start = dlsym(llvm, "LLVMGetBufferStart");            gGL.buf_size = dlsym(llvm, "LLVMGetBufferSize");
@@ -30,10 +30,10 @@ static BOOL nvmtl_gl_ready(void) {
         void (*init)(void) = dlsym(plug, "oglCodeGenServiceInitialize");
         gGL.gen = (nvgl_gen_fn)dlsym(plug, "oglCodeGenServiceGenerateIRWithPluginDataAndPluginReturnData");
         if (!gGL.ctx_create || !gGL.ctx_dispose || !gGL.mod_dispose || !gGL.write_bc || !gGL.buf_start || !gGL.buf_size
-            || !gGL.buf_dispose || !init || !gGL.gen) { gGLWhy = @"GL lowering unavailable: a symbol is missing from libLLVM 32023 or libGLDPlugin32023"; nvlog("GL: %s", gGLWhy.UTF8String); return; }
+            || !gGL.buf_dispose || !init || !gGL.gen) { gGLWhy = @"GL lowering unavailable: a symbol is missing from libLLVM 32023 or libGLDPlugin32023"; NVLOG("GL: %s", gGLWhy.UTF8String); return; }
         init();
         ready = YES;
-        nvlog("GL: in-process lowering ready (libGLDPlugin32023 + GPUCompiler 32023 libLLVM)");
+        NVLOG("GL: in-process lowering ready (libGLDPlugin32023 + GPUCompiler 32023 libLLVM)");
     });
     return ready;
 }
@@ -101,7 +101,7 @@ id<MTLFunction> nvmtl_gl_function(id f, NSError **err) {
     id<MTLFunction> mine = nvmtl_gl_make_function(bc, @"__main", stage, retData, err);
     if (!mine) return nil;
     static int said;
-    if (said++ < 16) nvlog("GL: %s lowered in process (GL IR %lu B + pluginData %lu B -> %lu B AIR) -> ours",
+    if (said++ < 16) NVLOG("GL: %s lowered in process (GL IR %lu B + pluginData %lu B -> %lu B AIR) -> ours",
                            stage.UTF8String, (unsigned long)ir.length, (unsigned long)pd.length, (unsigned long)bc.length);
     @synchronized(lock) { if (cache.count >= 4096) [cache removeAllObjects]; cache[key] = mine; }
     return mine;
@@ -127,7 +127,7 @@ void nvmtl_gl_tag_reflection(id refl, MTLRenderPipelineDescriptor *d) {
 - (NSData *)vertexPluginReturnData { return objc_getAssociatedObject(self, &gGLReflV); }
 - (NSData *)fragmentPluginReturnData { return objc_getAssociatedObject(self, &gGLReflF); }
 - (uint64_t)usageFlags {
-    static int said; if (!said++) nvlog("GL: reflection usageFlags answered 0 (bits unmapped; AMD answers 0 for the probe)");
+    static int said; if (!said++) NVLOG("GL: reflection usageFlags answered 0 (bits unmapped; AMD answers 0 for the probe)");
     return 0;
 }
 - (NSDictionary *)performanceStatistics { return @{}; }
@@ -142,7 +142,7 @@ void nvmtl_gl_tag_reflection(id refl, MTLRenderPipelineDescriptor *d) {
     NVMTLTexture *own = _parent ? _parent : self;
     while (__atomic_load_n(&own->_resRefs, __ATOMIC_ACQUIRE) > 0) {
         if (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - t0 > 10000000000ull) {
-            nvlog("GL: waitUntilComplete gave up after 10 s - %d command buffer(s) still name this texture", __atomic_load_n(&own->_resRefs, __ATOMIC_ACQUIRE));
+            NVLOG("GL: waitUntilComplete gave up after 10 s - %d command buffer(s) still name this texture", __atomic_load_n(&own->_resRefs, __ATOMIC_ACQUIRE));
             return;
         }
         usleep(50);
@@ -162,7 +162,7 @@ static BOOL nvmtl_sel1_idle(int *r) { return __atomic_load_n(r, __ATOMIC_ACQUIRE
     const uint64_t t0 = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
     while (!nvmtl_sel1_idle(&_resRefs)) {
         if (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - t0 > 10000000000ull) {
-            nvlog("waitUntilComplete (buffer) gave up after 10 s - %d command buffer(s) still name it", __atomic_load_n(&_resRefs, __ATOMIC_ACQUIRE));
+            NVLOG("waitUntilComplete (buffer) gave up after 10 s - %d command buffer(s) still name it", __atomic_load_n(&_resRefs, __ATOMIC_ACQUIRE));
             return;
         }
         usleep(50);
@@ -179,13 +179,13 @@ static BOOL nvmtl_sel1_idle(int *r) { return __atomic_load_n(r, __ATOMIC_ACQUIRE
 - (void)setPrimitiveRestartEnabled:(BOOL)enabled index:(NSUInteger)index {
     _cb->_c.restart_off = !enabled;
     if (enabled && index != 0xffffu && index != 0xffffffffu) {
-        static int said; if (!said++) nvlog("GL: primitive restart index 0x%lx requested - Vulkan restarts only at the all-ones index", (unsigned long)index);
+        static int said; if (!said++) NVLOG("GL: primitive restart index 0x%lx requested - Vulkan restarts only at the all-ones index", (unsigned long)index);
     }
 }
 // Apple's GL renderer sends this (1 = GL's last-vertex convention, 0 = first) at the start of each render pass, once
 // its device profile says the encoder takes it; see nvmtl_gl_caps_enable below.
 - (void)setProvokingVertexMode:(NSUInteger)mode {
-    if (mode > 1) { static int said; if (!said++) nvlog("GL: setProvokingVertexMode:%lu is not first (0) or last (1) - first used", (unsigned long)mode); }
+    if (mode > 1) { static int said; if (!said++) NVLOG("GL: setProvokingVertexMode:%lu is not first (0) or last (1) - first used", (unsigned long)mode); }
     nvmtl_vk_cmd_set_provoking_last(&_cb->_c, mode == 1);
 }
 @end
@@ -232,14 +232,14 @@ static void nvmtl_gl_caps_patch(const struct mach_header *mh) {
     size_t n = path ? strlen(path) : 0, k = sizeof kGLRendererSuffix - 1;
     if (n < k || strcmp(path + n - k, kGLRendererSuffix) || mh->magic != MH_MAGIC_64) return;
     uint8_t *caps = nvmtl_gl_local_symbol((const struct mach_header_64 *)mh, kGLNvidiaCaps);
-    if (!caps) { nvlog("GL: renderer has no %s - provoking vertex left to its index rewrite", kGLNvidiaCaps); return; }
+    if (!caps) { NVLOG("GL: renderer has no %s - provoking vertex left to its index rewrite", kGLNvidiaCaps); return; }
     if (caps[0] & NVMTL_GL_CAP_PROVOKING_VERTEX) return;
     if (memcmp(caps, kGLNvidiaCaps1581, sizeof kGLNvidiaCaps1581)) {
-        nvlog("GL: the renderer's NVIDIA profile is not the macOS 15.8.1 one - provoking vertex left to its index rewrite"); return;
+        NVLOG("GL: the renderer's NVIDIA profile is not the macOS 15.8.1 one - provoking vertex left to its index rewrite"); return;
     }
     const vm_address_t page = (vm_address_t)caps & ~(vm_address_t)(vm_page_size - 1);
     kern_return_t kr = vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
-    if (kr != KERN_SUCCESS) { nvlog("GL: profile page not writable (%d) - provoking vertex left to its index rewrite", kr); return; }
+    if (kr != KERN_SUCCESS) { NVLOG("GL: profile page not writable (%d) - provoking vertex left to its index rewrite", kr); return; }
     caps[0] |= NVMTL_GL_CAP_PROVOKING_VERTEX;
     vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ);   // data only on this page (__TEXT,__const)
 }
@@ -261,9 +261,9 @@ void nvmtl_gl_caps_enable(void) {
 - (id<MTLFunction>)newFunctionWithPluginData:(NSData *)pd bitcodeType:(unsigned char)bt {
     NSError *err = nil;
     NSData *air = [_lib isKindOfClass:[NVMTLLibrary class]] ? ((NVMTLLibrary *)_lib)->_fns[_fname] : nil;
-    if (getenv("NVMTL_NO_GL_BRIDGE")) { nvlog("GL: bridge OFF - newFunctionWithPluginData refused (%s)", _fname.UTF8String); return nil; }
+    if (getenv("NVMTL_NO_GL_BRIDGE")) { NVLOG_ERROR("GL: bridge OFF - newFunctionWithPluginData refused (%s)", _fname.UTF8String); return nil; }
     if (bt != 2 || ![pd isKindOfClass:[NSData class]] || air.length < 20 || *(const uint32_t *)air.bytes == 0x07230203u) {
-        nvlog("GL: newFunctionWithPluginData: %s not bridgeable (bitcodeType %u, pluginData %lu B, AIR %lu B) - refused",
+        NVLOG_ERROR("GL: newFunctionWithPluginData: %s not bridgeable (bitcodeType %u, pluginData %lu B, AIR %lu B) - refused",
               _fname.UTF8String, bt, (unsigned long)[pd length], (unsigned long)air.length);
         return nil;
     }
@@ -275,10 +275,10 @@ void nvmtl_gl_caps_enable(void) {
     @synchronized(lock) { id hit = cache[key]; if (hit) return hit; }
     NSString *why = nil; NSData *retData = nil;
     NSData *bc = nvmtl_gl_lower(air, pd, &retData, &why);
-    if (!bc) { nvlog("GL: OpenCL kernel %s lowering failed - %s", _fname.UTF8String, why.UTF8String); return nil; }
+    if (!bc) { NVLOG("GL: OpenCL kernel %s lowering failed - %s", _fname.UTF8String, why.UTF8String); return nil; }
     id<MTLFunction> mine = nvmtl_gl_make_function(bc, _fname, @"kernel", retData, &err);
-    if (!mine) { nvlog("GL: OpenCL kernel %s: %s", _fname.UTF8String, err.localizedDescription.UTF8String); return nil; }
-    static int said; if (said++ < 16) nvlog("GL: OpenCL kernel %s lowered in process (AIR %lu B + pluginData %lu B -> %lu B AIR) -> ours",
+    if (!mine) { NVLOG("GL: OpenCL kernel %s: %s", _fname.UTF8String, err.localizedDescription.UTF8String); return nil; }
+    static int said; if (said++ < 16) NVLOG("GL: OpenCL kernel %s lowered in process (AIR %lu B + pluginData %lu B -> %lu B AIR) -> ours",
                                             _fname.UTF8String, (unsigned long)air.length, (unsigned long)pd.length, (unsigned long)bc.length);
     @synchronized(lock) { if (cache.count >= 4096) [cache removeAllObjects]; cache[key] = mine; }
     return mine;
@@ -298,7 +298,7 @@ static NSMethodSignature *nvgl_zero_sig(SEL s) {
     return [NSMethodSignature signatureWithObjCTypes:types];
 }
 static void nvgl_zero(NSInvocation *inv, const char *cls) {
-    nvlog("GL: %s asked -%s (answered 0)", cls, sel_getName(inv.selector));
+    NVLOG("GL: %s asked -%s (answered 0)", cls, sel_getName(inv.selector));
     char zero[64] = {0};
     NSUInteger len = inv.methodSignature.methodReturnLength;
     if (len && len <= sizeof zero) [inv setReturnValue:zero];
@@ -458,7 +458,7 @@ static NSArray *nvmtl_gl_cl_bindings(NSString *ll) {
         NSString *t = [b substringFromIndex:NSMaxRange(r)]; NSRange q = [t rangeOfString:@"\""]; return q.location == NSNotFound ? nil : [t substringToIndex:q.location]; };
     for (NSString *a in [argList componentsSeparatedByString:@", "]) {
         NSString *b = md[[a substringFromIndex:1]]; if (!b) continue;
-        if (getenv("NVMTL_CL_REFL_TRACE")) nvlog("GL: OpenCL argument metadata: %s", b.UTF8String);
+        if (getenv("NVMTL_CL_REFL_TRACE")) NVLOG("GL: OpenCL argument metadata: %s", b.UTF8String);
         BOOL buf = [b rangeOfString:@"!\"air.buffer\""].location != NSNotFound, cst = [b rangeOfString:@"!\"air.constant\""].location != NSNotFound;
         if ([b rangeOfString:@"!\"air.texture\""].location != NSNotFound) {
             NVMTLGLTexBinding *t = [NVMTLGLTexBinding new]; t->_name = str(b, @"air.arg_name") ?: @"";
@@ -471,7 +471,7 @@ static NSArray *nvmtl_gl_cl_bindings(NSString *ll) {
                       : [tn hasPrefix:@"texture_buffer"] ? MTLTextureTypeTextureBuffer : MTLTextureType2D;
             [out addObject:t]; continue;
         }
-        if (!buf && !cst) { nvlog("GL: OpenCL argument not reflected: %s", b.UTF8String); continue; }
+        if (!buf && !cst) { NVLOG("GL: OpenCL argument not reflected: %s", b.UTF8String); continue; }
         NVMTLGLBinding *x = [NVMTLGLBinding new];
         // an OpenCL __local pointer is an air.buffer in address space 3: OpenCL sets it with a size and no cl_mem, and
         // refused it as a buffer (CL_INVALID_ARG_SIZE) until it was reflected as threadgroup memory
@@ -493,13 +493,13 @@ static NSArray *nvmtl_gl_cl_bindings(NSString *ll) {
     // reflectionWithOptions: -> arguments). It answered nil whenever the function already had SPIR-V - which is always,
     // since library entries translate when they are made - or had no air.constant argument, so OpenCL saw 0 arguments:
     // every clSetKernelArg returned -49 and Geekbench's OpenCL run stopped at its first workload.
-    if (getenv("NVMTL_CL_REFL_TRACE")) nvlog("GL: reflectionWithOptions: %s options 0x%lx spirv %lu B air %lu B kernel-list %d", _fname.UTF8String, (unsigned long)o, (unsigned long)_spirv.length, (unsigned long)_air.length, [_air containsString:@"!air.kernel"]);
+    if (getenv("NVMTL_CL_REFL_TRACE")) NVLOG("GL: reflectionWithOptions: %s options 0x%lx spirv %lu B air %lu B kernel-list %d", _fname.UTF8String, (unsigned long)o, (unsigned long)_spirv.length, (unsigned long)_air.length, [_air containsString:@"!air.kernel"]);
     // A kernel is translated when its library entry is made, so _spirv is always set by now; only the AIR decides.
     if (!_air.length || ![_air containsString:@"!air.kernel"]) return nil;
     NSArray *args = nvmtl_gl_cl_bindings(_air);
-    if (!args) { nvlog("GL: reflectionWithOptions: %s - no air.kernel argument list in its AIR", _fname.UTF8String); return nil; }
+    if (!args) { NVLOG("GL: reflectionWithOptions: %s - no air.kernel argument list in its AIR", _fname.UTF8String); return nil; }
     NVMTLGLFunctionReflection *r = [NVMTLGLFunctionReflection new]; r->_args = args;
-    static int said; if (said++ < 8) nvlog("GL: OpenCL kernel %s reflection: %s", _fname.UTF8String, [[args description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "].UTF8String);
+    static int said; if (said++ < 8) NVLOG("GL: OpenCL kernel %s reflection: %s", _fname.UTF8String, [[args description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "].UTF8String);
     return r;
 }
 @end

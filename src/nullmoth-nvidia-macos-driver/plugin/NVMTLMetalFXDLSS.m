@@ -115,15 +115,15 @@ static NVMTLTexture *nvmtl_dlss_tex(id<MTLTexture> t) { return [(id)t isKindOfCl
 
 - (void)encodeToCommandBuffer:(id<MTLCommandBuffer>)commandBuffer {
     NVMTLCommandBuffer *cb = nvmtl_dlss_recording_cb(commandBuffer);
-    if (!cb) { nvlog("dlss: the command buffer is not this driver's - upscale skipped"); return; }
+    if (!cb) { NVLOG("dlss: the command buffer is not this driver's - upscale skipped"); return; }
     NVMTLTexture *color = nvmtl_dlss_tex(_colorTexture), *depth = nvmtl_dlss_tex(_depthTexture), *motion = nvmtl_dlss_tex(_motionTexture), *out = nvmtl_dlss_tex(_outputTexture);
     NVMTLTexture *expo = nvmtl_dlss_tex(_exposureTexture), *react = nvmtl_dlss_tex(_reactiveMaskTexture);
-    if (!color || !depth || !motion || !out) { nvlog("dlss: colour, depth, motion and output textures must all be set (and be this driver's) - upscale skipped"); return; }
-    if (!_autoExposure && _exposureTexture && !expo) { nvlog("dlss: the exposure texture is not this driver's - upscale skipped"); return; }
-    if (_reactiveMaskTexture && !react) { nvlog("dlss: the reactive mask is not this driver's - upscale skipped"); return; }
+    if (!color || !depth || !motion || !out) { NVLOG("dlss: colour, depth, motion and output textures must all be set (and be this driver's) - upscale skipped"); return; }
+    if (!_autoExposure && _exposureTexture && !expo) { NVLOG("dlss: the exposure texture is not this driver's - upscale skipped"); return; }
+    if (_reactiveMaskTexture && !react) { NVLOG("dlss: the reactive mask is not this driver's - upscale skipped"); return; }
     if (!_notedUnmapped) {
         _notedUnmapped = YES;
-        if (_outputOffsetX || _outputOffsetY || _fence) nvlog("dlss: output offsets and the fence property are not mapped to NGX (ignored)");
+        if (_outputOffsetX || _outputOffsetY || _fence) NVLOG("dlss: output offsets and the fence property are not mapped to NGX (ignored)");
     }
     nvmtl_vk_dlss_args a = {0};
     a.color = [color nvi]; a.color_view = [color nvview]; a.depth = [depth nvi]; a.depth_view = [depth nvview];
@@ -140,7 +140,7 @@ static NVMTLTexture *nvmtl_dlss_tex(id<MTLTexture> t) { return [(id)t isKindOfCl
     a.motion_x = (uint32_t)_motionContentOffsetX; a.motion_y = (uint32_t)_motionContentOffsetY;
     int rc;
     @synchronized (self) { rc = nvmtl_vk_cmd_dlss(&cb->_c, &_feature, &a); }
-    if (rc) { nvlog("dlss: upscale was not recorded (output left as it was)"); return; }
+    if (rc) { NVLOG("dlss: upscale was not recorded (output left as it was)"); return; }
     nvmtl_retain_resource(cb, color); nvmtl_retain_resource(cb, depth); nvmtl_retain_resource(cb, motion); nvmtl_retain_resource(cb, out);
     if (expo && !_autoExposure) nvmtl_retain_resource(cb, expo);
     if (react) nvmtl_retain_resource(cb, react);
@@ -155,16 +155,16 @@ static id nvmtl_mfx_dlss_make(id descriptor, id device) {
     if (!nvmtl_vk_dlss_available()) return nil;
     MTLFXTemporalScalerDescriptor *d = (MTLFXTemporalScalerDescriptor *)descriptor;
     if (!d.inputWidth || !d.inputHeight || !d.outputWidth || !d.outputHeight || d.outputWidth < d.inputWidth || d.outputHeight < d.inputHeight) {
-        nvlog("dlss: scaler %lux%lu -> %lux%lu is not an upscale - using the MetalFX path", (unsigned long)d.inputWidth, (unsigned long)d.inputHeight,
+        NVLOG("dlss: scaler %lux%lu -> %lux%lu is not an upscale - using the MetalFX path", (unsigned long)d.inputWidth, (unsigned long)d.inputHeight,
               (unsigned long)d.outputWidth, (unsigned long)d.outputHeight);
         return nil;
     }
     if ((double)d.outputWidth > 3.01 * (double)d.inputWidth || (double)d.outputHeight > 3.01 * (double)d.inputHeight) {
-        nvlog("dlss: scaler ratio is beyond 3x - using the MetalFX path");
+        NVLOG("dlss: scaler ratio is beyond 3x - using the MetalFX path");
         return nil;
     }
     NVMTLDLSSScaler *s = [[NVMTLDLSSScaler alloc] initWithDescriptor:d];
-    nvlog("dlss: MetalFX temporal scaler %lux%lu -> %lux%lu served by DLSS", (unsigned long)d.inputWidth, (unsigned long)d.inputHeight,
+    NVLOG("dlss: MetalFX temporal scaler %lux%lu -> %lux%lu served by DLSS", (unsigned long)d.inputWidth, (unsigned long)d.inputHeight,
           (unsigned long)d.outputWidth, (unsigned long)d.outputHeight);
     return s;
 }
@@ -257,22 +257,22 @@ static void nvmtl_rr_matrix(float out[16], simd_float4x4 m) {
 
 - (void)encodeToCommandBuffer:(id<MTLCommandBuffer>)commandBuffer {
     NVMTLCommandBuffer *cb = nvmtl_dlss_recording_cb(commandBuffer);
-    if (!cb) { nvlog("dlss: RR: the command buffer is not this driver's - denoise skipped"); return; }
+    if (!cb) { NVLOG("dlss: RR: the command buffer is not this driver's - denoise skipped"); return; }
     NVMTLTexture *color = nvmtl_dlss_tex(_colorTexture), *depth = nvmtl_dlss_tex(_depthTexture), *motion = nvmtl_dlss_tex(_motionTexture), *out = nvmtl_dlss_tex(_outputTexture);
     NVMTLTexture *diff = nvmtl_dlss_tex(_diffuseAlbedoTexture), *spec = nvmtl_dlss_tex(_specularAlbedoTexture);
     NVMTLTexture *nrm = nvmtl_dlss_tex(_normalTexture), *rgh = nvmtl_dlss_tex(_roughnessTexture), *hit = nvmtl_dlss_tex(_specularHitDistanceTexture);
     NVMTLTexture *expo = nvmtl_dlss_tex(_exposureTexture), *react = nvmtl_dlss_tex(_reactiveMaskTexture);
     if (!color || !depth || !motion || !out || !diff || !spec || !nrm || !rgh) {
-        nvlog("dlss: RR: colour, depth, motion, diffuse albedo, specular albedo, normal, roughness and output textures must all be set (and be this driver's) - denoise skipped");
+        NVLOG("dlss: RR: colour, depth, motion, diffuse albedo, specular albedo, normal, roughness and output textures must all be set (and be this driver's) - denoise skipped");
         return;
     }
-    if (_specularHitDistanceTexture && !hit) { nvlog("dlss: RR: the hit distance texture is not this driver's - denoise skipped"); return; }
-    if (!_autoExposure && _exposureTexture && !expo) { nvlog("dlss: RR: the exposure texture is not this driver's - denoise skipped"); return; }
-    if (_reactiveMaskTexture && !react) { nvlog("dlss: RR: the reactive mask is not this driver's - denoise skipped"); return; }
+    if (_specularHitDistanceTexture && !hit) { NVLOG("dlss: RR: the hit distance texture is not this driver's - denoise skipped"); return; }
+    if (!_autoExposure && _exposureTexture && !expo) { NVLOG("dlss: RR: the exposure texture is not this driver's - denoise skipped"); return; }
+    if (_reactiveMaskTexture && !react) { NVLOG("dlss: RR: the reactive mask is not this driver's - denoise skipped"); return; }
     if (!_notedUnmapped) {
         _notedUnmapped = YES;
         if (_denoiseStrengthMaskTexture || _transparencyOverlayTexture || _fence)
-            nvlog("dlss: RR: the denoise strength mask, the transparency overlay and the fence are not mapped to NGX (ignored)");
+            NVLOG("dlss: RR: the denoise strength mask, the transparency overlay and the fence are not mapped to NGX (ignored)");
     }
     nvmtl_vk_dlss_rr_args a = {0};
     a.color = [color nvi]; a.color_view = [color nvview]; a.depth = [depth nvi]; a.depth_view = [depth nvview];
@@ -290,7 +290,7 @@ static void nvmtl_rr_matrix(float out[16], simd_float4x4 m) {
     a.pre_exposure = _preExposure; a.reset = _shouldResetHistory;
     int rc;
     @synchronized (self) { rc = nvmtl_vk_cmd_dlss_rr(&cb->_c, &_feature, &a); }
-    if (rc) { nvlog("dlss: RR: denoise was not recorded (output left as it was)"); return; }
+    if (rc) { NVLOG("dlss: RR: denoise was not recorded (output left as it was)"); return; }
     NVMTLTexture *all[] = { color, depth, motion, out, diff, spec, nrm, rgh };
     for (size_t k = 0; k < sizeof all / sizeof all[0]; k++) nvmtl_retain_resource(cb, all[k]);
     if (hit) nvmtl_retain_resource(cb, hit);
@@ -307,11 +307,11 @@ static id nvmtl_mfx_dlss_rr_make(id descriptor, id device) {
     MTLFXTemporalDenoisedScalerDescriptor *d = (MTLFXTemporalDenoisedScalerDescriptor *)descriptor;
     if (!d.inputWidth || !d.inputHeight || !d.outputWidth || !d.outputHeight || d.outputWidth < d.inputWidth || d.outputHeight < d.inputHeight
         || (double)d.outputWidth > 3.01 * (double)d.inputWidth || (double)d.outputHeight > 3.01 * (double)d.inputHeight) {
-        nvlog("dlss: RR: denoised scaler %lux%lu -> %lux%lu is not a 1x-3x upscale - using the MetalFX path", (unsigned long)d.inputWidth,
+        NVLOG("dlss: RR: denoised scaler %lux%lu -> %lux%lu is not a 1x-3x upscale - using the MetalFX path", (unsigned long)d.inputWidth,
               (unsigned long)d.inputHeight, (unsigned long)d.outputWidth, (unsigned long)d.outputHeight);
         return nil;
     }
-    nvlog("dlss: MetalFX temporal denoised scaler %lux%lu -> %lux%lu served by DLSS Ray Reconstruction", (unsigned long)d.inputWidth,
+    NVLOG("dlss: MetalFX temporal denoised scaler %lux%lu -> %lux%lu served by DLSS Ray Reconstruction", (unsigned long)d.inputWidth,
           (unsigned long)d.inputHeight, (unsigned long)d.outputWidth, (unsigned long)d.outputHeight);
     return [[NVMTLDLSSDenoisedScaler alloc] initWithDescriptor:d];
 }
@@ -413,7 +413,7 @@ static void nvmtl_fg_copy(float out[16], simd_float4x4 m) { for (int c = 0; c < 
 
 - (void)encodeToCommandBuffer:(id<MTLCommandBuffer>)commandBuffer {
     NVMTLCommandBuffer *cb = nvmtl_dlss_recording_cb(commandBuffer);
-    if (!cb) { nvlog("dlss: FG: the command buffer is not this driver's - interpolation skipped"); return; }
+    if (!cb) { NVLOG("dlss: FG: the command buffer is not this driver's - interpolation skipped"); return; }
     NVMTLTexture *color = nvmtl_dlss_tex(_colorTexture), *prev = nvmtl_dlss_tex(_prevColorTexture), *depth = nvmtl_dlss_tex(_depthTexture);
     NVMTLTexture *motion = nvmtl_dlss_tex(_motionTexture), *out = nvmtl_dlss_tex(_outputTexture), *ui = nvmtl_dlss_tex(_uiTexture);
     float mvScaleX = _motionVectorScaleX, mvScaleY = _motionVectorScaleY;
@@ -427,18 +427,18 @@ static void nvmtl_fg_copy(float out[16], simd_float4x4 m) { for (int c = 0; c < 
             mvScaleY = nvmtl_fg_scaler_float(_scaler, @selector(motionVectorScaleY), mvScaleY);
             if (!_notedScalerMotion) {
                 _notedScalerMotion = YES;
-                nvlog("dlss: FG: motion vectors from the temporal scaler (%lux%lu, format %lu, scale %.1f x %.1f) instead of the interpolator's %s",
+                NVLOG("dlss: FG: motion vectors from the temporal scaler (%lux%lu, format %lu, scale %.1f x %.1f) instead of the interpolator's %s",
                       (unsigned long)sm.width, (unsigned long)sm.height, (unsigned long)sm.pixelFormat, mvScaleX, mvScaleY,
                       _motionTexture ? "depth texture" : "empty motion texture");
             }
         }
     }
-    if (!color || !depth || !motion || !out) { nvlog("dlss: FG: colour, depth, motion and output textures must all be set (and be this driver's) - interpolation skipped"); return; }
-    if (_prevColorTexture && !prev) { nvlog("dlss: FG: the previous colour texture is not this driver's - interpolation skipped"); return; }
-    if (_uiTexture && !ui) { nvlog("dlss: FG: the UI texture is not this driver's - interpolation skipped"); return; }
+    if (!color || !depth || !motion || !out) { NVLOG("dlss: FG: colour, depth, motion and output textures must all be set (and be this driver's) - interpolation skipped"); return; }
+    if (_prevColorTexture && !prev) { NVLOG("dlss: FG: the previous colour texture is not this driver's - interpolation skipped"); return; }
+    if (_uiTexture && !ui) { NVLOG("dlss: FG: the UI texture is not this driver's - interpolation skipped"); return; }
     if (!_notedUnmapped) {
         _notedUnmapped = YES;
-        if (_fence || _deltaTime > 0 || _uiTextureComposited) nvlog("dlss: FG: deltaTime, the fence and uiTextureComposited are not mapped to NGX (ignored)");
+        if (_fence || _deltaTime > 0 || _uiTextureComposited) NVLOG("dlss: FG: deltaTime, the fence and uiTextureComposited are not mapped to NGX (ignored)");
     }
     nvmtl_vk_dlss_fg_args a = {0};
     a.depth = [depth nvi]; a.depth_view = [depth nvview]; a.motion = [motion nvi]; a.motion_view = [motion nvview];
@@ -480,7 +480,7 @@ static void nvmtl_fg_copy(float out[16], simd_float4x4 m) { for (int c = 0; c < 
         if (!rc) nvmtl_retain_resource(cb, prev);
     } else if (!reset && !_haveHistory) reset = YES;   // no previous frame at all: the first frame starts the history
     if (!rc) rc = [self evaluate:cb args:a color:color reset:reset];
-    if (rc) { nvlog("dlss: FG: interpolation was not recorded (output left as it was)"); _haveHistory = NO; return; }
+    if (rc) { NVLOG("dlss: FG: interpolation was not recorded (output left as it was)"); _haveHistory = NO; return; }
     _haveHistory = YES; _lastColor = _colorTexture; if (haveMat) { _prevVP = vp; _havePrevVP = YES; }
     nvmtl_retain_resource(cb, color); nvmtl_retain_resource(cb, depth); nvmtl_retain_resource(cb, motion); nvmtl_retain_resource(cb, out);
     if (ui) nvmtl_retain_resource(cb, ui);
@@ -496,10 +496,10 @@ static id nvmtl_mfx_dlss_fg_make(id descriptor, id device) {
     NSUInteger s[4];
     BOOL fromScaler = nvmtl_fg_sizes(d, s);
     if (!s[0] || !s[1] || !s[2] || !s[3]) {
-        nvlog("dlss: FG: interpolator has no sizes (scaler %s) - using the MetalFX path", d.scaler ? "attached but without sizes" : "none");
+        NVLOG("dlss: FG: interpolator has no sizes (scaler %s) - using the MetalFX path", d.scaler ? "attached but without sizes" : "none");
         return nil;
     }
-    nvlog("dlss: MetalFX frame interpolator %lux%lu (depth/motion %lux%lu%s) served by DLSS Frame Generation", (unsigned long)s[2],
+    NVLOG("dlss: MetalFX frame interpolator %lux%lu (depth/motion %lux%lu%s) served by DLSS Frame Generation", (unsigned long)s[2],
           (unsigned long)s[3], (unsigned long)s[0], (unsigned long)s[1], fromScaler ? ", sizes from the temporal scaler" : "");
     return [[NVMTLDLSSFrameInterpolator alloc] initWithDescriptor:d];
 }

@@ -71,8 +71,8 @@ static const struct nvmtl_hwinfo *nvmtl_vendor_hwinfo(void) {
                     hw.sm_major = kChipSm[i].maj; hw.sm_minor = kChipSm[i].min; known = true;
                 }
         }
-        if (known) nvlog("vendor-compiler: sm_%u%u read from the chip (%s)", hw.sm_major, hw.sm_minor, vk);
-        else       nvlog("vendor-compiler: REFUSED unknown chip in \"%s\"; using NVK/NAK",
+        if (known) NVLOG("vendor-compiler: sm_%u%u read from the chip (%s)", hw.sm_major, hw.sm_minor, vk);
+        else       NVLOG_ERROR("vendor-compiler: REFUSED unknown chip in \"%s\"; using NVK/NAK",
                          vk ? vk : "(no vulkan name)");
     });
     return &hw;
@@ -109,7 +109,7 @@ static bool nvmtl_vendor_apple_loader(const char *path) {
 
     void *fw = dlopen("/System/Library/PrivateFrameworks/MTLCompiler.framework/MTLCompiler",
                       RTLD_NOW | RTLD_LOCAL);
-    if (!fw) { nvlog("vendor compiler: cannot load MTLCompiler.framework: %s", dlerror()); return false; }
+    if (!fw) { NVLOG_ERROR("vendor compiler: cannot load MTLCompiler.framework: %s", dlerror()); return false; }
 
     void *(*Create)(const void *) = (void *(*)(const void *))dlsym(fw, "MTLCodeGenServiceCreate");
     void (*SetPluginPath)(void *, const char *, const void *, unsigned long) =
@@ -117,19 +117,19 @@ static bool nvmtl_vendor_apple_loader(const char *path) {
             dlsym(fw, "MTLCodeGenServiceSetPluginPath");
     void (*Destroy)(void *) = (void (*)(void *))dlsym(fw, "MTLCodeGenServiceDestroy");
     if (!Create || !SetPluginPath) {
-        nvlog("vendor compiler: MTLCompiler.framework is missing MTLCodeGenServiceCreate/SetPluginPath");
+        NVLOG_ERROR("vendor compiler: MTLCompiler.framework is missing MTLCodeGenServiceCreate/SetPluginPath");
         return false;
     }
 
     struct nvmtl_cxx_string name;
     nvmtl_cxx_string(&name, "nvmtl");
     void *cgs = Create(&name);
-    if (!cgs) { nvlog("vendor compiler: MTLCodeGenServiceCreate returned nil"); return false; }
+    if (!cgs) { NVLOG("vendor compiler: MTLCodeGenServiceCreate returned nil"); return false; }
 
     SetPluginPath(cgs, path, nvmtl_vendor_hwinfo(), (unsigned long)sizeof(struct nvmtl_hwinfo));
 
     void *ours = dlopen(path, RTLD_NOLOAD);
-    nvlog("vendor compiler: Apple's loader ran for %s; plugin %s in this process", path,
+    NVLOG("vendor compiler: Apple's loader ran for %s; plugin %s in this process", path,
           ours ? "IS resident" : "is NOT resident");
     result = ours ? 1 : 0;
     if (Destroy) Destroy(cgs);
@@ -148,12 +148,12 @@ static void *nvmtl_vendor_compiler_handle(void) {
     dispatch_once(&once, ^{
         const char *path = nvmtl_vendor_plugin_path();
         void *h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-        if (!h) { nvlog("vendor compiler: dlopen(%s) failed: %s", path, dlerror()); return; }
+        if (!h) { NVLOG("vendor compiler: dlopen(%s) failed: %s", path, dlerror()); return; }
         void *(*VCreate)(void *, void *) =
             (void *(*)(void *, void *))dlsym(h, "MTLCompilerCreate");
-        if (!VCreate) { nvlog("vendor compiler: %s exports no MTLCompilerCreate", path); return; }
+        if (!VCreate) { NVLOG("vendor compiler: %s exports no MTLCompilerCreate", path); return; }
         c = VCreate(NULL, (void *)nvmtl_vendor_hwinfo());
-        nvlog("vendor compiler: MTLCompilerCreate -> %p (%s)", c, path);
+        NVLOG("vendor compiler: MTLCompilerCreate -> %p (%s)", c, path);
     });
     return c;
 }
@@ -176,11 +176,11 @@ static size_t nvmtl_vendor_compile_one(NSString *name, NSString *airText, NSStri
         Build = h ? (int (*)(void *, uint32_t, const char *, const void **, size_t *,
                              const char **))dlsym(h, "NVSCompileAIRText") : NULL;
         Release = h ? (void (*)(void *))dlsym(h, "MTLCompilerReleaseReply") : NULL;
-        if (!Build) { nvlog("vendor compiler: no NVSCompileAIRText in the plugin"); return 0; }
+        if (!Build) { NVLOG("vendor compiler: no NVSCompileAIRText in the plugin"); return 0; }
     }
     uint32_t tag = nvmtl_vendor_stage_tag(stage);
     if (!tag) {
-        nvlog("vendor compiler: %s has stage '%s', which is not one of the three measured tags "
+        NVLOG_ERROR("vendor compiler: %s has stage '%s', which is not one of the three measured tags "
               "- refused", name.UTF8String, stage.UTF8String);
         return 0;
     }
@@ -188,18 +188,18 @@ static size_t nvmtl_vendor_compile_one(NSString *name, NSString *airText, NSStri
     const void *reply = NULL; size_t len = 0; const char *err = NULL;
     int rc = Build(c, tag, airText.UTF8String, &reply, &len, &err);
     if (rc != 0 || !reply || len < sizeof(struct nvmtl_nvs_reply)) {
-        nvlog("vendor compiler: %s (stage %s) FAILED rc=%d: %s", name.UTF8String,
+        NVLOG_ERROR("vendor compiler: %s (stage %s) FAILED rc=%d: %s", name.UTF8String,
               stage.UTF8String, rc, err ? err : "(no message)");
         return 0;
     }
     const struct nvmtl_nvs_reply *h = reply;
     if (h->magic != NVMTL_NVS_REPLY_MAGIC) {
-        nvlog("vendor compiler: %s reply magic %08x, expected NVMR", name.UTF8String, h->magic);
+        NVLOG("vendor compiler: %s reply magic %08x, expected NVMR", name.UTF8String, h->magic);
         return 0;
     }
     const unsigned char *cu = (const unsigned char *)reply + h->cubin_offset;
     bool elf = h->cubin_size > 4 && cu[0] == 0x7f && cu[1] == 'E' && cu[2] == 'L' && cu[3] == 'F';
-    nvlog("vendor compiler: %s (stage %s, tag %#x) -> %llu-byte cubin%s, %llu-byte PTX, from %llu "
+    NVLOG("vendor compiler: %s (stage %s, tag %#x) -> %llu-byte cubin%s, %llu-byte PTX, from %llu "
           "chars of AIR", name.UTF8String, stage.UTF8String, tag,
           (unsigned long long)h->cubin_size, elf ? " (ELF)" : " (NOT an ELF - suspect)",
           (unsigned long long)h->ptx_size, (unsigned long long)h->air_size);
@@ -219,7 +219,7 @@ void nvmtl_vendor_compile_airs(NSDictionary<NSString *, NSString *> *airs,
         size_t n = nvmtl_vendor_compile_one(name, airs[name], stages[name] ?: @"?");
         if (n) { ok++; bytes += n; } else refused++;
     }
-    nvlog("vendor compiler: %lu function(s) -> %lu cubin(s), %lu refused, %zu bytes of GPU code",
+    NVLOG_ERROR("vendor compiler: %lu function(s) -> %lu cubin(s), %lu refused, %zu bytes of GPU code",
           (unsigned long)airs.count, (unsigned long)ok, (unsigned long)refused, bytes);
 }
 
@@ -239,7 +239,7 @@ void nvmtl_vendor_compile_airs(NSDictionary<NSString *, NSString *> *airs,
         Class k = objc_getClass("MTLCompiler");
         SEL s = sel_registerName("initWithTargetData:cacheUUID:pluginPath:device:compilerFlags:");
         if (!k || !class_getInstanceMethod(k, s)) {
-            nvlog("vendor compiler: MTLCompiler has no initWithTargetData:… on this OS - "
+            NVLOG("vendor compiler: MTLCompiler has no initWithTargetData:… on this OS - "
                   "falling back to Apple's compiler");
             return;
         }
@@ -250,7 +250,7 @@ void nvmtl_vendor_compile_airs(NSDictionary<NSString *, NSString *> *airs,
         mine = ((id (*)(id, SEL, id, unsigned char *, id, id, unsigned long long))objc_msgSend)(
                    c, s, (id)nvmtl_vendor_target_data(), cacheUUID, path, self,
                    NVMTL_COMPILER_FLAGS);
-        nvlog("vendor compiler: -compiler built MTLCompiler %p with pluginPath %s flags %llu",
+        NVLOG("vendor compiler: -compiler built MTLCompiler %p with pluginPath %s flags %llu",
               mine, path.UTF8String, NVMTL_COMPILER_FLAGS);
     });
     if (mine) return mine;
@@ -328,7 +328,7 @@ static int nvmtl_nv_info_walk(const uint8_t *d, uint32_t n, uint32_t *regs_out,
         } else if (fmt == NVMTL_EIFMT_HVAL || fmt == NVMTL_EIFMT_BVAL || fmt == NVMTL_EIFMT_NVAL) {
             (void)field;
         } else {
-            nvlog("cubin: unknown EIATTR format %#x at .nv.info+%u — refusing to keep walking",
+            NVLOG("cubin: unknown EIATTR format %#x at .nv.info+%u — refusing to keep walking",
                   fmt, i - 4);
             return 0;
         }
@@ -347,7 +347,7 @@ static int nvmtl_cubin_parse(NSData *cubin, NSString *kernel, struct nvmtl_sass_
 
     snprintf(name, sizeof name, ".text.%s", kernel.UTF8String);
     if (!nvmtl_elf_section(b, n, name, &out->text, &out->text_len)) {
-        nvlog("cubin: no %s section — REFUSED", name);
+        NVLOG_ERROR("cubin: no %s section — REFUSED", name);
         return -1;
     }
 
@@ -355,13 +355,13 @@ static int nvmtl_cubin_parse(NSData *cubin, NSString *kernel, struct nvmtl_sass_
     int nonzero_extra = 0;
     if (!nvmtl_elf_section(b, n, ".nv.info", &sec, &len) ||
         !nvmtl_nv_info_walk(sec, len, &regs, NULL, &nonzero_extra)) {
-        nvlog("cubin: .nv.info unreadable — REFUSED (a guessed register count silently corrupts "
+        NVLOG_ERROR("cubin: .nv.info unreadable — REFUSED (a guessed register count silently corrupts "
               "a neighbouring CTA)");
         return -2;
     }
-    if (!regs) { nvlog("cubin: .nv.info has no REGCOUNT — REFUSED"); return -3; }
+    if (!regs) { NVLOG_ERROR("cubin: .nv.info has no REGCOUNT — REFUSED"); return -3; }
     if (nonzero_extra) {
-        nvlog("cubin: %s needs local memory or a call stack (a non-zero stack/frame entry) and the "
+        NVLOG_ERROR("cubin: %s needs local memory or a call stack (a non-zero stack/frame entry) and the "
               "NVK hook pins both at 0 — REFUSED", kernel.UTF8String);
         return -4;
     }
@@ -376,7 +376,7 @@ static int nvmtl_cubin_parse(NSData *cubin, NSString *kernel, struct nvmtl_sass_
         from_cb = (len - NVMTL_CB0_PARAM_BASE) / 8;
 
     if (kparams && from_cb && kparams != from_cb) {
-        nvlog("cubin: %s says %u parameter(s) in .nv.info but %u in .nv.constant0 (%u B) — "
+        NVLOG_ERROR("cubin: %s says %u parameter(s) in .nv.info but %u in .nv.constant0 (%u B) — "
               "REFUSED rather than picking one", kernel.UTF8String, kparams, from_cb, len);
         return -5;
     }
@@ -385,7 +385,7 @@ static int nvmtl_cubin_parse(NSData *cubin, NSString *kernel, struct nvmtl_sass_
     out->smem     = 0;
 
     out->barriers = 0;
-    nvlog("cubin: %s -> %u B of SASS, regs %u, %u parameter(s) (.nv.info %u / .nv.constant0 %u)",
+    NVLOG("cubin: %s -> %u B of SASS, regs %u, %u parameter(s) (.nv.info %u / .nv.constant0 %u)",
           kernel.UTF8String, out->text_len, out->regs, out->nparams, kparams, from_cb);
     return 0;
 }
@@ -409,18 +409,18 @@ static int nvmtl_cubin_parse(NSData *cubin, NSString *kernel, struct nvmtl_sass_
 
     NSData *blob = [NSData dataWithData:(NSData *)out];
     if (blob.length < sizeof(struct nvmtl_nvs_reply)) {
-        nvlog("variant: compiler output is %lu bytes, too short for our reply header",
+        NVLOG("variant: compiler output is %lu bytes, too short for our reply header",
               (unsigned long)blob.length);
         return nil;
     }
     const struct nvmtl_nvs_reply *h = blob.bytes;
     if (h->magic != NVMTL_NVS_REPLY_MAGIC) {
-        nvlog("variant: compiler output magic %08x is not 'NVMR' — this reply is not ours",
+        NVLOG("variant: compiler output magic %08x is not 'NVMR' — this reply is not ours",
               h->magic);
         return nil;
     }
     if (h->cubin_offset + h->cubin_size > blob.length || !h->cubin_size) {
-        nvlog("variant: the cubin does not lie inside the reply (offset %llu size %llu of %lu)",
+        NVLOG("variant: the cubin does not lie inside the reply (offset %llu size %llu of %lu)",
               (unsigned long long)h->cubin_offset, (unsigned long long)h->cubin_size,
               (unsigned long)blob.length);
         return nil;
@@ -458,7 +458,7 @@ static int nvmtl_cubin_parse(NSData *cubin, NSString *kernel, struct nvmtl_sass_
 {
     if (size) *size = 0;
     if (options && nvmtl_vendor_enabled())
-        nvlog("vendor variant: driverCompilerOptions is a %s — not translated yet, 0 options passed",
+        NVLOG("vendor variant: driverCompilerOptions is a %s — not translated yet, 0 options passed",
               object_getClassName(options));
     return NULL;
 }
@@ -488,7 +488,7 @@ static int nvmtl_cubin_parse(NSData *cubin, NSString *kernel, struct nvmtl_sass_
     NVMTLComputeVariant *v = [[NVMTLComputeVariant alloc] initWithCompilerOutput:compilerOutput
                                                                          device:self
                                                        pipelineStatisticsOutput:stats];
-    nvlog("vendor variant: computeVariantWithCompilerOutput: -> %s",
+    NVLOG("vendor variant: computeVariantWithCompilerOutput: -> %s",
           v ? "NVMTLComputeVariant" : "nil (the output was not ours)");
     return v;
 }
@@ -501,7 +501,7 @@ void nvmtl_vendor_attach_sass(id device, id ps, id function)
 {
     if (!nvmtl_vendor_enabled() || !ps || !function || !device) return;
     NVMTLFunction *f = (NVMTLFunction *)function;
-    if (!f->_air.length) { nvlog("vendor variant: %s has no AIR text", f->_fname.UTF8String); return; }
+    if (!f->_air.length) { NVLOG("vendor variant: %s has no AIR text", f->_fname.UTF8String); return; }
 
     void *c = nvmtl_vendor_compiler_handle();
     if (!c) return;
@@ -512,12 +512,12 @@ void nvmtl_vendor_attach_sass(id device, id ps, id function)
         Build = h ? (int (*)(void *, uint32_t, const char *, const void **, size_t *,
                              const char **))dlsym(h, "NVSCompileAIRText") : NULL;
         Release = h ? (void (*)(void *))dlsym(h, "MTLCompilerReleaseReply") : NULL;
-        if (!Build) { nvlog("vendor variant: no NVSCompileAIRText in the plugin"); return; }
+        if (!Build) { NVLOG("vendor variant: no NVSCompileAIRText in the plugin"); return; }
     }
 
     const void *reply = NULL; size_t len = 0; const char *err = NULL;
     if (Build(c, NVMTL_STAGE_COMPUTE, f->_air.UTF8String, &reply, &len, &err) != 0 || !reply || !len) {
-        nvlog("vendor variant: %s did not compile: %s", f->_fname.UTF8String,
+        NVLOG("vendor variant: %s did not compile: %s", f->_fname.UTF8String,
               err ? err : "(no message)");
         return;
     }
@@ -531,7 +531,7 @@ void nvmtl_vendor_attach_sass(id device, id ps, id function)
     if (![v nvmtlBindKernel:f->_fname]) return;
     objc_setAssociatedObject(ps, gNVMTLVariantAssoc, v, OBJC_ASSOCIATION_RETAIN);
     NVMTLComputeVariant *cv = v;
-    nvlog("vendor variant: %s -> pipeline %p holds a variant with %u B of SASS, regs %u, %u param(s)",
+    NVLOG("vendor variant: %s -> pipeline %p holds a variant with %u B of SASS, regs %u, %u param(s)",
           f->_fname.UTF8String, (__bridge void *)ps, cv->_textLen, cv->_regs, cv->_nparams);
 }
 
@@ -572,20 +572,20 @@ id nvmtl_vendor_apple_pipeline(id device, id function)
 
     NVMTLFunction *f = (NVMTLFunction *)function;
     if (![f isKindOfClass:[NVMTLFunction class]] || !f->_lib) {
-        nvlog("apple pipeline: no owning library on \"%s\" — cannot reach Apple's twin",
+        NVLOG_ERROR("apple pipeline: no owning library on \"%s\" — cannot reach Apple's twin",
               f->_fname.UTF8String);
         return nil;
     }
 
     id twin = [(id)device nvmtlAppleTwinOf:(NVMTLLibrary *)f->_lib];
-    if (!twin) { nvlog("apple pipeline: no Apple twin for this library"); return nil; }
+    if (!twin) { NVLOG("apple pipeline: no Apple twin for this library"); return nil; }
 
     NSError *fe = nil;
     id af = nil;
     if (f->_fcv) { if (@available(macOS 10.12, *)) af = [twin newFunctionWithName:f->_fname constantValues:f->_fcv error:&fe]; }
     if (!af) af = [twin newFunctionWithName:f->_fname];
     if (!af) {
-        nvlog("apple pipeline: the twin has no function \"%s\" — refusing rather than handing "
+        NVLOG_ERROR("apple pipeline: the twin has no function \"%s\" — refusing rather than handing "
               "Apple's compiler a function it cannot read", f->_fname.UTF8String);
         return nil;
     }
@@ -601,7 +601,7 @@ id nvmtl_vendor_apple_pipeline(id device, id function)
     id ps = ((id (*)(struct objc_super *, SEL, id, NSError **))objc_msgSendSuper)(&sup, sel, d, &e);
     nvmtl_set_in_apple(0);
 
-    nvlog("apple pipeline: Apple's own newComputePipelineStateWithDescriptor: for \"%s\" -> %s%s",
+    NVLOG("apple pipeline: Apple's own newComputePipelineStateWithDescriptor: for \"%s\" -> %s%s",
           f->_fname.UTF8String, ps ? object_getClassName(ps) : "nil",
           ps ? "" : (e ? [[e localizedDescription] UTF8String] ?: " (no reason)" : " (no error)"));
     return ps;

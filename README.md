@@ -154,6 +154,36 @@ Rust 1.100.1、bindgen 0.72.1、cbindgen 0.29.4、meson 1.13.0、ninja 1.13.2。
 - `scripts/install_metal_15.sh` / `scripts/install_nvrmlegacy_15.sh` / `scripts/install-legacyrm-15.sh` 是早期
   手动安装脚本，保留作参考；**当前常规安装/更新统一走 `auto/` 自动化**（见下文）。
 
+### Release / Debug 构建与日志分层（2026-12-27）
+
+插件、translator 与 kext 构建脚本都支持 `--flavor release|debug`（默认 `release`）：
+
+```sh
+# Release（正式部署；默认）
+bash scripts/build_nvmtl_plugin_auto.sh --flavor release
+STAGE="$PWD/auto/staging" bash scripts/build_xlate_auto.sh --flavor release
+bash scripts/build_nvaccel_auto.sh --flavor release
+bash scripts/build_nvrmlegacy_auto.sh --flavor release
+
+# Debug（保留调试符号/NVMTL_FLAVOR=dev；不覆盖 auto/staging，默认写入 tmp/nvmtl-build/debug-stage）
+bash scripts/build_nvmtl_plugin_auto.sh --flavor debug
+STAGE="$PWD/tmp/nvmtl-build/debug-stage" bash scripts/build_xlate_auto.sh --flavor debug
+bash scripts/build_nvaccel_auto.sh --flavor debug
+bash scripts/build_nvrmlegacy_auto.sh --flavor debug
+```
+
+- 插件日志宏：`plugin/nvmtl_log.h` 定义 `NVLOG` / `NVLOG_PERIODIC` / `NVLOG_ERROR`。
+  - **Release**：正常 App 不执行日志格式化/互斥锁/字符串扫描；`NVLOG`/`NVLOG_PERIODIC` 只检查一次缓存全局
+    `g_nvmtl_log_runtime`（默认 0）；错误/失败路径用 `NVLOG_ERROR` 直接写 `syslog(LOG_ERR)`。
+  - **测试/诊断 opt-in**：需要日志的进程设置 `NVMTL_PROCESS_ENV=1`（并可用 `NVMTL_LOG_PATH=...`）时，
+    release 仍打开完整文件日志，保持既有回归/探针行为。
+  - **Debug**：不定义 `NVMTL_RELEASE`，定义 `NVMTL_DEBUG=1`，所有日志直接走完整文件+syslog 路径；带 `-g`。
+- Release marker `NVMTL_FLAVOR=release`（无 `NVMTL_DEBUG=1`、无 dev request 名称）；Debug marker
+  `NVMTL_FLAVOR=dev` + `NVMTL_DEBUG=1`。
+- 部署验证：`bash scripts/log_flavor_test.sh` 检查 marker、log gate 符号、无 opt-in 不产生日志、opt-in 日志正常。
+- `test175`（inline 安装 release 插件 `6d96497c…`）与 `test176`（回归复验）均 PASS；本机系统驱动路径
+  `/Library/GPUBundles/NVMTLDriver.bundle` 已更新为 release 版本，重启后所有进程生效。
+
 ## 测试与自动化
 
 自动化框架详见 `auto/README.md`（job 格式、preboot/postboot、AuxKC、Wi-Fi 重连、状态面板、恢复步骤）。

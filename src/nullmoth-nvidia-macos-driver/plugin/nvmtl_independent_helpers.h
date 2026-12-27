@@ -43,7 +43,7 @@ static NSData *nvmtl_independent_helpers(NSData *input) {
     if (!nvmtl_helpers_independent(input)) return input;
     const uint32_t *w=input.bytes;size_t count=input.length/4;
     uint32_t entry=0,boolean=0,pointer=0,helper=0;
-    for(size_t i=5;i<count;){uint32_t n=w[i]>>16,op=w[i]&65535;if(!n||n>count-i){nvlog("fragment helpers: malformed rewrite input; retaining original");return input;}
+    for(size_t i=5;i<count;){uint32_t n=w[i]>>16,op=w[i]&65535;if(!n||n>count-i){NVLOG("fragment helpers: malformed rewrite input; retaining original");return input;}
         if(op==15 && n>=4 && w[i+1]==4)entry=w[i+2];
         if(op==20 && n==2)boolean=w[i+1];
         if(op==71 && n==4 && w[i+2]==11 && w[i+3]==23)helper=w[i+1];
@@ -77,14 +77,14 @@ static NSData *nvmtl_independent_helpers(NSData *input) {
             DIAG_WORDS((2u<<16)|248,oldentry);injected=YES;continue;
         }
         if(inmain && injected && op==59) {
-            nvlog("fragment helpers: variable outside relocated entry prefix; retaining original");
+            NVLOG("fragment helpers: variable outside relocated entry prefix; retaining original");
             return input;
         }
         [out appendBytes:w+i length:n*4];i+=n;
     }
 #undef DIAG_WORDS
-    if(!injected||!declared||!decorated){nvlog("fragment helpers: incomplete rewrite; retaining original");return input;}
+    if(!injected||!declared||!decorated){NVLOG("fragment helpers: incomplete rewrite; retaining original");return input;}
     uint32_t fingerprint=2166136261u;
     for(size_t j=0;j<count;j++){fingerprint^=w[j];fingerprint*=16777619u;}
-    nvlog("fragment helpers: invocation-independent physical-buffer module guarded (%zu words, bound %u, hash %08x)", count, w[3], fingerprint);return out;
+    NVLOG("fragment helpers: invocation-independent physical-buffer module guarded (%zu words, bound %u, hash %08x)", count, w[3], fingerprint);return out;
 }

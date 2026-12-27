@@ -1,6 +1,8 @@
 #!/bin/bash
 # Build + ad-hoc sign NVMTLDriver.bundle (Metal plugin) and stage it for nvauto.
-# Usage: build_nvmtl_plugin_auto.sh [out-dir]
+# Usage: build_nvmtl_plugin_auto.sh [--flavor release|debug] [out-dir]
+#   release (default): NVMTL_RELEASE=1, production logging gate, NVMTL_FLAVOR=release
+#   debug:             NVMTL_DEBUG=1 -g, full logging/dev requests, NVMTL_FLAVOR=dev
 #
 # The plugin source targets the macOS 15/26 SDKs, but this Mac's Command Line Tools carry the macOS 14.4 SDK.
 # Missing newer-SDK declarations are supplied at compile time from scripts/nvmtl_sdk14/compat.h, and the macOS 26
@@ -15,8 +17,25 @@ REPO="$ROOT/src/nullmoth-nvidia-macos-driver"
 SRC="$REPO/plugin"
 COMPAT="$ROOT/scripts/nvmtl_sdk14"
 BUILD="$ROOT/tmp/nvmtl-build"
-OUT=${1:-$BUILD/out}
-STAGE=${STAGE:-$ROOT/auto/staging}
+FLAVOR=${NVMTL_FLAVOR:-release}
+OUT_ARG=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --flavor) [ $# -ge 2 ] || { echo "STOP: --flavor needs release|debug"; exit 2; }; FLAVOR=$2; shift 2 ;;
+        --flavor=*) FLAVOR=${1#*=}; shift ;;
+        -h|--help) sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -*) echo "STOP: unknown option $1"; exit 2 ;;
+        *) [ -z "$OUT_ARG" ] || { echo "STOP: multiple out-dir arguments"; exit 2; }; OUT_ARG=$1; shift ;;
+    esac
+done
+case "$FLAVOR" in release|debug) ;; *) echo "STOP: flavor must be release or debug (got '$FLAVOR')"; exit 2 ;; esac
+if [ -n "$OUT_ARG" ]; then OUT="$OUT_ARG"
+elif [ "$FLAVOR" = release ]; then OUT="$BUILD/out"
+else OUT="$BUILD/out-debug"; fi
+# Debug builds never clobber auto/staging unless the caller explicitly sets STAGE.
+if [ -n "${STAGE:-}" ]; then STAGE_DIR="$STAGE"
+elif [ "$FLAVOR" = release ]; then STAGE_DIR="$ROOT/auto/staging"
+else STAGE_DIR="$BUILD/debug-stage"; fi
 INSTALLED=/Library/GPUBundles/NVMTLDriver.bundle
 
 SDK=/Library/Developer/CommandLineTools/SDKs/MacOSX14.4.sdk
@@ -51,7 +70,11 @@ sub("NVMTLObjects.m", "@dynamic allocatedSize, reflection;\n", "")
 PY
 
 cd "$BUILD/plugin"
-CL=(xcrun clang -arch x86_64 -mmacosx-version-min=15.0 -isysroot "$SDK" -O1 -DNVMTL_RELEASE=1)
+if [ "$FLAVOR" = release ]; then
+    CL=(xcrun clang -arch x86_64 -mmacosx-version-min=15.0 -isysroot "$SDK" -O1 -DNVMTL_RELEASE=1 -include "$SRC/nvmtl_log.h")
+else
+    CL=(xcrun clang -arch x86_64 -mmacosx-version-min=15.0 -isysroot "$SDK" -O1 -g -DNVMTL_DEBUG=1 -include "$SRC/nvmtl_log.h")
+fi
 "${CL[@]}" -fobjc-arc -Wno-protocol -Wno-incomplete-implementation -I"$VULKAN_INC" -include "$COMPAT/compat.h" \
     -c NVMTLDevice.m -o "$OUT/NVMTLDevice.o" 2> "$OUT/NVMTLDevice.err"
 "${CL[@]}" -I"$VULKAN_INC" -c nvmtl_dlss.c -o "$OUT/nvmtl_dlss.o" 2> "$OUT/nvmtl_dlss.err"
@@ -66,25 +89,33 @@ xcrun clang -arch x86_64 -mmacosx-version-min=15.0 -isysroot "$SDK" -bundle -o "
 codesign --force -s - "$OUT/NVMTLDriver"
 codesign -v --strict "$OUT/NVMTLDriver"
 
-# Release-build markers and the fix being present.
+# Flavour markers and the schedule-policy fix.
 STR="$OUT/strings.txt"; strings -a "$OUT/NVMTLDriver" > "$STR"
-grep -q 'NVMTL_FLAVOR=release' "$STR" || { echo "STOP: missing release flavour marker"; exit 6; }
-! grep -q 'NVMTL_FLAVOR=dev' "$STR" || { echo "STOP: dev flavour marker present in a release build"; exit 6; }
-for pat in nvmtl-dump-request nvmtl-trace-request nvmtl-noseed nvmtl-passtime-request; do
-    ! grep -q -- "$pat" "$STR" || { echo "STOP: dev request name $pat present in a release build"; exit 6; }
-done
+if [ "$FLAVOR" = release ]; then
+    grep -q 'NVMTL_FLAVOR=release' "$STR" || { echo "STOP: missing release flavour marker"; exit 6; }
+    ! grep -q 'NVMTL_FLAVOR=dev' "$STR" || { echo "STOP: dev flavour marker present in a release build"; exit 6; }
+    ! grep -q 'NVMTL_DEBUG=1' "$STR" || { echo "STOP: debug marker present in a release build"; exit 6; }
+    for pat in nvmtl-dump-request nvmtl-trace-request nvmtl-noseed nvmtl-passtime-request; do
+        ! grep -q -- "$pat" "$STR" || { echo "STOP: dev request name $pat present in a release build"; exit 6; }
+    done
+else
+    grep -q 'NVMTL_FLAVOR=dev' "$STR" || { echo "STOP: missing debug flavour marker"; exit 6; }
+    grep -q 'NVMTL_DEBUG=1' "$STR" || { echo "STOP: missing NVMTL_DEBUG marker in debug build"; exit 6; }
+    ! grep -q 'NVMTL_FLAVOR=release' "$STR" || { echo "STOP: release flavour marker present in a debug build"; exit 6; }
+fi
 grep -q 'Microsoft PowerPoint' "$STR" || { echo "STOP: schedule policy fix (Microsoft PowerPoint) missing from the built plugin"; exit 6; }
 
 # Assemble the bundle around the new binary from the installed bundle template.
-mkdir -p "$STAGE/plugin"
-rm -rf "$STAGE/plugin/NVMTLDriver.bundle"
-mkdir -p "$STAGE/plugin/NVMTLDriver.bundle/Contents"
-cp "$INSTALLED/Contents/Info.plist" "$STAGE/plugin/NVMTLDriver.bundle/Contents/Info.plist"
-cp -R "$INSTALLED/Contents/MacOS" "$INSTALLED/Contents/Resources" "$STAGE/plugin/NVMTLDriver.bundle/Contents/"
-rm -rf "$STAGE/plugin/NVMTLDriver.bundle/Contents/_CodeSignature"
-cp "$OUT/NVMTLDriver" "$STAGE/plugin/NVMTLDriver.bundle/Contents/MacOS/NVMTLDriver"
-chmod 755 "$STAGE/plugin/NVMTLDriver.bundle/Contents/MacOS/NVMTLDriver"
-codesign --force --deep -s - "$STAGE/plugin/NVMTLDriver.bundle"
-codesign --verify --deep --strict "$STAGE/plugin/NVMTLDriver.bundle"
+mkdir -p "$STAGE_DIR/plugin"
+rm -rf "$STAGE_DIR/plugin/NVMTLDriver.bundle"
+mkdir -p "$STAGE_DIR/plugin/NVMTLDriver.bundle/Contents"
+cp "$INSTALLED/Contents/Info.plist" "$STAGE_DIR/plugin/NVMTLDriver.bundle/Contents/Info.plist"
+cp -R "$INSTALLED/Contents/MacOS" "$INSTALLED/Contents/Resources" "$STAGE_DIR/plugin/NVMTLDriver.bundle/Contents/"
+rm -rf "$STAGE_DIR/plugin/NVMTLDriver.bundle/Contents/_CodeSignature"
+cp "$OUT/NVMTLDriver" "$STAGE_DIR/plugin/NVMTLDriver.bundle/Contents/MacOS/NVMTLDriver"
+chmod 755 "$STAGE_DIR/plugin/NVMTLDriver.bundle/Contents/MacOS/NVMTLDriver"
+codesign --force --deep -s - "$STAGE_DIR/plugin/NVMTLDriver.bundle"
+codesign --verify --deep --strict "$STAGE_DIR/plugin/NVMTLDriver.bundle"
+echo "flavor $FLAVOR -> $STAGE_DIR/plugin/NVMTLDriver.bundle"
 echo "plugin NVMTLDriver sha256 $(shasum -a 256 "$OUT/NVMTLDriver" | cut -d' ' -f1)"
-shasum -a 256 "$STAGE/plugin/NVMTLDriver.bundle/Contents/MacOS/NVMTLDriver" | tee "$STAGE/plugin/NVMTLDriver.sha256"
+shasum -a 256 "$STAGE_DIR/plugin/NVMTLDriver.bundle/Contents/MacOS/NVMTLDriver" | tee "$STAGE_DIR/plugin/NVMTLDriver.sha256"

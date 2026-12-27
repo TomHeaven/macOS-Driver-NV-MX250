@@ -104,7 +104,7 @@ static BOOL nvmtl_ws_kernel_waits(void) {
     if (atomic_load(&nvmtl_ws_marks_on) < 0 || now - atomic_load(&nvmtl_ws_marks_checked) > 1000000000ull) {
         const int on = nvmtl_vk_surface_gpu_mark(0, 0) == 0;   // surface 0: a probe the kernel answers and ignores
         if (on != atomic_exchange(&nvmtl_ws_marks_on, on))
-            nvlog("WindowServer frame completion: %s", on ? "the swap waits in NVAccel (no composite wait here)" : "waiting for each composite here");
+            NVLOG("WindowServer frame completion: %s", on ? "the swap waits in NVAccel (no composite wait here)" : "waiting for each composite here");
         atomic_store(&nvmtl_ws_marks_checked, now);
     }
     return atomic_load(&nvmtl_ws_marks_on) == 1;
@@ -120,7 +120,7 @@ static BOOL nvmtl_ws_surface_wait(void) {
     static int on = -1;
     if (on < 0) {
         on = nvmtl_vk_accel_surface_wait() ? 1 : 0;
-        nvlog("WindowServer surfaces: %s", on ? "marked newest in VRAM at commit (NVAccel's page-off waits for the GPU)"
+        NVLOG("WindowServer surfaces: %s", on ? "marked newest in VRAM at commit (NVAccel's page-off waits for the GPU)"
                                               : "marked newest after the GPU finishes (NVAccel's page-off does not wait)");
     }
     return on == 1;
@@ -182,7 +182,7 @@ static BOOL nvmtl_ws_publish_settled(NSArray *settled, NVMTLCommandBuffer *cb) {
     for (NVMTLDeferredPublication *d in settled) {
         if (d->dirtied ? [d->texture nvmtlSurfaceOutDirtied:YES] : [d->texture nvmtlSurfaceOut]) continue;
         if (cb && d->owner == cb) ok = NO;
-        else nvlog("WindowServer surface %u: publication after its last write refused", (unsigned)IOSurfaceGetID(d->texture->_surf));
+        else NVLOG_ERROR("WindowServer surface %u: publication after its last write refused", (unsigned)IOSurfaceGetID(d->texture->_surf));
     }
     return ok;
 }
@@ -340,7 +340,7 @@ static void nvmtl_busy_mark_done(NVMTLCommandBuffer *cb) {
 @implementation NVMTLSubmissionPart
 - (void)dealloc {
     if (inflight) {
-        nvlog("commit: G-SUB BUG - a part submitted ahead reached dealloc unfinished; finishing it now");
+        NVLOG("commit: G-SUB BUG - a part submitted ahead reached dealloc unfinished; finishing it now");
         if (nvmtl_gsub_finish(self) != 0) {
             (void)CFBridgingRetain(resources); (void)CFBridgingRetain(surfaces); (void)CFBridgingRetain(scratch);
             memset(&commands, 0, sizeof commands);
@@ -360,7 +360,7 @@ static _Atomic unsigned long long g_part_made, g_part_recycled;
 static BOOL nvmtl_part_pool_on(void) {
     static int on = -1;
     if (on < 0) { const char *e = getenv("NVMTL_PART_POOL"); on = !(e && e[0] == '0');
-        nvlog("commit: submission part pool %s (NVMTL_PART_POOL=%s)", on ? "ON" : "OFF", e ? e : "unset"); }
+        NVLOG("commit: submission part pool %s (NVMTL_PART_POOL=%s)", on ? "ON" : "OFF", e ? e : "unset"); }
     return on;
 }
 static void nvmtl_part_reset(NVMTLSubmissionPart *p) {
@@ -380,7 +380,7 @@ static NVMTLSubmissionPart *nvmtl_part_alloc(void) {
         if (p) return p;
     }
     const unsigned long long k = atomic_fetch_add(&g_part_made, 1) + 1;
-    if (k == 1 || (k & (k - 1)) == 0) nvlog("commit: submission part pool: %llu allocated", k);
+    if (k == 1 || (k & (k - 1)) == 0) NVLOG("commit: submission part pool: %llu allocated", k);
     return [NVMTLSubmissionPart new];
 }
 static void nvmtl_part_recycle(id obj) {
@@ -398,7 +398,7 @@ static void nvmtl_part_recycle(id obj) {
     if (g_part_pool.count < 64) {
         [g_part_pool addObject:p];
         const unsigned long long k = atomic_fetch_add(&g_part_recycled, 1) + 1;
-        if (k == 1 || (k & (k - 1)) == 0) nvlog("commit: submission part pool: %llu recycled", k);
+        if (k == 1 || (k & (k - 1)) == 0) NVLOG("commit: submission part pool: %llu recycled", k);
     }
     pthread_mutex_unlock(&g_part_pool_mu);
 }
@@ -409,14 +409,14 @@ static void nvmtl_pump_buffers(void);
 static BOOL nvmtl_async_commit_on(void) {
     static int on = -1;
     if (on < 0) { const char *e = getenv("NVMTL_ASYNC_COMMIT"); on = !(e && e[0] == '0');
-        nvlog("commit: %s (NVMTL_ASYNC_COMMIT=%s)", on ? "ASYNC (default) - execution worker, submit ahead, queue capacity enforced" : "synchronous (NVMTL_ASYNC_COMMIT=0)", e ? e : "unset"); }
+        NVLOG_ERROR("commit: %s (NVMTL_ASYNC_COMMIT=%s)", on ? "ASYNC (default) - execution worker, submit ahead, queue capacity enforced" : "synchronous (NVMTL_ASYNC_COMMIT=0)", e ? e : "unset"); }
     return on;
 }
 static _Atomic unsigned long long gSkipEmpty;
 static int nvmtl_skip_empty_on(void) {
     static int on = -1;
     if (on < 0) { const char *e = getenv("NVMTL_SKIP_EMPTY"); on = !(e && e[0] == '0');
-        nvlog("commit: empty submission parts %s (NVMTL_SKIP_EMPTY=%s)", on ? "are NOT submitted" : "are submitted as before b78", e ? e : "unset"); }
+        NVLOG("commit: empty submission parts %s (NVMTL_SKIP_EMPTY=%s)", on ? "are NOT submitted" : "are submitted as before b78", e ? e : "unset"); }
     return on;
 }
 
@@ -642,7 +642,7 @@ static unsigned nvmtl_gsub_cap(void) {
     static int cap = -1;
     if (cap < 0) { const char *e = getenv("NVMTL_GSUB_INFLIGHT"); int v = e ? atoi(e) : 16;
         cap = v < 1 ? 1 : v > 32 ? 32 : v;
-        nvlog("commit: G-SUB submit-ahead %s, at most %d parts in flight (NVMTL_GSUB_INFLIGHT=%s)",
+        NVLOG("commit: G-SUB submit-ahead %s, at most %d parts in flight (NVMTL_GSUB_INFLIGHT=%s)",
               nvmtl_async_commit_on() && nvmtl_g79_on(NVMTL_G79_SUB) ? "ON" : "off", cap, e ? e : "unset"); }
     return (unsigned)cap;
 }
@@ -652,7 +652,7 @@ static _Atomic unsigned long long gEvFold, gEvFoldEmpty;
 static BOOL nvmtl_evfold_on(void) {
     static int on = -1;
     if (on < 0) { const char *e = getenv("NVMTL_EVFOLD"); on = !(e && e[0] == '0');
-        nvlog("commit: sub1 EVFOLD %s - an event wait whose signal is already in the channel %s (NVMTL_EVFOLD=%s)",
+        NVLOG("commit: sub1 EVFOLD %s - an event wait whose signal is already in the channel %s (NVMTL_EVFOLD=%s)",
               on ? "ON" : "off", on ? "is ordered by the channel, no CPU hold" : "is held until the CPU reads the signal", e ? e : "unset"); }
     return on;
 }
@@ -670,13 +670,13 @@ static void nvmtl_evfold_promise_part(NVMTLSubmissionPart *part) {
 }
 static void nvmtl_evfold_census(_Atomic unsigned long long *c, const char *what) {
     const unsigned long long k = atomic_fetch_add(c, 1) + 1;
-    if (!(k & (k - 1))) nvlog("commit: sub1 EVFOLD %llu %s", k, what);
+    if (!(k & (k - 1))) NVLOG("commit: sub1 EVFOLD %llu %s", k, what);
 }
 static void nvmtl_gsub_census(void) {
     const unsigned long long k = atomic_load(&gsub_ahead);
     if (k & (k - 1)) return;
     uint64_t s[9]; nvmtl_vk_gsub_nvk_stats(s, 9);
-    nvlog("commit: G-SUB %llu parts submitted ahead, peak %llu in flight | NVK %s submits %llu acquires %llu cpuwaits %llu slotwaits %llu fifowaits %llu deferred %llu reaped %llu waits %llu",
+    NVLOG("commit: G-SUB %llu parts submitted ahead, peak %llu in flight | NVK %s submits %llu acquires %llu cpuwaits %llu slotwaits %llu fifowaits %llu deferred %llu reaped %llu waits %llu",
           k, (unsigned long long)atomic_load(&gsub_peak), s[0] == ~0ull ? "G-SUB ABSENT" : s[0] ? "async" : "SYNC (NVRM_ASYNC=0)",
           (unsigned long long)s[1], (unsigned long long)s[2], (unsigned long long)s[3], (unsigned long long)s[4],
           (unsigned long long)s[5], (unsigned long long)s[6], (unsigned long long)s[7], (unsigned long long)s[8]);
@@ -831,7 +831,7 @@ static void nvmtl_gsub_ahead_pass1(void) {
         if (!_legacyKernelStart) _legacyKernelStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
         nvmtl_vk_cmd_abandon(&part->commands);
         const unsigned long long k = atomic_fetch_add(&gSkipEmpty, 1);
-        if (!k || ((k + 1) & 0xFFF) == 0) nvlog("commit: %llu empty submission parts NOT submitted (no encoder, no resources) - each WAS a full submit + wait", k + 1);
+        if (!k || ((k + 1) & 0xFFF) == 0) NVLOG("commit: %llu empty submission parts NOT submitted (no encoder, no resources) - each WAS a full submit + wait", k + 1);
     }
     // A fused blit->surface copy writes the surface's host pages from the copy engine: take the surface's monitor and
     // write lock before the command buffer reaches the GPU, so a reader of the previous frame (WindowServer) and the
@@ -994,7 +994,7 @@ static uint64_t nvmtl_pump_generation;
 static BOOL nvmtl_commit_ahead_on(void) {
     static int on = -1;
     if (on < 0) { const char *e = getenv("NVMTL_COMMIT_AHEAD"); on = !(e && e[0] == '0');
-        nvlog("commit: submit-ahead %s (NVMTL_COMMIT_AHEAD=%s)", on ? "also runs at commit while the worker waits" : "runs on the worker only", e ? e : "unset"); }
+        NVLOG("commit: submit-ahead %s (NVMTL_COMMIT_AHEAD=%s)", on ? "also runs at commit while the worker waits" : "runs on the worker only", e ? e : "unset"); }
     return on;
 }
 // The commit-time ahead pass submits (host copies in, vkQueueSubmit) with the class lock held. On the committing thread
@@ -1029,7 +1029,7 @@ static void *nvmtl_ahead_main(void *arg) {
 static BOOL nvmtl_ahead_pthread_on(void) {
     static int on = -1;
     if (on < 0) { const char *e = getenv("NVMTL_AHEAD_PTHREAD"); on = !(e && e[0] == '0');
-        nvlog("commit: ahead wakes %s (NVMTL_AHEAD_PTHREAD=%s)", on ? "a persistent pthread (no dispatch_async poke per commit)" : "via libdispatch as before", e ? e : "unset"); }
+        NVLOG("commit: ahead wakes %s (NVMTL_AHEAD_PTHREAD=%s)", on ? "a persistent pthread (no dispatch_async poke per commit)" : "via libdispatch as before", e ? e : "unset"); }
     return on;
 }
 static void nvmtl_ahead_ensure(void) {

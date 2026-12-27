@@ -404,7 +404,7 @@ void nvmtl_heap_back(NVMTLHeap *h, NSUInteger size, int shared);
 @interface NVMTLIndirectCommandBuffer () { @public uint32_t _purge; } @end
 static inline MTLPurgeableState nvmtl_purge(uint32_t *st, MTLPurgeableState s) {
     if (s < MTLPurgeableStateKeepCurrent || s > MTLPurgeableStateEmpty) {
-        static int said; if (!said++) nvlog("setPurgeableState: %lu is no MTLPurgeableState - answered as KeepCurrent", (unsigned long)s);
+        static int said; if (!said++) NVLOG("setPurgeableState: %lu is no MTLPurgeableState - answered as KeepCurrent", (unsigned long)s);
         s = MTLPurgeableStateKeepCurrent;
     }
     uint32_t prev = s == MTLPurgeableStateKeepCurrent ? __atomic_load_n(st, __ATOMIC_ACQUIRE) : __atomic_exchange_n(st, (uint32_t)s, __ATOMIC_ACQ_REL);

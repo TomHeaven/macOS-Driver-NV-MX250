@@ -6,15 +6,34 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 REPO="$ROOT/src/nullmoth-nvidia-macos-driver"
 OGKM="$ROOT/src/ogkm-610.57.04"
-OUT=${1:-$ROOT/work/nvrmlegacy-build-auto}
-STAGE=${STAGE:-$ROOT/auto/staging}
+FLAVOR=${NVMTL_FLAVOR:-release}
+OUT_ARG=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --flavor) [ $# -ge 2 ] || { echo "STOP: --flavor needs release|debug"; exit 2; }; FLAVOR=$2; shift 2 ;;
+        --flavor=*) FLAVOR=${1#*=}; shift ;;
+        -h|--help) echo "Usage: build_nvrmlegacy_auto.sh [--flavor release|debug] [out-dir]"; exit 0 ;;
+        -*) echo "STOP: unknown option $1"; exit 2 ;;
+        *) [ -z "$OUT_ARG" ] || { echo "STOP: multiple out-dir arguments"; exit 2; }; OUT_ARG=$1; shift ;;
+    esac
+done
+case "$FLAVOR" in release|debug) ;; *) echo "STOP: flavor must be release or debug (got '$FLAVOR')"; exit 2 ;; esac
+if [ -n "$OUT_ARG" ]; then OUT="$OUT_ARG"
+elif [ "$FLAVOR" = release ]; then OUT="$ROOT/work/nvrmlegacy-build-auto"
+else OUT="$ROOT/work/nvrmlegacy-build-debug"; fi
+if [ -n "${STAGE:-}" ]; then STAGE_DIR="$STAGE"
+elif [ "$FLAVOR" = release ]; then STAGE_DIR="$ROOT/auto/staging"
+else STAGE_DIR="$ROOT/tmp/nvmtl-build/debug-stage"; fi
+if [ "$FLAVOR" = debug ]; then NVDEBUG=1; else NVDEBUG=0; fi
 
 cd "$REPO"
-OGKM="$OGKM" bash build/build_nvrmlegacy.sh kexts "$OUT"
+OGKM="$OGKM" NVDEBUG="$NVDEBUG" bash build/build_nvrmlegacy.sh kexts "$OUT"
 K="$OUT/NVRMLegacy.kext"
 codesign --force -s - "$K"
 codesign -v --strict "$K"
-mkdir -p "$STAGE/kexts"
-rm -rf "$STAGE/kexts/NVRMLegacy.kext"
-ditto "$K" "$STAGE/kexts/NVRMLegacy.kext"
-shasum -a 256 "$STAGE/kexts/NVRMLegacy.kext/Contents/MacOS/NVRMLegacy" | tee "$STAGE/kexts/NVRMLegacy.sha256"
+mkdir -p "$STAGE_DIR/kexts"
+rm -rf "$STAGE_DIR/kexts/NVRMLegacy.kext"
+ditto "$K" "$STAGE_DIR/kexts/NVRMLegacy.kext"
+shasum -a 256 "$STAGE_DIR/kexts/NVRMLegacy.kext/Contents/MacOS/NVRMLegacy" | tee "$STAGE_DIR/kexts/NVRMLegacy.sha256"
+
+echo "flavor $FLAVOR -> $STAGE_DIR/kexts/NVRMLegacy.kext"

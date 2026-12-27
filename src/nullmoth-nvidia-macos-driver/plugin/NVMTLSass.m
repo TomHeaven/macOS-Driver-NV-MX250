@@ -126,8 +126,8 @@ static BOOL nvmtl_sass_enabled(void)
             }
         }
         on = why ? 0 : 1;
-        if (why) nvlog("direct machine code: off (%s)", why);
-        else nvlog("direct machine code: on for \"%s\" from %s", g_name, g_sass_dir.UTF8String);
+        if (why) NVLOG("direct machine code: off (%s)", why);
+        else NVLOG("direct machine code: on for \"%s\" from %s", g_name, g_sass_dir.UTF8String);
     });
     return on == 1;
 }
@@ -154,14 +154,14 @@ static NVMTLSassKernel *nvmtl_sass_load_record(NSDictionary *record, NSString *d
     NSData *code = nvmtl_sass_read([directory stringByAppendingPathComponent:[codeHash stringByAppendingString:@".bin"]],
                                    NVMTL_SASS_CODE_MAX);
     if (!code.length || code.length % 16 || ![nvmtl_sass_digest(code) isEqual:codeHash]) {
-        nvlog("direct machine code: \"%s\" refused - its machine code does not match its checksum", fname.UTF8String);
+        NVLOG_ERROR("direct machine code: \"%s\" refused - its machine code does not match its checksum", fname.UTF8String);
         return nil;
     }
     NSMutableArray *keep = [NSMutableArray array];
     struct nvmtl_sass_program probe;
     NSError *error = nil;
     if (!nvmtl_sass_program_read(record, code, &probe, keep, &error)) {
-        nvlog("direct machine code: \"%s\" refused - %s", fname.UTF8String, error.localizedDescription.UTF8String ?: "unreadable record");
+        NVLOG_ERROR("direct machine code: \"%s\" refused - %s", fname.UTF8String, error.localizedDescription.UTF8String ?: "unreadable record");
         return nil;
     }
     NVMTLSassKernel *kernel = [NVMTLSassKernel new];
@@ -200,7 +200,7 @@ id nvmtl_sass_kernel_for_function(id function)
     id linked = record[@"linked_functions"];
     if (linked && (![linked isKindOfClass:NSArray.class] || [linked count])) return nil;
     NVMTLSassKernel *kernel = nvmtl_sass_load_record(record, directory, f->_fname, libraryHash, @"metallib");
-    if (kernel) nvlog("direct machine code: \"%s\" has a compiled kernel", f->_fname.UTF8String);
+    if (kernel) NVLOG("direct machine code: \"%s\" has a compiled kernel", f->_fname.UTF8String);
     return kernel;
 }
 
@@ -242,7 +242,7 @@ id nvmtl_sass_kernel_for_linked(id function, NSDictionary *mods, NSDictionary *f
             [named addObject:entry[@"function"]];
     if (![named isSubsetOfSet:[NSSet setWithArray:bodies.allKeys]]) return nil;
     NVMTLSassKernel *kernel = nvmtl_sass_load_record(record, directory, fn->_fname, airHash, @"linked-air");
-    if (kernel) nvlog("direct machine code: linked kernel \"%s\" has a compiled kernel (%lu bodies, %lu constants)",
+    if (kernel) NVLOG("direct machine code: linked kernel \"%s\" has a compiled kernel (%lu bodies, %lu constants)",
                       fn->_fname.UTF8String, (unsigned long)bodies.count, (unsigned long)constants.count);
     return kernel;
 }
@@ -309,7 +309,7 @@ static BOOL nvmtl_sass_encode(NVMTLSassKernel *kernel, NVMTLComputeCommandEncode
                              (const uint64_t *)block, (blockBytes + 7) / 8, local, groups, &extra);
     if (rc) {
         /* NVK refused before recording anything (host side): the barrier above is harmless on its own */
-        nvlog("direct machine code: NVK refused the dispatch of \"%s\" (%d)", kernel->_name.UTF8String, rc);
+        NVLOG_ERROR("direct machine code: NVK refused the dispatch of \"%s\" (%d)", kernel->_name.UTF8String, rc);
         return nvmtl_sass_error(error, 5, @"NVK refused the direct dispatch");
     }
     /* The program, its constant bank and its launch descriptor live in this pool's upload memory, which
@@ -334,7 +334,7 @@ int nvmtl_sass_dispatch(id encoderObject, MTLSize grid, MTLSize group, uint32_t 
     if (![kernel isKindOfClass:NVMTLSassKernel.class] || !g_sass_dispatch) return hasFallback ? 0 : -1;
     NSError *error = nil;
     if (nvmtl_sass_encode(kernel, encoder, grid, group, kind, &error)) return 1;
-    nvlog("direct machine code: \"%s\" dispatch refused: %s%s", kernel->_name.UTF8String,
+    NVLOG_ERROR("direct machine code: \"%s\" dispatch refused: %s%s", kernel->_name.UTF8String,
           error.localizedDescription.UTF8String ?: "no reason given",
           hasFallback ? " - running its Vulkan pipeline instead" : "");
     if (hasFallback) return 0;

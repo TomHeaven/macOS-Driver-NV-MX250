@@ -58,7 +58,7 @@ static NSData *nvmtl_preserve_readonly_metadata(NSData *input) {
         for(size_t i=firsttype;i<n;){uint32_t c=w[i]>>16,op=w[i]&65535;NSData *extra=insert[@(i)];if(extra)[out appendData:extra];
             if(op==59&&c>=4&&w[i+2]<bound&&replacement[w[i+2]]){NSMutableData *v=[NSMutableData dataWithBytes:w+i length:c*4];((uint32_t*)v.mutableBytes)[1]=replacement[w[i+2]];[out appendData:v];}
             else [out appendBytes:w+i length:c*4];i+=c;}
-        ((uint32_t*)out.mutableBytes)[3]=next;nvlog("read-only metadata: preserved %u descriptor guarantees",changed);
+        ((uint32_t*)out.mutableBytes)[3]=next;NVLOG("read-only metadata: preserved %u descriptor guarantees",changed);
     }
     free(typeoff);free(readonly);free(replacement);return out?:input;
 }

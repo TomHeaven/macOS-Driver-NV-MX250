@@ -146,20 +146,20 @@ static void nvglvbl_install(void)
     if (!m || !queue || !window || !gGLVBL.unconsumed || !gGLVBL.vbl_info || !gGLVBL.window_descriptions ||
         !gGLVBL.rect_from_dictionary || !gGLVBL.displays_with_rect || !gGLVBL.copy_display_mode || !gGLVBL.refresh_rate ||
         !gGLVBL.release_display_mode || !gGLVBL.window_bounds_key) {
-        nvlog("GL vblank wait: not corrected in %s (NSCGLSurface or a QuartzCore/CoreGraphics call is missing)",
+        NVLOG_ERROR("GL vblank wait: not corrected in %s (NSCGLSurface or a QuartzCore/CoreGraphics call is missing)",
               getprogname());
         atomic_store(&gGLVBL.installed, true);   // nothing to retry
         return;
     }
     if (atomic_exchange(&gGLVBL.installed, true)) return;
     if (!class_addMethod(surface, sel_registerName(NVGLVBL_MARKER), (IMP)nvglvbl_marker, "v@:")) {
-        nvlog("GL vblank wait: already corrected in %s by another image", getprogname());
+        NVLOG("GL vblank wait: already corrected in %s by another image", getprogname());
         return;
     }
     gGLVBL.queue_ivar = ivar_getOffset(queue);
     gGLVBL.window_ivar = ivar_getOffset(window);
     gGLVBL.synchronize = method_setImplementation(m, (IMP)nvglvbl_synchronize);
-    nvlog("GL vblank wait: -[NSCGLSurface synchronize] waits by the display's refresh period in %s", getprogname());
+    NVLOG("GL vblank wait: -[NSCGLSurface synchronize] waits by the display's refresh period in %s", getprogname());
 }
 
 // AppKit loaded after the plugin: install once its classes are there (tried again as each image loads)

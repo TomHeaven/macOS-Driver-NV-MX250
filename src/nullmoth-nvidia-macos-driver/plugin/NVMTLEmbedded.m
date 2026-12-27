@@ -19,7 +19,7 @@ static int nvmtl_embedded_managed_on(void)
 {
     static int on = -1;
     if (on < 0) { const char *e = getenv("NVMTL_EMBEDDED_MANAGED"); on = !(e && e[0] == '0');
-        if (!on) nvlog("embedded: argument buffers owned by Managed buffers are REFUSED as before (NVMTL_EMBEDDED_MANAGED=0)"); }
+        if (!on) NVLOG_ERROR("embedded: argument buffers owned by Managed buffers are REFUSED as before (NVMTL_EMBEDDED_MANAGED=0)"); }
     return on;
 }
 static NSMapTable *nvmtl_resid_map;
@@ -42,7 +42,7 @@ static uint64_t nvmtl_resid_assign(id resource, uint64_t tag, uint32_t heapSlot)
     if (doCensus) { censusIssued = nvmtl_resid_seq & ~NVMTL_RESID_SAMPLER; censusLive = nvmtl_resid_map.count; }
     os_unfair_lock_unlock(&nvmtl_resid_lock);
     if (doCensus)
-        nvlog("resid census: %llu handles issued, %lu still live in the table",
+        NVLOG("resid census: %llu handles issued, %lu still live in the table",
               (unsigned long long)censusIssued, (unsigned long)censusLive);
     return token;
 }
@@ -64,10 +64,10 @@ static id nvmtl_resid_lookup(uint64_t token)
 static void nvmtl_resid_no_slot(NVMTLTexture *x, const char *why)
 {
     static _Atomic unsigned long long n; const unsigned long long k = atomic_fetch_add(&n, 1) + 1;
-    if (k <= 8) nvlog("resid: NO SLOT #%llu for texture %p %ux%u type %lu pixelFormat %lu usage 0x%lx storage %lu mips %u stex %d - %s",
+    if (k <= 8) NVLOG("resid: NO SLOT #%llu for texture %p %ux%u type %lu pixelFormat %lu usage 0x%lx storage %lu mips %u stex %d - %s",
                      k, (__bridge void *)x, x->_i.w, x->_i.h, (unsigned long)x.textureType, (unsigned long)x->_fmt, (unsigned long)x->_usage,
                      (unsigned long)x.storageMode, x->_i.mips, x->_stex ? 1 : 0, why);
-    else if ((k & 255) == 0) nvlog("resid: NO SLOT census - %llu textures so far read as the dummy (last: %s)", k, why);
+    else if ((k & 255) == 0) NVLOG("resid: NO SLOT census - %llu textures so far read as the dummy (last: %s)", k, why);
 }
 uint64_t nvmtl_resid_for_texture(id t)
 {
@@ -127,7 +127,7 @@ static NSUInteger nvmtl_ss_enum(NSDictionary *st, NSString *key, NSDictionary<NS
     id v = st[key];
     if (![v isKindOfClass:[NSString class]]) return fallback;
     NSNumber *n = map[v];
-    if (!n) { *bad = YES; nvlog("static sampler: %s = %s has no Metal equivalent here", key.UTF8String, [v UTF8String]); return fallback; }
+    if (!n) { *bad = YES; NVLOG("static sampler: %s = %s has no Metal equivalent here", key.UTF8String, [v UTF8String]); return fallback; }
     return n.unsignedIntegerValue;
 }
 static id<MTLSamplerState> nvmtl_static_sampler_from(NSDictionary *st, id<MTLDevice> device)
@@ -183,9 +183,9 @@ static NSArray<NSArray *> *nvmtl_static_samplers(NVMTLFunction *fn)
             if (![slot isKindOfClass:[NSNumber class]] || ![st isKindOfClass:[NSDictionary class]]) continue;
             id<MTLSamplerState> s = nvmtl_static_sampler_from(st, [fn device]);
             if (s) [out addObject:@[slot, s]];
-            else nvlog("static sampler: %s slot %@ NOT created - it keeps the dummy sampler", fn->_fname.UTF8String, slot);
+            else NVLOG("static sampler: %s slot %@ NOT created - it keeps the dummy sampler", fn->_fname.UTF8String, slot);
         }
-        if (out.count) nvlog("static sampler: %s binds %lu constexpr sampler(s) with their own state", fn->_fname.UTF8String, (unsigned long)out.count);
+        if (out.count) NVLOG("static sampler: %s binds %lu constexpr sampler(s) with their own state", fn->_fname.UTF8String, (unsigned long)out.count);
         fn->_staticSamps = out;
         fn->_staticSampsDone = YES;
     }
@@ -195,7 +195,7 @@ static int nvmtl_static_samplers_on(void)
 {
     static int on = -1;
     if (on < 0) { on = !getenv("NVMTL_NO_STATIC_SAMPLERS");
-        nvlog("static sampler: constexpr samplers %s (NVMTL_NO_STATIC_SAMPLERS=%s)", on ? "bind their own state" : "keep the dummy sampler (OLD)",
+        NVLOG("static sampler: constexpr samplers %s (NVMTL_NO_STATIC_SAMPLERS=%s)", on ? "bind their own state" : "keep the dummy sampler (OLD)",
               getenv("NVMTL_NO_STATIC_SAMPLERS") ?: "unset"); }
     return on;
 }
@@ -259,7 +259,7 @@ static NSArray<NVMTLEmbeddedPlan *> *nvmtl_embedded_plan(NVMTLFunction *fn) {
             [plans addObject:plan];
         }
         { static _Atomic unsigned said; if (heapRouted && atomic_fetch_add(&said, 1) < 8)
-            nvlog("tier2: %s reads %u argument-buffer texture(s) through the bindless heap; %lu field(s) still bound per draw",
+            NVLOG("tier2: %s reads %u argument-buffer texture(s) through the bindless heap; %lu field(s) still bound per draw",
                   fn->_fname.UTF8String, heapRouted, (unsigned long)plans.count); }
         cached = [plans copy];
         fn->_embPlan = cached;
@@ -294,7 +294,7 @@ void nvmtl_bind_embedded(NVMTLCommandBuffer *cb, uint32_t set, NVMTLFunction *fn
         NVMTLSamplerState *s = pair[1];
         nvmtl_retain_resource(cb, s);
         if (nvmtl_vk_bind_parked_sampler(&cb->_c, set, [pair[0] unsignedIntValue], &s->_s))
-            nvlog("static sampler slot %@: bind FAILED", pair[0]);
+            NVLOG_ERROR("static sampler slot %@: bind FAILED", pair[0]);
     }
     if (!embedded.count) return;
     extern int nvmtl_vk_emb_same(nvk_cmdbuf *, uint32_t, const void *, const uint64_t *, uint32_t);
@@ -325,7 +325,7 @@ void nvmtl_bind_embedded(NVMTLCommandBuffer *cb, uint32_t set, NVMTLFunction *fn
 
         NVMTLBuffer *owner = ownerIndex < NVMTL_NBUFAT ? bufAt[ownerIndex] : nil;
         if (!owner) {
-            nvlog("embedded %s slot %u: buffer(%lu) is not bound on this encoder — NOT BOUND",
+            NVLOG("embedded %s slot %u: buffer(%lu) is not bound on this encoder — NOT BOUND",
                   what, slot, (unsigned long)ownerIndex);
             nvmtl_clear_embedded_slot(cb, set, slot, wantSampler); continue;
         }
@@ -336,7 +336,7 @@ void nvmtl_bind_embedded(NVMTLCommandBuffer *cb, uint32_t set, NVMTLFunction *fn
         const uint8_t *ocpu = (const uint8_t *)(nvmtl_embedded_managed_on() ? nvmtl_buf_cpu(owner) : owner->_b.map);
         if (!ocpu || base > msize || fieldOffset > msize - base ||
             sizeof(uint64_t) > msize - base - fieldOffset) {
-            nvlog("embedded %s slot %u: buffer(%lu) offset %lu+%lu does not fit its %zu-byte mapping — REFUSED",
+            NVLOG_ERROR("embedded %s slot %u: buffer(%lu) offset %lu+%lu does not fit its %zu-byte mapping — REFUSED",
                   what, slot, (unsigned long)ownerIndex, (unsigned long)base,
                   (unsigned long)fieldOffset, owner->_b.size);
             nvmtl_clear_embedded_slot(cb, set, slot, wantSampler); continue;
@@ -345,24 +345,24 @@ void nvmtl_bind_embedded(NVMTLCommandBuffer *cb, uint32_t set, NVMTLFunction *fn
         memcpy(&handle, ocpu + base + fieldOffset, sizeof handle);
         if (!handle) {
             if (nvmtl_embedded_info_due(&nvmtl_embedded_empty_count))
-                nvlog("embedded %s slot %u: buffer(%lu)+%lu holds a zero handle — binding cleared",
+                NVLOG("embedded %s slot %u: buffer(%lu)+%lu holds a zero handle — binding cleared",
                       what, slot, (unsigned long)ownerIndex, (unsigned long)fieldOffset);
             nvmtl_clear_embedded_slot(cb, set, slot, wantSampler); continue;
         }
         id resource = nvmtl_resid_lookup(handle);
         if (!resource) {
-            nvlog("embedded %s slot %u: handle 0x%llx resolves to nothing — released, or never ours; REFUSED",
+            NVLOG_ERROR("embedded %s slot %u: handle 0x%llx resolves to nothing — released, or never ours; REFUSED",
                   what, slot, (unsigned long long)handle);
             nvmtl_clear_embedded_slot(cb, set, slot, wantSampler); continue;
         }
         if (wantSampler != ((handle & NVMTL_RESID_SAMPLER) != 0)) {
-            nvlog("embedded slot %u: the field wants a %s but handle 0x%llx is the other kind — REFUSED",
+            NVLOG_ERROR("embedded slot %u: the field wants a %s but handle 0x%llx is the other kind — REFUSED",
                   slot, what, (unsigned long long)handle);
             nvmtl_clear_embedded_slot(cb, set, slot, wantSampler); continue;
         }
         if (nvmtl_embedded_info_due(&nvmtl_embedded_bound_count)) {
             const char *bindStr = plan->bindingText.UTF8String;
-            nvlog("embedded %s slot %u -> module binding %s (buffer(%lu)+%lu, handle 0x%llx) BOUND",
+            NVLOG("embedded %s slot %u -> module binding %s (buffer(%lu)+%lu, handle 0x%llx) BOUND",
                   what, slot, bindStr,
                   (unsigned long)ownerIndex, (unsigned long)fieldOffset, (unsigned long long)handle);
         }
@@ -370,14 +370,14 @@ void nvmtl_bind_embedded(NVMTLCommandBuffer *cb, uint32_t set, NVMTLFunction *fn
             NVMTLSamplerState *s = resource;
             nvmtl_retain_resource(cb, s);
             if (nvmtl_vk_bind_parked_sampler(&cb->_c, set, slot, &s->_s))
-                nvlog("embedded sampler slot %u: bind FAILED", slot);
+                NVLOG_ERROR("embedded sampler slot %u: bind FAILED", slot);
         } else {
             NVMTLTexture *t = resource;
             nvmtl_retain_resource(cb, t);
             nvmtl_surface_in_for_cb(cb, t);
             { NVMTLTexture *sr = t->_parent ? t->_parent : t; if (sr->_surf) embSurf = YES; }
             if (nvmtl_vk_bind_texture_view(&cb->_c, set, slot, [t nvsampleview]))
-                nvlog("embedded texture slot %u: bind FAILED", slot);
+                NVLOG_ERROR("embedded texture slot %u: bind FAILED", slot);
             void *sv = nvmtl_storage_view_for(cb, t, plan->storage);
             if (sv && !t->_stex) embSurf = YES;   // a twin is copied in and out per encoder: never skip this binding
             nvmtl_vk_bind_storage_view(&cb->_c, set, slot, sv);

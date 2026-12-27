@@ -24,7 +24,7 @@ static BOOL nvmtl_m4_enabled(void)
         BOOL knob = !(e && e[0] == '0');
         // The Metal 4 protocols and descriptor classes ship in the OS from macOS 26.
         on = knob && NSClassFromString(@"MTL4ComputePipelineDescriptor") != nil && NSClassFromString(@"MTL4CommandBufferOptions") != nil;
-        nvlog("Metal 4: %s (NVMTL_METAL4=%s, MTL4 descriptor classes %s)", on ? "ON" : "off", e ? e : "unset",
+        NVLOG("Metal 4: %s (NVMTL_METAL4=%s, MTL4 descriptor classes %s)", on ? "ON" : "off", e ? e : "unset",
               NSClassFromString(@"MTL4ComputePipelineDescriptor") ? "present" : "absent");
     }
     return on == 1;
@@ -57,7 +57,7 @@ static int nvmtl_m4_note_fast(void)
 {
     static int on = -1;
     if (on < 0) { const char *e = getenv("NVMTL_M4_NOTE_FAST"); on = !(e && e[0] == '0');
-        nvlog("Metal 4: gpuAddress table %s (NVMTL_M4_NOTE_FAST=%s)", on ? "skipped for a buffer already noted at the same range" : "updated on every call", e ? e : "unset"); }
+        NVLOG("Metal 4: gpuAddress table %s (NVMTL_M4_NOTE_FAST=%s)", on ? "skipped for a buffer already noted at the same range" : "updated on every call", e ? e : "unset"); }
     return on;
 }
 int nvmtl_m4_note_current(_Atomic uint64_t note[3], uint64_t addr, uint64_t length)
@@ -130,7 +130,7 @@ static void nvmtl_m4_unresolved(const char *what, uint64_t addr)
 {
     static _Atomic int said;
     if (atomic_fetch_add(&said, 1) < 24)
-        nvlog("Metal 4: %s: GPU address 0x%llx belongs to no buffer this app asked gpuAddress of - binding left empty", what, (unsigned long long)addr);
+        NVLOG("Metal 4: %s: GPU address 0x%llx belongs to no buffer this app asked gpuAddress of - binding left empty", what, (unsigned long long)addr);
 }
 
 // Every method below belongs to a Metal 4 class; the plugin is built for macOS 15, where those types do not exist, so each is
@@ -180,23 +180,23 @@ API_AVAILABLE(macos(26.0))
 - (id<MTLDevice>)device { return _dev; }
 - (NSString *)label { return _label; }
 - (void)setAddress:(MTLGPUAddress)a atIndex:(NSUInteger)i {
-    if (i >= _nb) { nvlog("Metal 4: argument table: buffer index %lu is past maxBufferBindCount %lu - ignored", (unsigned long)i, (unsigned long)_nb); return; }
+    if (i >= _nb) { NVLOG("Metal 4: argument table: buffer index %lu is past maxBufferBindCount %lu - ignored", (unsigned long)i, (unsigned long)_nb); return; }
     _bk[i] = a ? NVMTL4_KIND_ADDR : NVMTL4_KIND_NONE; _b[i] = a; _hasStride[i] = NO; _ver++;
 }
 - (void)setAddress:(MTLGPUAddress)a attributeStride:(NSUInteger)st atIndex:(NSUInteger)i {
-    if (i >= _nb) { nvlog("Metal 4: argument table: buffer index %lu is past maxBufferBindCount %lu - ignored", (unsigned long)i, (unsigned long)_nb); return; }
+    if (i >= _nb) { NVLOG("Metal 4: argument table: buffer index %lu is past maxBufferBindCount %lu - ignored", (unsigned long)i, (unsigned long)_nb); return; }
     _bk[i] = a ? NVMTL4_KIND_ADDR : NVMTL4_KIND_NONE; _b[i] = a; _stride[i] = st; _hasStride[i] = YES; _ver++;
 }
 - (void)setResource:(MTLResourceID)r atBufferIndex:(NSUInteger)i {
-    if (i >= _nb) { nvlog("Metal 4: argument table: buffer index %lu is past maxBufferBindCount %lu - ignored", (unsigned long)i, (unsigned long)_nb); return; }
+    if (i >= _nb) { NVLOG("Metal 4: argument table: buffer index %lu is past maxBufferBindCount %lu - ignored", (unsigned long)i, (unsigned long)_nb); return; }
     _bk[i] = r._impl ? NVMTL4_KIND_HANDLE : NVMTL4_KIND_NONE; _b[i] = r._impl; _hasStride[i] = NO; _ver++;
 }
 - (void)setTexture:(MTLResourceID)r atIndex:(NSUInteger)i {
-    if (i >= _nt) { nvlog("Metal 4: argument table: texture index %lu is past maxTextureBindCount %lu - ignored", (unsigned long)i, (unsigned long)_nt); return; }
+    if (i >= _nt) { NVLOG("Metal 4: argument table: texture index %lu is past maxTextureBindCount %lu - ignored", (unsigned long)i, (unsigned long)_nt); return; }
     _tk[i] = r._impl ? NVMTL4_KIND_HANDLE : NVMTL4_KIND_NONE; _t[i] = r._impl; _ver++;
 }
 - (void)setSamplerState:(MTLResourceID)r atIndex:(NSUInteger)i {
-    if (i >= _ns) { nvlog("Metal 4: argument table: sampler index %lu is past maxSamplerStateBindCount %lu - ignored", (unsigned long)i, (unsigned long)_ns); return; }
+    if (i >= _ns) { NVLOG("Metal 4: argument table: sampler index %lu is past maxSamplerStateBindCount %lu - ignored", (unsigned long)i, (unsigned long)_ns); return; }
     _sk[i] = r._impl ? NVMTL4_KIND_HANDLE : NVMTL4_KIND_NONE; _s[i] = r._impl; _ver++;
 }
 @end
@@ -239,7 +239,7 @@ static void nvmtl_m4_push_table(NVMTL4ArgumentTable *t, id enc, NVMTL4Stage st)
     for (NSUInteger i = 0; i < t->_nt; i++) {
         if (t->_tk[i] == NVMTL4_KIND_NONE) continue;
         id<MTLTexture> x = (id<MTLTexture>)nvmtl_resid_lookup(t->_t[i]);
-        if (!x) { nvlog("Metal 4: argument table: texture index %lu holds resource ID 0x%llx that is no live texture of this driver", (unsigned long)i, (unsigned long long)t->_t[i]); continue; }
+        if (!x) { NVLOG("Metal 4: argument table: texture index %lu holds resource ID 0x%llx that is no live texture of this driver", (unsigned long)i, (unsigned long long)t->_t[i]); continue; }
         switch (st) {
             case NVMTL4_ST_COMPUTE: [(id<MTLComputeCommandEncoder>)enc setTexture:x atIndex:i]; break;
             case NVMTL4_ST_VERTEX: [(id<MTLRenderCommandEncoder>)enc setVertexTexture:x atIndex:i]; break;
@@ -252,7 +252,7 @@ static void nvmtl_m4_push_table(NVMTL4ArgumentTable *t, id enc, NVMTL4Stage st)
     for (NSUInteger i = 0; i < t->_ns; i++) {
         if (t->_sk[i] == NVMTL4_KIND_NONE) continue;
         id<MTLSamplerState> x = (id<MTLSamplerState>)nvmtl_resid_lookup(t->_s[i]);
-        if (!x) { nvlog("Metal 4: argument table: sampler index %lu holds resource ID 0x%llx that is no live sampler of this driver", (unsigned long)i, (unsigned long long)t->_s[i]); continue; }
+        if (!x) { NVLOG("Metal 4: argument table: sampler index %lu holds resource ID 0x%llx that is no live sampler of this driver", (unsigned long)i, (unsigned long long)t->_s[i]); continue; }
         switch (st) {
             case NVMTL4_ST_COMPUTE: [(id<MTLComputeCommandEncoder>)enc setSamplerState:x atIndex:i]; break;
             case NVMTL4_ST_VERTEX: [(id<MTLRenderCommandEncoder>)enc setVertexSamplerState:x atIndex:i]; break;
@@ -360,7 +360,7 @@ static NSSet<NSString *> *nvmtl_m4_blit_selectors(void)
 - (void)setComputePipelineState:(id<MTLComputePipelineState>)ps { _ps = ps; if (_kind == 1) [(id<MTLComputeCommandEncoder>)_enc setComputePipelineState:ps]; }
 - (void)setArgumentTable:(id<MTL4ArgumentTable>)t { _table = (NVMTL4ArgumentTable *)t; _needPush = YES; }
 - (void)setThreadgroupMemoryLength:(NSUInteger)len atIndex:(NSUInteger)i { _tg[@(i)] = @(len); if (_kind == 1) [(id<MTLComputeCommandEncoder>)_enc setThreadgroupMemoryLength:len atIndex:i]; }
-- (void)setImageblockWidth:(NSUInteger)w height:(NSUInteger)h { nvlog("Metal 4: compute setImageblockWidth:height: (tile shading) is not implemented"); }
+- (void)setImageblockWidth:(NSUInteger)w height:(NSUInteger)h { NVLOG("Metal 4: compute setImageblockWidth:height: (tile shading) is not implemented"); }
 - (void)dispatchThreadgroups:(MTLSize)g threadsPerThreadgroup:(MTLSize)t { [self nvmtlPush]; [(id<MTLComputeCommandEncoder>)_enc dispatchThreadgroups:g threadsPerThreadgroup:t]; }
 - (void)dispatchThreads:(MTLSize)g threadsPerThreadgroup:(MTLSize)t { [self nvmtlPush]; [(id<MTLComputeCommandEncoder>)_enc dispatchThreads:g threadsPerThreadgroup:t]; }
 - (void)dispatchThreadgroupsWithIndirectBuffer:(MTLGPUAddress)a threadsPerThreadgroup:(MTLSize)t {
@@ -368,7 +368,7 @@ static NSSet<NSString *> *nvmtl_m4_blit_selectors(void)
     if (!nvmtl_m4_resolve(a, &b, &off)) { nvmtl_m4_unresolved("dispatchThreadgroupsWithIndirectBuffer", a); return; }
     [self nvmtlPush]; [(id<MTLComputeCommandEncoder>)_enc dispatchThreadgroupsWithIndirectBuffer:b indirectBufferOffset:off threadsPerThreadgroup:t];
 }
-- (void)dispatchThreadsWithIndirectBuffer:(MTLGPUAddress)a { nvlog("Metal 4: dispatchThreadsWithIndirectBuffer: (threads, not threadgroups, from a buffer) is not implemented - dispatch dropped"); }
+- (void)dispatchThreadsWithIndirectBuffer:(MTLGPUAddress)a { NVLOG("Metal 4: dispatchThreadsWithIndirectBuffer: (threads, not threadgroups, from a buffer) is not implemented - dispatch dropped"); }
 - (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)icb withRange:(NSRange)r { [self nvmtlPush]; [(id<MTLComputeCommandEncoder>)_enc executeCommandsInBuffer:icb withRange:r]; }
 - (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)icb indirectBuffer:(MTLGPUAddress)a {
     id<MTLBuffer> b = nil; NSUInteger off = 0;
@@ -385,10 +385,10 @@ static NSSet<NSString *> *nvmtl_m4_blit_selectors(void)
 - (void)pushDebugGroup:(NSString *)s {}
 - (void)popDebugGroup {}
 - (void)writeTimestampWithGranularity:(MTL4TimestampGranularity)g intoHeap:(id<MTL4CounterHeap>)h atIndex:(NSUInteger)i {
-    if (![(id)h isKindOfClass:[NVMTL4CounterHeap class]]) { nvlog("Metal 4: writeTimestamp into a heap this device did not make - dropped"); return; }
+    if (![(id)h isKindOfClass:[NVMTL4CounterHeap class]]) { NVLOG("Metal 4: writeTimestamp into a heap this device did not make - dropped"); return; }
     [self nvmtlPush]; [(id<MTLComputeCommandEncoder>)_enc sampleCountersInBuffer:((NVMTL4CounterHeap *)h)->_sb atSampleIndex:i withBarrier:g == MTL4TimestampGranularityPrecise];
 }
-- (void)buildAccelerationStructure:(id<MTLAccelerationStructure>)a descriptor:(MTL4AccelerationStructureDescriptor *)d scratchBuffer:(MTL4BufferRange)s { nvlog("Metal 4: MTL4 acceleration structure builds are not implemented"); }
+- (void)buildAccelerationStructure:(id<MTLAccelerationStructure>)a descriptor:(MTL4AccelerationStructureDescriptor *)d scratchBuffer:(MTL4BufferRange)s { NVLOG("Metal 4: MTL4 acceleration structure builds are not implemented"); }
 - (void)endEncoding { if (_ended) return; _ended = YES; [self nvmtlCloseUnderlying]; _cb->_openEnc = nil; }
 - (void)dealloc { if (!_ended) [self nvmtlCloseUnderlying]; }
 @end
@@ -421,7 +421,7 @@ API_AVAILABLE(macos(26.0))
         { MTLRenderStageTile, NVMTL4_ST_TILE }, { MTLRenderStageObject, NVMTL4_ST_OBJECT }, { MTLRenderStageMesh, NVMTL4_ST_MESH } };
     for (size_t i = 0; i < sizeof m / sizeof m[0]; i++) if (stages & m[i].bit) { _tab[m[i].st] = tab; _pushedTab[m[i].st] = nil; }
 }
-- (void)setColorAttachmentMap:(MTLLogicalToPhysicalColorAttachmentMap *)map { nvlog("Metal 4: setColorAttachmentMap: (logical-to-physical colour attachment mapping) is not implemented - identity kept"); }
+- (void)setColorAttachmentMap:(MTLLogicalToPhysicalColorAttachmentMap *)map { NVLOG("Metal 4: setColorAttachmentMap: (logical-to-physical colour attachment mapping) is not implemented - identity kept"); }
 - (void)drawPrimitives:(MTLPrimitiveType)p vertexStart:(NSUInteger)s vertexCount:(NSUInteger)c { [self nvmtlFlush]; [_enc drawPrimitives:p vertexStart:s vertexCount:c]; }
 - (void)drawPrimitives:(MTLPrimitiveType)p vertexStart:(NSUInteger)s vertexCount:(NSUInteger)c instanceCount:(NSUInteger)n { [self nvmtlFlush]; [_enc drawPrimitives:p vertexStart:s vertexCount:c instanceCount:n]; }
 - (void)drawPrimitives:(MTLPrimitiveType)p vertexStart:(NSUInteger)s vertexCount:(NSUInteger)c instanceCount:(NSUInteger)n baseInstance:(NSUInteger)bi { [self nvmtlFlush]; [_enc drawPrimitives:p vertexStart:s vertexCount:c instanceCount:n baseInstance:bi]; }
@@ -478,7 +478,7 @@ API_AVAILABLE(macos(26.0))
 - (void)pushDebugGroup:(NSString *)s {}
 - (void)popDebugGroup {}
 - (void)writeTimestampWithGranularity:(MTL4TimestampGranularity)g afterStage:(MTLRenderStages)st intoHeap:(id<MTL4CounterHeap>)h atIndex:(NSUInteger)i {
-    if (![(id)h isKindOfClass:[NVMTL4CounterHeap class]]) { nvlog("Metal 4: writeTimestamp into a heap this device did not make - dropped"); return; }
+    if (![(id)h isKindOfClass:[NVMTL4CounterHeap class]]) { NVLOG("Metal 4: writeTimestamp into a heap this device did not make - dropped"); return; }
     [self nvmtlFlush]; [(id<MTLRenderCommandEncoder>)_enc sampleCountersInBuffer:((NVMTL4CounterHeap *)h)->_sb atSampleIndex:i withBarrier:st != MTLRenderStageVertex];
 }
 - (void)endEncoding { if (_ended) return; _ended = YES; [_enc endEncoding]; _cb->_openEnc = nil; }
@@ -497,21 +497,21 @@ API_AVAILABLE(macos(26.0))
 // Contract with the MetalFX side: the Metal 3 recording object between begin and end, nil outside that window.
 - (NVMTLCommandBuffer *)nvmtl_recordingCommandBuffer { return (_begun && !_ended && [_u isKindOfClass:[NVMTLCommandBuffer class]]) ? (NVMTLCommandBuffer *)_u : nil; }
 - (void)beginCommandBufferWithAllocator:(id<MTL4CommandAllocator>)a {
-    if (_committed) { nvlog("Metal 4: beginCommandBufferWithAllocator: on a command buffer that was committed - a new recording starts"); _u = nil; _committed = NO; }
+    if (_committed) { NVLOG("Metal 4: beginCommandBufferWithAllocator: on a command buffer that was committed - a new recording starts"); _u = nil; _committed = NO; }
     _u = nil; [self nvmtlUnderlying]; _begun = YES; _ended = NO; [_sets removeAllObjects];
 }
 - (void)beginCommandBufferWithAllocator:(id<MTL4CommandAllocator>)a options:(MTL4CommandBufferOptions *)o { [self beginCommandBufferWithAllocator:a]; }
 - (void)endCommandBuffer {
-    if (_openEnc) { nvlog("Metal 4: endCommandBuffer with an open encoder - ended for the app"); [(id)_openEnc endEncoding]; }
+    if (_openEnc) { NVLOG("Metal 4: endCommandBuffer with an open encoder - ended for the app"); [(id)_openEnc endEncoding]; }
     _ended = YES;
 }
 - (id<MTL4ComputeCommandEncoder>)computeCommandEncoder {
-    if (!_begun) { nvlog("Metal 4: computeCommandEncoder before beginCommandBufferWithAllocator:"); return nil; }
+    if (!_begun) { NVLOG("Metal 4: computeCommandEncoder before beginCommandBufferWithAllocator:"); return nil; }
     NVMTL4ComputeEncoder *e = [[NVMTL4ComputeEncoder alloc] initWithCommandBuffer:self];
     [self nvmtlUnderlying]; _openEnc = e; return e;
 }
 - (id<MTL4RenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTL4RenderPassDescriptor *)d {
-    if (!_begun) { nvlog("Metal 4: renderCommandEncoderWithDescriptor: before beginCommandBufferWithAllocator:"); return nil; }
+    if (!_begun) { NVLOG("Metal 4: renderCommandEncoderWithDescriptor: before beginCommandBufferWithAllocator:"); return nil; }
     MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor renderPassDescriptor];
     for (NSUInteger i = 0; i < 8; i++) { MTLRenderPassColorAttachmentDescriptor *c = d.colorAttachments[i]; if (c.texture) p.colorAttachments[i] = c; }
     if (d.depthAttachment.texture) p.depthAttachment = d.depthAttachment;
@@ -525,16 +525,16 @@ API_AVAILABLE(macos(26.0))
     NVMTL4RenderEncoder *e = [NVMTL4RenderEncoder new]; e->_cb = self; e->_enc = r; _openEnc = e; return e;
 }
 - (id<MTL4RenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTL4RenderPassDescriptor *)d options:(MTL4RenderEncoderOptions)o {
-    if (o & (MTL4RenderEncoderOptionSuspending | MTL4RenderEncoderOptionResuming)) nvlog("Metal 4: suspending/resuming render encoders are not implemented - the pass is encoded as a complete one");
+    if (o & (MTL4RenderEncoderOptionSuspending | MTL4RenderEncoderOptionResuming)) NVLOG("Metal 4: suspending/resuming render encoders are not implemented - the pass is encoded as a complete one");
     return [self renderCommandEncoderWithDescriptor:d];
 }
-- (id<MTL4MachineLearningCommandEncoder>)machineLearningCommandEncoder { nvlog("Metal 4: machine learning encoders are not implemented"); return nil; }
+- (id<MTL4MachineLearningCommandEncoder>)machineLearningCommandEncoder { NVLOG("Metal 4: machine learning encoders are not implemented"); return nil; }
 - (void)useResidencySet:(id<MTLResidencySet>)s { if (!_sets) _sets = [NSMutableArray new]; if (s) [_sets addObject:s]; }   // held until commit; residency is implicit here
 - (void)useResidencySets:(const id<MTLResidencySet> __unsafe_unretained [])s count:(NSUInteger)n { for (NSUInteger i = 0; i < n; i++) [self useResidencySet:s[i]]; }
 - (void)pushDebugGroup:(NSString *)s { [[self nvmtlUnderlying] pushDebugGroup:s]; }
 - (void)popDebugGroup { [[self nvmtlUnderlying] popDebugGroup]; }
 - (void)writeTimestampIntoHeap:(id<MTL4CounterHeap>)h atIndex:(NSUInteger)i {
-    if (![(id)h isKindOfClass:[NVMTL4CounterHeap class]]) { nvlog("Metal 4: writeTimestamp into a heap this device did not make - dropped"); return; }
+    if (![(id)h isKindOfClass:[NVMTL4CounterHeap class]]) { NVLOG("Metal 4: writeTimestamp into a heap this device did not make - dropped"); return; }
     id<MTLBlitCommandEncoder> e = [[self nvmtlUnderlying] blitCommandEncoder];   // a command buffer level timestamp sits between encoders
     [e sampleCountersInBuffer:((NVMTL4CounterHeap *)h)->_sb atSampleIndex:i withBarrier:YES]; [e endEncoding];
 }
@@ -543,11 +543,11 @@ API_AVAILABLE(macos(26.0))
 - (void)resolveCounterHeap:(id<MTL4CounterHeap>)h withRange:(NSRange)r intoBuffer:(MTL4BufferRange)b waitFence:(id<MTLFence>)w updateFence:(id<MTLFence>)u {
     id<MTLBuffer> dst = nil; NSUInteger off = 0;
     if (![(id)h isKindOfClass:[NVMTL4CounterHeap class]] || !nvmtl_m4_resolve(b.bufferAddress, &dst, &off) || !dst.contents || !nvmtl_heap_resolve_fits(r.length, off, dst.length)) {
-        nvlog("Metal 4: resolveCounterHeap: unusable heap, range or destination (it must be CPU-visible and hold %lu entries) - dropped", (unsigned long)r.length); return; }
+        NVLOG("Metal 4: resolveCounterHeap: unusable heap, range or destination (it must be CPU-visible and hold %lu entries) - dropped", (unsigned long)r.length); return; }
     id<MTL4CounterHeap> heap = h;
     [[self nvmtlUnderlying] addCompletedHandler:^(id<MTLCommandBuffer> cb) {
         NSData *d = [heap resolveCounterRange:r];
-        if (d.length == r.length * 8u) memcpy((uint8_t *)dst.contents + off, d.bytes, d.length); else nvlog("Metal 4: resolveCounterHeap: the timestamps could not be read back");
+        if (d.length == r.length * 8u) memcpy((uint8_t *)dst.contents + off, d.bytes, d.length); else NVLOG("Metal 4: resolveCounterHeap: the timestamps could not be read back");
     }];
 }
 @end
@@ -571,7 +571,7 @@ static NSArray *nvmtl_m4_feedback_handlers(MTL4CommitOptions *o)
         unsigned n = 0; Ivar *l = class_copyIvarList([MTL4CommitOptions class], &n);
         for (unsigned i = 0; i < n; i++) { const char *nm = ivar_getName(l[i]); if (nm && (strstr(nm, "andler") || strstr(nm, "eedback"))) { iv = l[i]; break; } }
         free(l);
-        if (!iv) nvlog("Metal 4: MTL4CommitOptions has no handler ivar this driver recognises - commit feedback handlers will not run");
+        if (!iv) NVLOG("Metal 4: MTL4CommitOptions has no handler ivar this driver recognises - commit feedback handlers will not run");
     });
     if (!iv) return nil;
     id v = object_getIvar(o, iv);
@@ -591,10 +591,10 @@ API_AVAILABLE(macos(26.0))
     NSArray *handlers = nvmtl_m4_feedback_handlers(options);
     for (NSUInteger i = 0; i < n; i++) {
         NVMTL4CommandBuffer *c = (NVMTL4CommandBuffer *)cbs[i];
-        if (![c isKindOfClass:[NVMTL4CommandBuffer class]]) { nvlog("Metal 4: commit: a command buffer that is not this driver's - skipped"); continue; }
-        if (!c->_ended) { nvlog("Metal 4: commit: a command buffer that was not ended (endCommandBuffer) - ended for the app"); [c endCommandBuffer]; }
+        if (![c isKindOfClass:[NVMTL4CommandBuffer class]]) { NVLOG("Metal 4: commit: a command buffer that is not this driver's - skipped"); continue; }
+        if (!c->_ended) { NVLOG("Metal 4: commit: a command buffer that was not ended (endCommandBuffer) - ended for the app"); [c endCommandBuffer]; }
         id<MTLCommandBuffer> u = c->_u;
-        if (!u) { nvlog("Metal 4: commit: an empty command buffer"); continue; }
+        if (!u) { NVLOG("Metal 4: commit: an empty command buffer"); continue; }
         NSArray *sets = [c->_sets copy];                                    // keep the sets alive until the GPU is done
         BOOL last = (i == n - 1);
         dispatch_queue_t fq = _fb ?: dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
@@ -627,10 +627,10 @@ API_AVAILABLE(macos(26.0))
 - (void)addResidencySets:(const id<MTLResidencySet> __unsafe_unretained [])s count:(NSUInteger)n { for (NSUInteger i = 0; i < n; i++) [self addResidencySet:s[i]]; }
 - (void)removeResidencySet:(id<MTLResidencySet>)s { @synchronized (self) { [_sets removeObject:s]; } }
 - (void)removeResidencySets:(const id<MTLResidencySet> __unsafe_unretained [])s count:(NSUInteger)n { for (NSUInteger i = 0; i < n; i++) [self removeResidencySet:s[i]]; }
-- (void)updateTextureMappings:(id<MTLTexture>)t heap:(id<MTLHeap>)h operations:(const MTL4UpdateSparseTextureMappingOperation [])o count:(NSUInteger)n { nvlog("Metal 4: sparse texture mapping updates through the queue are not implemented"); }
-- (void)copyTextureMappingsFromTexture:(id<MTLTexture>)s toTexture:(id<MTLTexture>)d operations:(const MTL4CopySparseTextureMappingOperation [])o count:(NSUInteger)n { nvlog("Metal 4: sparse texture mapping copies through the queue are not implemented"); }
-- (void)updateBufferMappings:(id<MTLBuffer>)b heap:(id<MTLHeap>)h operations:(const MTL4UpdateSparseBufferMappingOperation [])o count:(NSUInteger)n { nvlog("Metal 4: sparse buffer mapping updates through the queue are not implemented"); }
-- (void)copyBufferMappingsFromBuffer:(id<MTLBuffer>)s toBuffer:(id<MTLBuffer>)d operations:(const MTL4CopySparseBufferMappingOperation [])o count:(NSUInteger)n { nvlog("Metal 4: sparse buffer mapping copies through the queue are not implemented"); }
+- (void)updateTextureMappings:(id<MTLTexture>)t heap:(id<MTLHeap>)h operations:(const MTL4UpdateSparseTextureMappingOperation [])o count:(NSUInteger)n { NVLOG("Metal 4: sparse texture mapping updates through the queue are not implemented"); }
+- (void)copyTextureMappingsFromTexture:(id<MTLTexture>)s toTexture:(id<MTLTexture>)d operations:(const MTL4CopySparseTextureMappingOperation [])o count:(NSUInteger)n { NVLOG("Metal 4: sparse texture mapping copies through the queue are not implemented"); }
+- (void)updateBufferMappings:(id<MTLBuffer>)b heap:(id<MTLHeap>)h operations:(const MTL4UpdateSparseBufferMappingOperation [])o count:(NSUInteger)n { NVLOG("Metal 4: sparse buffer mapping updates through the queue are not implemented"); }
+- (void)copyBufferMappingsFromBuffer:(id<MTLBuffer>)s toBuffer:(id<MTLBuffer>)d operations:(const MTL4CopySparseBufferMappingOperation [])o count:(NSUInteger)n { NVLOG("Metal 4: sparse buffer mapping copies through the queue are not implemented"); }
 @end
 
 // ---- compiler -----------------------------------------------------------------------------------------------------------
@@ -706,7 +706,7 @@ static void nvmtl_m4_convert_attachments(MTL4RenderPipelineColorAttachmentDescri
     return [_dev newComputePipelineStateWithDescriptor:p options:MTLPipelineOptionNone reflection:nil error:err];
 }
 - (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTL4ComputePipelineDescriptor *)d dynamicLinkingDescriptor:(MTL4PipelineStageDynamicLinkingDescriptor *)dl compilerTaskOptions:(MTL4CompilerTaskOptions *)o error:(NSError **)err {
-    if (dl) nvlog("Metal 4: dynamic linking descriptors are not implemented - the pipeline is built without them");
+    if (dl) NVLOG("Metal 4: dynamic linking descriptors are not implemented - the pipeline is built without them");
     return [self newComputePipelineStateWithDescriptor:d compilerTaskOptions:o error:err];
 }
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTL4PipelineDescriptor *)desc compilerTaskOptions:(MTL4CompilerTaskOptions *)o error:(NSError **)err {
@@ -754,7 +754,7 @@ static void nvmtl_m4_convert_attachments(MTL4RenderPipelineColorAttachmentDescri
     return nil;
 }
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTL4PipelineDescriptor *)d dynamicLinkingDescriptor:(MTL4RenderPipelineDynamicLinkingDescriptor *)dl compilerTaskOptions:(MTL4CompilerTaskOptions *)o error:(NSError **)err {
-    if (dl) nvlog("Metal 4: dynamic linking descriptors are not implemented - the pipeline is built without them");
+    if (dl) NVLOG("Metal 4: dynamic linking descriptors are not implemented - the pipeline is built without them");
     return [self newRenderPipelineStateWithDescriptor:d compilerTaskOptions:o error:err];
 }
 - (id<MTLRenderPipelineState>)newRenderPipelineStateBySpecializationWithDescriptor:(MTL4PipelineDescriptor *)d pipeline:(id<MTLRenderPipelineState>)p error:(NSError **)err {
@@ -814,7 +814,7 @@ static void nvmtl_m4_convert_attachments(MTL4RenderPipelineColorAttachmentDescri
 - (id)newMTL4CommandQueue {
     if (@available(macOS 26.0, *)) {
         if (!nvmtl_m4_enabled() || !nvmtl_m4_hidden_queue(self)) return nil;
-        NVMTL4Queue *q = [NVMTL4Queue new]; q->_dev = self; nvlog("Metal 4: newMTL4CommandQueue -> %p", (__bridge void *)q); return q;
+        NVMTL4Queue *q = [NVMTL4Queue new]; q->_dev = self; NVLOG("Metal 4: newMTL4CommandQueue -> %p", (__bridge void *)q); return q;
     }
     return nil;
 }
@@ -876,7 +876,7 @@ static void nvmtl_m4_convert_attachments(MTL4RenderPipelineColorAttachmentDescri
         if (!sb) why = "the query pool behind the heap could not be made";
     }
     if (why) {
-        nvlog("Metal 4: newCounterHeap refused - %s", why);
+        NVLOG_ERROR("Metal 4: newCounterHeap refused - %s", why);
         if (err) *err = [NSError errorWithDomain:MTLCounterErrorDomain code:MTLCounterSampleBufferErrorInvalid userInfo:@{ NSLocalizedDescriptionKey: [NSString stringWithFormat:@"counter heap refused: %s", why] }];
         return nil;
     }
