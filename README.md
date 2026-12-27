@@ -3,7 +3,7 @@
 本目录是华为 MateBook X Pro 2020（Hackintosh，macOS 15.7.5 / Darwin 24.6.0，Intel iGPU + NVIDIA MX250）上
 **NullMoth legacy-RM 离线 Metal 加速驱动**的开发、测试与自动化工作区。
 
-> **最新状态（2026-12-27）**：`test174` PASS，路线图 s1–s6 全部完成，自动化按规则 PAUSE；Geekbench Metal median **34269**（8 项 valid=1），完整分层回归 14/14 PASS。完整开发历程、问题/解决思路与走过的弯路见 [DEVELOPMENT_HISTORY.md](DEVELOPMENT_HISTORY.md)。
+> **最新状态（2026-12-27）**：路线图 **s1–s6 全部完成**（test174 PASS，full regression 14/14 PASS，自动化按规则 PAUSE）。Geekbench 4 Metal Compute repeat3 中位数 **34269**（CV 0.74%，8 项 valid=1），较最初 MX250 基线 18405 提升 **+86.2%**；最近同轮 Intel 对比约 **1.54–1.55×**。Face Detection 已修复（test119）；MPS/Metal3/MPSGraph/indirect compute 语料 42/42、资源/稳定性压力、启动延迟 2 s、构建缓存与分层回归均已完成。**Release/Debug flavor + 日志宏分层**已实现，Release 插件已部署并验证（test176）。完整开发历程、问题/解决思路与走过的弯路见 [DEVELOPMENT_HISTORY.md](DEVELOPMENT_HISTORY.md)；可下载 kext 与简要使用说明见 GitHub Release **v1.0.0**：https://github.com/TomHeaven/macOS-Driver-NV-MX250/releases/tag/v1.0.0 。
 
 - dGPU：`10de:1d52`（GP108BM GeForce MX250，subsystem `1e83:3e21`，PCI class `030200` 3D controller，**显示引擎硬件熔丝关闭/floorswept**）
 - 桌面与内屏始终由 Intel iGPU（Iris Plus Graphics 655）驱动；**不点亮 NVIDIA framebuffer**。
@@ -12,30 +12,39 @@
   再经系统内存交给 Intel WindowServer 显示。
 - 能力与功能状态（已解决项、可用/未用能力矩阵、遗留问题）总览：[NVIDIA_CAPABILITIES.md](NVIDIA_CAPABILITIES.md)。
 
-## 当前状态（2026-12-23，test37 + 窗口应用验证）
+## 当前状态与最新进展（2026-12-27）
 
-**端到端已经可用**：`MTLCopyAllDevices` 枚举到两个设备，除 Intel iGPU 外还有
-`Graphics Device (NVMTL over Graphics Device (NVK GP108-B))`，普通应用可以选择它做离屏 Metal 计算与渲染。
+端到端离屏 Metal 加速已经稳定可用，最终验收为 `test174`（full regression 14/14 PASS，自动化 PAUSE）。
 
-| 验证项 | 最新结果 |
-| --- | --- |
-| Metal 设备枚举 | `MTLCopyAllDevices: 2 device(s)`；NVMTL over NVK GP108-B，`api 1.3.363`（test19–test36） |
-| 计算（compute fill） | `4096/4096 words match`，PASS（test28 起稳定） |
-| 离屏渲染 + blit 回读 | BGRA `191 127 64 255`，PASS（test28 起） |
-| IOSurface 系统内存回读 | headless copy-out，BGRA `127 0 255 255`，PASS（test28 起） |
-| 进程退出 / RM 释放 | `mtlprobe rc=0`，NVRMLegacy ioreg 状态全 0，无挂起（test30 起） |
-| 反复运行稳定性 | test32：8 顺序 + 4 并发；test33：4 顺序 + 2 并发，全部 `rc=0 RESULT OK`，`nvk-reason: ` 计数 0，kernel fault 扫描 0 行 |
-| GUI 呈现（presentprobe） | Cocoa 应用选 NVIDIA Metal，CAMetalLayer 渲染呈现，drawable IOSurface 中心像素 BGRA `127 0 255 255`，窗口在 WindowServer 列表 `onscreen=1`（test33） |
-| 功耗/热/睡眠准备（powercheck） | test34：idle 58–60 °C（8 次/14 s），mtlprobe rc=0 RESULT OK，负载后 59 °C；无 PreventSystemSleep 断言（仅 USB）；NVRMLegacy 状态全 0 且 chanWin=1；NVAccel/NVRMLegacy 定义 PM 符号各 0 个；kernel fault 0 行 |
-| 系统信息 / 设备身份 | GFX0/NVAccel 覆盖为 `NVIDIA GeForce MX250`、ROM `86.08.40.00.73`、VRAM 2 GB（test35 起） |
-| iStat Menus 统计 | 内存键（`vramUsedBytes`/`vramFreeBytes`/`inUseVidMemoryBytes`）与温度已有；test36 新增 GPU 利用率链路：负载时 `Device Utilization %`/`GPU Core Utilization`=98，空闲 2 s 后衰减回 0 |
-| 连接配额稳定性 | NVRMLegacy 表扩到 512 连接槽（每进程 64、用户可用 384）；test36 后压测 3×30=90 个连接（超过旧上限 48）时 `mtl_default_dev` 与 `mtlprobe` 仍 `rc=0 RESULT OK`，无 `0xe00002c7` |
-| Chrome 实际应用对比 | `scripts/chrome_bench.py`（WebGL2 1024²×12，3 轮）NVIDIA 中位 63.3 ms vs Intel 124.8 ms（1.97×；另一轮 56.4 vs 98.0 ms=1.74×），renderer 为 NVMTL/NVK、`gl_error=0`、像素一致；强制选卡仅用于基准 harness，普通 Chrome 默认仍选 Intel |
-| 窗口化应用（Chrome GUI） | test37 修复 NVK depth/stencil pte_kind 后，窗口化 Chrome（Intel 与 NVIDIA）均 `onscreen=1`、WebGL magenta 窗口截图中心像素一致（NVIDIA `[254,2,127,255]`）、退出干净；报告 `auto/results/chrome_gui_{intel,nvidia}.json` |
-| per-app 启动器 | `scripts/nvmtl_force.m` + `scripts/nvmtl_run.py`：`NVMTL_FORCE=only/default`，interpose `MTLCreateSystemDefaultDevice` / `MTLCopyAllDevices` / `MTLCopyAllDevicesWithObserver`，self-test PASS；支持 `--chrome` / `--app` / `--make-wrapper` |
-| NVK 深度格式修复 | 387 RM 对 legacy pte_kind `0x11/0x46/0x2a` 需 OS32 `NVOS32_TYPE_DEPTH`（STENCIL 返回 0x1f）；修复 Chrome 窗口模式 D24S8 depth texture 分配失败（test37，签名 NVK sha `62b11761…`） |
-| PowerPoint / 双屏投影 | **test38：** 45 页 32MB `test/01 数据结构与算法绪论_02.pptx` 可在 NVMTL/NVK 下正常打开并转 `.ppsx` 全屏放映（NVK UP、零错误、无崩溃、运行稳定、VRAM≈596MB；原 1024 对象表上限已扩为 8192，NVRMLegacy sha `f182a707…`）；此前 test37 外接 HDMI 1080p60 双屏放映/演示者视图也已通过（`auto/results/test37/powerpoint/dualscreen_*`） |
-| Geekbench 4 | 暂缓处理（用户要求先不管）：Face Detection 仍为 0 导致 Metal 总分 0，进程退出挂起待定位 |
+### Metal 计算性能（Geekbench 4.3.1 Metal Compute，repeat3 中位数）
+
+| 阶段 | MX250 分数 | 说明 |
+|---|---:|---|
+| 用户最初实测（`MX250 benchmark.gb4`） | 18405 | vs Intel 22107（0.833×） |
+| 本地 CLI 优化前基线（test121） | 18083 | vs Intel 20349（0.889×） |
+| 第二轮通用性优化起点（test126） | 29472 | vs Intel 22182（1.329×） |
+| **最终 test174** | **34269** | **8 项 valid=1，CV 0.74%，range 1.39%；较最初 +86.2%（1.86×）** |
+
+- 最近同轮 Intel 对比：test170 33948 vs 22064 = **1.539×**；test155 33771 vs 21860 = **1.545×**（test174 只测 MX250 设备）。
+- test174 分项中位数：Sobel 37729、Histogram 36898、SFFT 5547、Gaussian 36832、Face Detection 14281、RAW 191268、Depth of Field 80188、Particle Physics 29843；全部 `valid=1`。
+- 关键优化：SM61 32-bit imul/imad → 3×XMAD、CRS/jumpthread、mulhi/mulu16/XMAD imm16/LEA、load hoist、translator 通用修复；随后完成通用编译/管线/翻译开销优化（shader_heap VA 4GiB→256MiB、NVK 弱导入消除、translator tag 缓存、异步上传/有界 staging、并行主机拷贝、pipeline cache 等）。
+
+### 功能与稳定性里程碑
+
+| 领域 | 最新状态 |
+|---|---|
+| Metal 设备 | `MTLCopyAllDevices` 返回 Intel + `Graphics Device (NVMTL over Graphics Device (NVK GP108-B))` |
+| Face Detection | test119 修复 0 分：threadgroup 指针网络 union-find + relooper 循环指针 phi selector + Vulkan 1.1 variablePointers |
+| MPS / Metal3 / MPSGraph | mps_corpus **42/42**（MPSImage/MPSCNN/MPSMatrix/MPSGraph），Metal 3 特性（binary archive/dynamic library/visible function table/sparse texture）4/4×3；indirect compute 支持 |
+| PowerPoint / 视频 | 旧帧回退 0、全屏/窗口 720p–4K H.264/HEVC 与 45 页 deck 45/45 按序（dwell median ~2.0 s）、0 NVMTL 错误；HDMI 双屏 test37 验证通过 |
+| 资源 / 稳定性 | 动态对象/map/hostMem 表、图像/MSAA/大图像池 idle reaper、单/跨进程 VRAM 压力回收、并发/异常退出压力回归全部 PASS；无 panic/fault 泄漏 |
+| 启动 / 遥测 / 构建 | headless MetalPluginName 恢复 60 s→2 s；PTOP 遥测去抖；NVK 45-patch canonical 链 + 增量构建缓存；分层回归 fast/compat/stress/power/perf/full |
+| Release / Debug | 插件/translator/kext 支持 `--flavor release|debug`；插件日志宏 `NVLOG/NVLOG_PERIODIC/NVLOG_ERROR`，Release 热路径只保留一次缓存 gate；test176 PASS（log_flavor_test 12/12），Release 插件 SHA-256 `6d96497c…` 已部署；详见下方“Release / Debug 构建与日志分层” |
+| 已知限制 | NVIDIA 无显示输出（显示引擎 fuse off）；MX250 无 NVDEC/NVENC；legacy RM 无 PM/S3 睡眠唤醒；无 CUDA/OpenCL/Tensor/RT/AV1；Metal 4 部分 API 需 macOS 26 + 新 SDK；PowerPoint/HDMI 剩余优化与设置 App/真实应用覆盖按用户要求移出当前路线图 |
+
+最终 known-good（test174 栈）：NVRMLegacy `2a2f64e3…`、NVAccel `64000b74…`、NVK `8924e158…`、NVMTLDriver `1c38eaac…`（Release 日志分层部署后更新为 `6d96497c…`，见 test175/176）、translator `68a1b8dc…`。
+
+历史详细记录见 [auto/TODO.md](auto/TODO.md)、[auto/state/AGENT_NOTES.md](auto/state/AGENT_NOTES.md)、[DEVELOPMENT_HISTORY.md](DEVELOPMENT_HISTORY.md)。
 
 ## 双屏 HDMI 投影验证（2026-12-23）
 
@@ -54,25 +63,13 @@
 - test38 将 `kMaxObjs=8192`、`fVirts=4096`、`fDmas=4096`，重建 AuxKC 并重启；重启后探针成功分配 1500 个对象。
 - PowerPoint 可正常打开该 45 页文件；转为 `.ppsx` 后自动全屏放映第 1 页，运行稳定、无 NVK 错误、无崩溃（日志与截图在 `auto/results/test38/`）。该次重启后 HDMI 外接屏未在线，该文件的双屏投影待 HDMI 恢复后再验证。
 
-## TODO（日常应用 / NVCODEC）
+## 自动化与路线图状态（2026-12-27）
 
-完整清单见 [auto/TODO.md](auto/TODO.md)。重点：
-- **NVRMLegacy 对象表动态化**：8192 仍是固定上限且每连接约占 192 KB；改为按需动态/分块扩容，增加 `objCount/objCap/objHighWater` 诊断，并评估 `fVirts/fDmas/kMaxMaps`；当前 45 页 PPTX 已验证可播放，但不应假设 8192 永不耗尽。
-- **PowerPoint 视频播放卡顿 + 旧帧重现**：已诊断（详见 [diagnosis.md](auto/results/test38/video_stutter/diagnosis.md)）——387 RM classlist 缺少 NVDEC class（`nvd264: no NVDEC class in classlist` → `StartSession: engine open failed`），硬件解码不可用并回退 Apple 解码；视频帧以 1280×720 RGBA buffer texture 上传（`buffer texture: dres R3 recycle ON`）并渲染到 3000×1689 临时目标，CPU 100–150%、GPU util 100%。另外画面来回跳动/旧帧出现指向帧顺序/时序问题：需排查 buffer/buffer-texture 提前复用、G-SUB/EVFOLD 异步提交、copy(0x10000011)/graphics(0x10000033) 跨通道 fence 顺序、完成回调提前或 headless 呈现缓存。修复计划：查清 387 RM 是否可支持 Pascal `0xc1b0` NVDEC；否则默认 `NVMTL_NO_NVDEC=1`；用 knobs（`NVMTL_ASYNC_COMMIT=0`、`NVMTL_NO_BUFTEX_RECYCLE=1`、`NVMTL_NO_BUFREUSE=1`、`NVMTL_PRESENT_INLINE=1` 等）逐项隔离并做帧号追踪；修复跨通道同步/复用生命周期，优化 CVPixelBuffer/IOSurface 直映、YUV/零拷贝、缓存与全分辨率 render target；验证 Intel vs NVMTL 流畅度、无旧帧重现。
-- **NVCODEC（视频编解码）**：
-  - [ ] 验证 NVDEC H.264/HEVC 解码链路与性能（NVMTL 启动日志已显示向 VideoToolbox 注册 H.264/HEVC decoder，rating 1000；但当前打开失败：`no NVDEC class in classlist`，需按 diagnosis.md 修复）。
-  - [ ] 接入/实现 NVENC 编码（当前日志显示 `no encoder library for Graphics Device (NVK GP108-B)`，H.264/HEVC 编码仍走 Apple 编码器）。
-  - [ ] 增加 nvcodec 基准测试与文档（解码/编码帧率、CPU、温度、支持格式与限制）。
-- **PowerPoint 多屏投影**：test37 已完成 HDMI 1920×1080 双屏放映/演示者视图实测；test38 已修复 45 页 PPTX 的对象表上限（现可经 NVMTL/NVK 打开并全屏放映）；待 HDMI 重新在线后验证该 45 页文件双屏放映、手动翻页/切换动画与长时间性能。
-- **稳定性补课**：Geekbench 4 Face Detection=0 与退出挂起；睡眠/唤醒与 dGPU 功耗管理；per-app 注入的安全边界（`amfi_get_out_of_my_way=1` 与重签副本的取舍）。
-- 备注：为测试 PowerPoint 曾出现 `python3.10` 请求控制 Microsoft PowerPoint 的 TCC 弹窗，如仍显示请点“不允许”。
-
-说明：test33 中 LaunchAgent 的 postboot 上下文里 `screencapture -l` 被 TCC（Screen Recording）拒绝，
-presentprobe 改为直接读取 drawable IOSurface（无 TCC 依赖）+ WindowServer 窗口列表校验，仅当
-`CGPreflightScreenCaptureAccess()=false` 时才 SKIP screencapture；在已授权 Screen Recording 的交互式会话中
-screencapture 中心像素校验（RGBA `255 0 127 255`）也通过。
-
-详细逐轮记录见 `auto/state/AGENT_NOTES.md`，每个 job 的原始结果在 `auto/results/<job_id>/`。
+- 自动化当前 **PAUSE**（test174 收尾后按规则停止；最新手动部署验证 test175/test176 为 inline）。
+- 路线图 `auto/roadmap.json`：s1 基准稳定化、s2 通用编译/管线/翻译开销、s3 Metal 4/特性兼容、s4 资源/稳定性、s5 剩余高通用 NAK/Translator、s6 启动/功耗/构建测试效率均已完成（6/6 done）。
+- 重新开始自动循环：`bash auto/bin/nvauto resume`；不要在未确认前删除 `auto/known-good/`，回滚使用 `sudo -n /usr/local/sbin/nvauto-root rollback-known-good`。
+- GitHub Release **v1.0.0** 提供可安装 kext（`NVRMLegacy.kext`、`NVAccel.kext` + NVIDIA 387.10.10.10.40.140 所需 4 个 kext）及简要使用说明：
+  https://github.com/TomHeaven/macOS-Driver-NV-MX250/releases/tag/v1.0.0
 
 ## 架构与数据流
 
